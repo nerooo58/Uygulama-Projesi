@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/auth/auth_error_message.dart';
 import '../../core/auth/auth_service.dart';
+import '../../core/theme/premium_theme.dart';
 
 class SignInPage extends StatefulWidget {
   const SignInPage({required this.auth, super.key});
@@ -137,139 +138,213 @@ class _SignInPageState extends State<SignInPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Uygulama Projesi')),
-    body: SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(Icons.lock_outline, size: 52),
-                  const SizedBox(height: 16),
-                  Text(
-                    _registering ? 'Hesap oluşturun' : 'Giriş yapın',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment<bool>(
-                        value: false,
-                        label: Text('Giriş'),
-                        icon: Icon(Icons.login),
+    backgroundColor: Colors.transparent,
+    extendBodyBehindAppBar: true,
+    appBar: AppBar(
+      title: const Text('Uygulama Projesi'),
+      backgroundColor: Colors.transparent,
+      foregroundColor: const Color(0xFFF4F5FF),
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+    ),
+    body: Theme(
+      data: PremiumTheme.darkTheme,
+      child: PremiumBackground(
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+                child: PremiumEntrance(
+                  child: PremiumGlassPanel(
+                    padding: const EdgeInsets.all(24),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          PremiumBrandHeader(
+                            icon: Icons.lock_person_rounded,
+                            eyebrow: 'GÜVENLİ ERİŞİM',
+                            title: _registering
+                                ? 'Hesap oluşturun'
+                                : 'Giriş yapın',
+                            subtitle:
+                                'Kişisel alanınıza güvenle devam edin.',
+                          ),
+                          const SizedBox(height: 26),
+                          SegmentedButton<bool>(
+                            segments: const [
+                              ButtonSegment<bool>(
+                                value: false,
+                                label: Text('Giriş'),
+                                icon: Icon(Icons.login_rounded),
+                              ),
+                              ButtonSegment<bool>(
+                                value: true,
+                                label: Text('Kayıt'),
+                                icon: Icon(Icons.person_add_alt_1_rounded),
+                              ),
+                            ],
+                            selected: {_registering},
+                            onSelectionChanged: _busy ? null : _changeMode,
+                          ),
+                          const SizedBox(height: 22),
+                          TextFormField(
+                            controller: _emailController,
+                            keyboardType: TextInputType.emailAddress,
+                            textInputAction: TextInputAction.next,
+                            autofillHints: const [AutofillHints.email],
+                            decoration: InputDecoration(
+                              labelText: 'E-posta',
+                              prefixIcon: const Icon(Icons.alternate_email),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            validator: _validateEmail,
+                          ),
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _passwordController,
+                            obscureText: _obscurePassword,
+                            textInputAction: _registering
+                                ? TextInputAction.next
+                                : TextInputAction.done,
+                            autofillHints: _registering
+                                ? const [AutofillHints.newPassword]
+                                : const [AutofillHints.password],
+                            decoration: InputDecoration(
+                              labelText: 'Parola',
+                              prefixIcon: const Icon(Icons.key_rounded),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              suffixIcon: IconButton(
+                                tooltip: _obscurePassword
+                                    ? 'Parolayı göster'
+                                    : 'Parolayı gizle',
+                                onPressed: () => setState(
+                                  () => _obscurePassword = !_obscurePassword,
+                                ),
+                                icon: Icon(
+                                  _obscurePassword
+                                      ? Icons.visibility_rounded
+                                      : Icons.visibility_off_rounded,
+                                ),
+                              ),
+                            ),
+                            validator: _validatePassword,
+                            onFieldSubmitted: (_) => _busy ? null : _submit(),
+                          ),
+                          if (_registering) ...[
+                            const SizedBox(height: 14),
+                            TextFormField(
+                              controller: _confirmPasswordController,
+                              obscureText: _obscurePassword,
+                              textInputAction: TextInputAction.done,
+                              decoration: InputDecoration(
+                                labelText: 'Parolayı doğrulayın',
+                                prefixIcon: const Icon(Icons.verified_user_outlined),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                              ),
+                              validator: (value) =>
+                                  value != _passwordController.text
+                                  ? 'Parolalar eşleşmiyor.'
+                                  : null,
+                              onFieldSubmitted: (_) => _busy ? null : _submit(),
+                            ),
+                          ],
+                          if (_error != null) ...[
+                            const SizedBox(height: 16),
+                            _StatusMessage(text: _error!, isError: true),
+                          ],
+                          if (_message != null) ...[
+                            const SizedBox(height: 16),
+                            _StatusMessage(text: _message!),
+                          ],
+                          const SizedBox(height: 22),
+                          PremiumGradientButton(
+                            onPressed: _busy ? null : _submit,
+                            child: _busy
+                                ? const SizedBox.square(
+                                    dimension: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: PremiumTheme.midnight,
+                                    ),
+                                  )
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        _registering
+                                            ? Icons.person_add_alt_1_rounded
+                                            : Icons.arrow_forward_rounded,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 9),
+                                      Text(_registering ? 'Kayıt ol' : 'Giriş yap'),
+                                    ],
+                                  ),
+                          ),
+                          if (!_registering)
+                            Center(
+                              child: TextButton.icon(
+                                onPressed: _busy ? null : _sendPasswordReset,
+                                icon: const Icon(Icons.lock_reset_rounded, size: 18),
+                                label: const Text('Parolamı unuttum'),
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Uygulamaya erişmek için e-posta adresi doğrulanmış olmalıdır.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: PremiumTheme.mutedText,
+                              height: 1.45,
+                            ),
+                          ),
+                        ],
                       ),
-                      ButtonSegment<bool>(
-                        value: true,
-                        label: Text('Kayıt'),
-                        icon: Icon(Icons.person_add_alt),
-                      ),
-                    ],
-                    selected: {_registering},
-                    onSelectionChanged: _busy ? null : _changeMode,
-                  ),
-                  const SizedBox(height: 20),
-                  TextFormField(
-                    controller: _emailController,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [AutofillHints.email],
-                    decoration: const InputDecoration(
-                      labelText: 'E-posta',
-                      border: OutlineInputBorder(),
                     ),
-                    validator: _validateEmail,
                   ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _passwordController,
-                    obscureText: _obscurePassword,
-                    textInputAction: _registering
-                        ? TextInputAction.next
-                        : TextInputAction.done,
-                    autofillHints: _registering
-                        ? const [AutofillHints.newPassword]
-                        : const [AutofillHints.password],
-                    decoration: InputDecoration(
-                      labelText: 'Parola',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        tooltip: _obscurePassword
-                            ? 'Parolayı göster'
-                            : 'Parolayı gizle',
-                        onPressed: () => setState(
-                          () => _obscurePassword = !_obscurePassword,
-                        ),
-                        icon: Icon(
-                          _obscurePassword
-                              ? Icons.visibility
-                              : Icons.visibility_off,
-                        ),
-                      ),
-                    ),
-                    validator: _validatePassword,
-                    onFieldSubmitted: (_) => _busy ? null : _submit(),
-                  ),
-                  if (_registering) ...[
-                    const SizedBox(height: 14),
-                    TextFormField(
-                      controller: _confirmPasswordController,
-                      obscureText: _obscurePassword,
-                      textInputAction: TextInputAction.done,
-                      decoration: const InputDecoration(
-                        labelText: 'Parolayı doğrulayın',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) => value != _passwordController.text
-                          ? 'Parolalar eşleşmiyor.'
-                          : null,
-                      onFieldSubmitted: (_) => _busy ? null : _submit(),
-                    ),
-                  ],
-                  if (_error != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      _error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                  if (_message != null) ...[
-                    const SizedBox(height: 16),
-                    Text(_message!, textAlign: TextAlign.center),
-                  ],
-                  const SizedBox(height: 20),
-                  FilledButton(
-                    onPressed: _busy ? null : _submit,
-                    child: _busy
-                        ? const SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Text(_registering ? 'Kayıt ol' : 'Giriş yap'),
-                  ),
-                  if (!_registering)
-                    TextButton(
-                      onPressed: _busy ? null : _sendPasswordReset,
-                      child: const Text('Parolamı unuttum'),
-                    ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Uygulamaya erişmek için e-posta adresi doğrulanmış olmalıdır.',
-                    textAlign: TextAlign.center,
-                  ),
-                ],
+                ),
               ),
             ),
           ),
         ),
+      ),
+    ),
+  );
+}
+
+class _StatusMessage extends StatelessWidget {
+  const _StatusMessage({required this.text, this.isError = false});
+
+  final String text;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    decoration: BoxDecoration(
+      color: (isError ? const Color(0xFFFF718A) : PremiumTheme.cyan)
+          .withOpacity(.10),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(
+        color: (isError ? const Color(0xFFFF718A) : PremiumTheme.cyan)
+            .withOpacity(.30),
+      ),
+    ),
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: isError ? const Color(0xFFFFA3B2) : const Color(0xFF9EF2E8),
       ),
     ),
   );

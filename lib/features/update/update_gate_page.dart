@@ -27,7 +27,9 @@ class UpdateGatePage extends StatefulWidget {
 }
 
 class _UpdateGatePageState extends State<UpdateGatePage> {
-  static const _installer = MethodChannel('com.nerooo58.mobileapp/package_installer');
+  static const _installer = MethodChannel(
+    'com.nerooo58.mobileapp/package_installer',
+  );
   bool _busy = false;
   bool _downloaded = false;
   String? _message;
@@ -42,7 +44,8 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
       _apk = await widget.service.downloadAndVerify(widget.manifest);
       if (mounted) setState(() => _downloaded = true);
     } catch (error) {
-      if (mounted) setState(() => _message = 'İndirme/doğrulama başarısız: $error');
+      if (mounted)
+        setState(() => _message = 'İndirme/doğrulama başarısız: $error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -56,21 +59,36 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
       _message = null;
     });
     try {
-      final allowed = await _installer.invokeMethod<bool>('canInstallPackages') ?? false;
+      final allowed =
+          await _installer.invokeMethod<bool>('canInstallPackages') ?? false;
       if (!allowed) {
         await _installer.invokeMethod<void>('openUnknownSourcesSettings');
         if (mounted) {
-          setState(() => _message =
-              'Android ayarlarında bu uygulama için bilinmeyen uygulama yükleme iznini verin, sonra “Kurulumu aç” düğmesine yeniden dokunun.');
+          setState(
+            () => _message =
+                'Android ayarlarında bu uygulama için bilinmeyen uygulama yükleme iznini verin, sonra “Kurulumu aç” düğmesine yeniden dokunun.',
+          );
         }
         return;
       }
-      final opened = await _installer.invokeMethod<bool>('installApk', {'path': apk.path});
+      await widget.service.recordPendingInstall(widget.manifest, apk);
+      final opened = await _installer.invokeMethod<bool>('installApk', {
+        'path': apk.path,
+      });
       if (opened != true && mounted) {
-        setState(() => _message = 'Android paket yükleyicisi açılamadı. Yeniden deneyin.');
+        setState(
+          () => _message =
+              'Android paket yükleyicisi açılamadı. Yeniden deneyin.',
+        );
       }
     } on PlatformException catch (error) {
-      if (mounted) setState(() => _message = 'Android yükleyicisi açılamadı: ${error.message}');
+      if (mounted)
+        setState(
+          () => _message = 'Android yükleyicisi açılamadı: ${error.message}',
+        );
+    } catch (error) {
+      if (mounted)
+        setState(() => _message = 'Güncelleme kuruluma hazırlanamadı: $error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -94,24 +112,38 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.system_update_alt, size: 64, color: theme.colorScheme.primary),
+                    Icon(
+                      Icons.system_update_alt,
+                      size: 64,
+                      color: theme.colorScheme.primary,
+                    ),
                     const SizedBox(height: 20),
                     Text(
-                      widget.mandatory ? 'Devam etmek için güncelleyin' : 'Yeni sürüm hazır',
+                      widget.mandatory
+                          ? 'Devam etmek için güncelleyin'
+                          : 'Yeni sürüm hazır',
                       style: theme.textTheme.headlineSmall,
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 12),
-                    Text('Yüklü: ${widget.currentVersion}  •  Yeni: ${widget.manifest.version}',
-                        textAlign: TextAlign.center),
+                    Text(
+                      'Yüklü: ${widget.currentVersion}  •  Yeni: ${widget.manifest.version}',
+                      textAlign: TextAlign.center,
+                    ),
                     if (widget.manifest.releaseNotes.isNotEmpty) ...[
                       const SizedBox(height: 16),
-                      Text(widget.manifest.releaseNotes, textAlign: TextAlign.center),
+                      Text(
+                        widget.manifest.releaseNotes,
+                        textAlign: TextAlign.center,
+                      ),
                     ],
                     const SizedBox(height: 20),
                     if (_busy) const Center(child: CircularProgressIndicator()),
                     if (_message != null) ...[
-                      Text(_message!, style: TextStyle(color: theme.colorScheme.error)),
+                      Text(
+                        _message!,
+                        style: TextStyle(color: theme.colorScheme.error),
+                      ),
                       const SizedBox(height: 12),
                     ],
                     if (!_downloaded)
@@ -128,7 +160,10 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
                       ),
                     if (!widget.mandatory) ...[
                       const SizedBox(height: 8),
-                      TextButton(onPressed: _busy ? null : widget.onContinue, child: const Text('Daha sonra')),
+                      TextButton(
+                        onPressed: _busy ? null : widget.onContinue,
+                        child: const Text('Daha sonra'),
+                      ),
                     ],
                     const SizedBox(height: 12),
                     Text(
@@ -148,42 +183,52 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
 }
 
 class UpdateCheckFailure extends StatelessWidget {
-  const UpdateCheckFailure({required this.error, required this.onRetry, super.key});
+  const UpdateCheckFailure({
+    required this.error,
+    required this.onRetry,
+    super.key,
+  });
 
   final String error;
   final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.cloud_off, size: 56),
-                  const SizedBox(height: 16),
-                  Text('Sürüm sunucusuna erişilemiyor',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                      textAlign: TextAlign.center),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Güncelleme gerekip gerekmediği güvenli biçimde doğrulanamadı. İnternet bağlantınızı kontrol edip yeniden deneyin.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(error, style: Theme.of(context).textTheme.bodySmall, textAlign: TextAlign.center),
-                  const SizedBox(height: 20),
-                  FilledButton.icon(
-                    onPressed: onRetry,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Yeniden dene'),
-                  ),
-                ],
+    body: SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off, size: 56),
+              const SizedBox(height: 16),
+              Text(
+                'Sürüm sunucusuna erişilemiyor',
+                style: Theme.of(context).textTheme.headlineSmall,
+                textAlign: TextAlign.center,
               ),
-            ),
+              const SizedBox(height: 12),
+              const Text(
+                'Güncelleme gerekip gerekmediği güvenli biçimde doğrulanamadı. İnternet bağlantınızı kontrol edip yeniden deneyin.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                error,
+                style: Theme.of(context).textTheme.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Yeniden dene'),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    ),
+  );
 }

@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'core/theme/premium_theme.dart';
 import 'core/update/update_manifest.dart';
 import 'core/update/update_service.dart';
 import 'features/auth/firebase_auth_bootstrap.dart';
@@ -12,10 +15,9 @@ class MobileApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Uygulama Projesi',
-    theme: ThemeData(
-      colorSchemeSeed: const Color(0xff315c9b),
-      useMaterial3: true,
-    ),
+    theme: PremiumTheme.darkTheme,
+    darkTheme: PremiumTheme.darkTheme,
+    themeMode: ThemeMode.dark,
     home: const StartupPage(),
   );
 }
@@ -63,7 +65,16 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
     try {
       final package = await PackageInfo.fromPlatform();
       final versionCode = int.tryParse(package.buildNumber) ?? 0;
+      await _cleanupVerifiedInstall(
+        packageName: package.packageName,
+        versionCode: versionCode,
+      );
       final manifest = await _service.fetchManifest();
+      await _cleanupVerifiedInstall(
+        packageName: package.packageName,
+        versionCode: versionCode,
+        latestManifestVersionCode: manifest.versionCode,
+      );
       if (!mounted) return;
       setState(() {
         _currentVersion = package.version;
@@ -76,6 +87,24 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _cleanupVerifiedInstall({
+    required String packageName,
+    required int versionCode,
+    int? latestManifestVersionCode,
+  }) async {
+    try {
+      await _service.cleanupAfterVerifiedInstall(
+        packageName: packageName,
+        installedVersionCode: versionCode,
+        latestManifestVersionCode: latestManifestVersionCode,
+      );
+    } on FileSystemException {
+      // Cleanup is best-effort and must never block startup or Auth access.
+    } on FormatException {
+      // Keep malformed pending records intact rather than risking deletion.
     }
   }
 
