@@ -74,18 +74,20 @@ Bu görev Console'a veya uzak Firebase yapılandırmasına dokunmaz. Uygulamayı
 
 ### Güvenlik kuralları ve test
 
-Firebase Authentication'ın kendisi Firestore/Realtime Database/Storage Security Rules ile korunmaz; bu kurallar veri servislerine uygulanır. Uygulamada şu an Firestore veya Storage veri modeli yoktur; bu nedenle `firestore.rules` ve `storage.rules` her okuma/yazmayı varsayılan olarak reddeder. Böylece henüz tanımlanmamış veriye istemciden erişim açılmaz. Gelecekte koleksiyon/yol eklenirken yalnızca ilgili kullanıcı UID'sine ait işlemlere ve `request.auth.token.email_verified == true` koşuluna özel izin verilmelidir. Bu kuralların uzak projeye dağıtımı yapılmadı.
+Firestore için UID tabanlı koleksiyon/path sözleşmesi `docs/firestore-data-model.md` içinde, uygulama tarafındaki path sabitleri `lib/core/firestore/firestore_paths.dart` içindedir. Public profiller özel kullanıcı bilgilerinden ayrıdır; DM'ler sadece iki katılımcıya, grup ve sunucu verileri ise üyelik/rol izinlerine açılır. Arkadaşlık, grup, sunucu, kanal, rapor, engelleme ve Android bildirim tokenı kayıtları da aynı UID sahiplik sınırlarını izler. Firebase Auth ve e-posta doğrulama kapısı değiştirilmemiştir.
 
-Emulator testleri anonim, oturum açmış/doğrulanmamış ve oturum açmış/doğrulanmış istemciler için Firestore okuma/yazma ile Storage indirme/yüklemenin reddedildiğini sınar. Yerelde Node.js 24.12.0+ ve Java 25+ gerekir. CI emulator aşamasında Java 25, Android build aşamasında mevcut Java 17 kullanılır:
+`firestore.rules` doğrulanmış Firebase Auth UID'si, alan allow-list'leri ve her path için sahiplik/katılımcı/üyelik/rol kontrollerini uygular; tanımsız yollar varsayılan olarak reddedilir. `firestore.indexes.json` arkadaşlık listesi ve birebir konuşma sorgularının composite index'lerini tanımlar ve `firebase.json` üzerinden eşlenir. İleti tarihine göre sıralama gibi tek alanlı sorgular Firestore'un varsayılan tek alan index'lerini kullanır.
+
+Emulator testleri anonim, doğrulanmamış, sahip, katılımcı, üye, yetkili ve ilgisiz kullanıcı bağlamlarında olumlu/olumsuz erişimleri sınar: profiller, özel veriler, arkadaşlık geçişleri, DM'ler ve engelleme, grup/sunucu üyeliği ve roller, kanallar, davetler, raporlar, bildirim tokenları, sorgular ve varsayılan ret. Storage indirme/yükleme testleri korunmuş, `storage.rules` değiştirilmemiştir. Fixture kayıtları yalnızca `demo-mobileapp` adlı yerel Emulator projesinde ve test admin bağlamında oluşturulur; uygulama veya uzak projeye sahte veri eklenmez. Yerelde Node.js 24+ ve Java 21+ gerekir:
 
 ```sh
 npm ci --ignore-scripts
 npx firebase emulators:exec --project demo-mobileapp --only firestore,storage "npm test"
 ```
 
-Mevcut `.github/workflows/android.yml` ana dal doğrulama işinde bu emulator testlerini, Flutter analiz/testlerini ve debug APK derlemesini aynı akışta çalıştırır. Emulator komutu `demo-mobileapp` sahte proje kimliğini kullanır; Firebase Console'a veya gerçek projeye bağlanmaz. Release imzalama adımları, paket kimliği ve güncelleme manifesti bu entegrasyonda değiştirilmemiştir.
+Mevcut `.github/workflows/android.yml` aynı doğrulama akışında Emulator testlerini, Flutter analiz/testlerini ve debug APK derlemesini çalıştırır. Firebase Console'a, gerçek Firestore projesine veya uzak rules/index dağıtımına dokunulmamıştır. Gelecekte üretime geçmeden önce yetkili proje sahibi Firestore veritabanını etkinleştirmeli/oluşturmalı, kuralları ve index'leri hedef Firebase projesine gözden geçirip dağıtmalı ve Auth ile test etmelidir; bu görevde bu işlemler istenmiyor veya yapılmıyor. Davet kabulü ve rapor moderasyonu için istemcilere açılmadan önce güvenilir sunucu tarafı akış gerekir.
 
-Firebase Flutter paketlerinin güncel sürümleri Dart 3.12+/Flutter 3.44+ ister. Android Firebase yönergeleri Android 7.0/API 24 veya üzerini gerektirdiğinden Android `minSdk` 24'e ayarlanmıştır; Android 6/API 23 cihazlar bu yeni sürümü kuramaz. `versionCode`, release imza ayarları ve zorunlu güncelleme mekanizması değiştirilmemiştir.
+Cloud Firestore Flutter SDK'sı `cloud_firestore` ile bağımlılık ağacına eklidir. Android `minSdk`, `versionCode`, release imza ayarları ve zorunlu güncelleme mekanizması bu görevde değiştirilmemiştir.
 
 ## Sonraki sürümler ve zorunlu güncelleme eşiği
 
@@ -102,11 +104,15 @@ lib/app.dart                    Uygulama kabuğu ve açılış kontrolü
 lib/core/auth/                  Firebase Auth servisleri ve erişim politikası
 lib/features/auth/              Kayıt/giriş, doğrulama ve oturum kapısı
 lib/core/update/                 Manifest modeli, sürüm/indirme servisi
+lib/core/firestore/              Firestore koleksiyon ve path sözleşmeleri
 lib/features/update/             Güncelleme ekranı ve yeniden deneme
 lib/features/home/               İşlevsiz başlangıç ekranı
 android/                         Paket kimliği, FileProvider ve installer köprüsü
 android/app/google-services.json Android Firebase client config
-firestore.rules, storage.rules   Varsayılan kapalı Firebase veri kuralları
+firestore.rules                  UID/üyelik/rol tabanlı Firestore kuralları
+firestore.indexes.json           Arkadaşlık ve DM composite index'leri
+storage.rules                    Değiştirilmeden kapalı Storage kuralları
+docs/firestore-data-model.md     Koleksiyon şeması ve sorgu sözleşmesi
 release/update-policy.json       Minimum desteklenen sürüm politikası
 .github/workflows/android.yml    CI, imzalı Release ve Pages manifesti
 ```
