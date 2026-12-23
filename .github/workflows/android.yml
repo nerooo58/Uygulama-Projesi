@@ -23,10 +23,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.50.4'
           cache: true
       - name: Resolve packages
         run: flutter pub get
@@ -60,10 +61,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.50.4'
           cache: true
       - name: Validate version, release tag and signing secrets
         env:
