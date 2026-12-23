@@ -48,6 +48,7 @@ android {
                 signingConfig = null
             }
             isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }
