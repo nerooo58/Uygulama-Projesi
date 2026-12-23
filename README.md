@@ -1,10 +1,11 @@
-# Uygulama Projesi — Android APK altyapısı
+# Uygulama Projesi — Android APK ve Firebase Auth altyapısı
 
-Bu depo, yalnızca Android telefon ve tabletler için Flutter/Dart altyapısı sağlar. Paket kimliği sabittir: **`com.nerooo58.mobileapp`**. Uygulamanın asıl işlevleri bu altyapı çalışmasının kapsamında değildir.
+Bu depo, yalnızca Android telefon ve tabletler için Flutter/Dart altyapısı sağlar. Paket kimliği sabittir: **`com.nerooo58.mobileapp`**. Sürüm/güncelleme akışına ek olarak e-posta/parola ile Firebase Authentication, e-posta doğrulama ve doğrulanmış hesap erişim kapısı bulunur.
 
 ## Neler var?
 
 - Modüler Flutter başlangıcı (`lib/core`, `lib/features`).
+- Firebase e-posta/parola kayıt ve giriş, doğrulama kapısı, parola sıfırlama ve çıkış.
 - `main` dalında GitHub Actions statik analiz, birim testleri ve dağıtım için olmayan debug APK derlemesi yapar.
 - `v*` etiketi, gerekli release imzalama Secrets değerleri varsa aynı anahtarla imzalı APK oluşturur ve GitHub Release’e `app-release.apk` olarak ekler.
 - Release APK için SHA-256 hesaplanır ve GitHub Pages’e `latest.json` manifesti yayımlanır.
@@ -61,6 +62,31 @@ Depoda **Settings → Pages → Build and deployment → Source → GitHub Actio
 
 Sonraki release’lerde tag’i yayımladıktan sonra **Actions** sekmesinden `Android build and release` akışını izleyin; başarılı build release asset'ini ve Pages manifestini otomatik günceller.
 
+## Firebase Authentication
+
+`android/app/google-services.json`, bu uygulamaya ait Android Firebase istemci yapılandırmasıdır ve paket kimliği `com.nerooo58.mobileapp` ile eşleşir. Bu dosya Firebase istemci tanımlayıcılarını içerir; service-account JSON'u, özel anahtar veya parola değildir. Android yapılandırması `firebase_core`/`firebase_auth` ile kullanılır. Firebase SDK'sı oturumu Android'de yerel olarak yönetir; uygulama parolayı veya token'ı kendi dosyalarına yazmaz.
+
+Kayıt e-posta/parola ile hesap açar ve doğrulama e-postası gönderir. Kullanıcı giriş yapabilir ancak e-posta doğrulanana kadar güncelleme kontrolünü geçen uygulama özelliklerine alınmaz. Doğrulama ekranında e-posta yeniden gönderilebilir, hesap durumu sunucudan yenilenebilir veya çıkış yapılabilir. Uygulama öne döndüğünde kullanıcı bilgisi ve ID token yenilenir. Parola sıfırlama isteği, hesap varlığını açığa çıkarmamak için genel başarı mesajı gösterir.
+
+### Kullanıcının Firebase Console'da tamamlaması gerekenler
+
+Bu görev Console'a veya uzak Firebase yapılandırmasına dokunmaz. Uygulamayı kullanmadan önce Firebase Console'da **Authentication → Sign-in method → Email/Password** sağlayıcısını etkinleştirip kaydedin. **Authentication → Templates** bölümündeki doğrulama ve parola sıfırlama e-posta şablonlarını/gönderen adını kontrol edin. Console'daki Android uygulama kaydının paket kimliği `com.nerooo58.mobileapp` olmalıdır. Sağlayıcı etkin değilse uygulama bunu kullanıcıya bildirir (`operation-not-allowed`).
+
+### Güvenlik kuralları ve test
+
+Firebase Authentication'ın kendisi Firestore/Realtime Database/Storage Security Rules ile korunmaz; bu kurallar veri servislerine uygulanır. Uygulamada şu an Firestore veya Storage veri modeli yoktur; bu nedenle `firestore.rules` ve `storage.rules` her okuma/yazmayı varsayılan olarak reddeder. Böylece henüz tanımlanmamış veriye istemciden erişim açılmaz. Gelecekte koleksiyon/yol eklenirken yalnızca ilgili kullanıcı UID'sine ait işlemlere ve `request.auth.token.email_verified == true` koşuluna özel izin verilmelidir. Bu kuralların uzak projeye dağıtımı yapılmadı.
+
+Emulator testleri anonim, oturum açmış/doğrulanmamış ve oturum açmış/doğrulanmış istemciler için Firestore okuma/yazma ile Storage indirme/yüklemenin reddedildiğini sınar. Yerelde Node.js 24.12.0+ ve Java 25+ gerekir. CI emulator aşamasında Java 25, Android build aşamasında mevcut Java 17 kullanılır:
+
+```sh
+npm ci --ignore-scripts
+npx firebase emulators:exec --project demo-mobileapp --only firestore,storage "npm test"
+```
+
+Mevcut `.github/workflows/android.yml` ana dal doğrulama işinde bu emulator testlerini, Flutter analiz/testlerini ve debug APK derlemesini aynı akışta çalıştırır. Emulator komutu `demo-mobileapp` sahte proje kimliğini kullanır; Firebase Console'a veya gerçek projeye bağlanmaz. Release imzalama adımları, paket kimliği ve güncelleme manifesti bu entegrasyonda değiştirilmemiştir.
+
+Firebase Flutter paketlerinin güncel sürümleri Dart 3.12+/Flutter 3.44+ ister. Android Firebase yönergeleri Android 7.0/API 24 veya üzerini gerektirdiğinden Android `minSdk` 24'e ayarlanmıştır; Android 6/API 23 cihazlar bu yeni sürümü kuramaz. `versionCode`, release imza ayarları ve zorunlu güncelleme mekanizması değiştirilmemiştir.
+
 ## Sonraki sürümler ve zorunlu güncelleme eşiği
 
 Sonraki sürümlerde `pubspec.yaml` sürümünü hem semver adı hem artan build code ile güncelleyin. Örnek: `0.1.1+2` → `0.1.2+3`; release etiketi `v0.1.2` olur. `versionCode` (artı işaretinden sonraki sayı) her Release’te kesinlikle artmalıdır; workflow, yayımlanan hedef etiketi hariç önceki Release'i denetler ve mevcut Release yeniden denendiğinde kendisiyle karşılaştırmaz. Etiket, sürüm adı ve imzalı APK uyumsuzsa Release başarısız olur.
@@ -73,10 +99,14 @@ Android normal bir APK güncellemesinde uygulama verisini korur; bunun için pak
 
 ```text
 lib/app.dart                    Uygulama kabuğu ve açılış kontrolü
+lib/core/auth/                  Firebase Auth servisleri ve erişim politikası
+lib/features/auth/              Kayıt/giriş, doğrulama ve oturum kapısı
 lib/core/update/                 Manifest modeli, sürüm/indirme servisi
 lib/features/update/             Güncelleme ekranı ve yeniden deneme
 lib/features/home/               İşlevsiz başlangıç ekranı
 android/                         Paket kimliği, FileProvider ve installer köprüsü
+android/app/google-services.json Android Firebase client config
+firestore.rules, storage.rules   Varsayılan kapalı Firebase veri kuralları
 release/update-policy.json       Minimum desteklenen sürüm politikası
 .github/workflows/android.yml    CI, imzalı Release ve Pages manifesti
 ```

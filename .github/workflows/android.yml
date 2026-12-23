@@ -12,13 +12,29 @@ permissions:
 
 jobs:
   validate:
-    name: Analyze, test and build Android debug APK
+    name: Analyze, test Firebase rules and build Android debug APK
     if: github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref_name == 'main')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Set up Node.js for Firebase rule tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.12.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install Firebase rule test tools
+        run: npm ci --ignore-scripts
+      - name: Test Firebase rules in emulators
+        run: npx firebase emulators:exec --project demo-mobileapp --only firestore,storage "npm test"
+      - name: Restore Java 17 for Android build
         uses: actions/setup-java@v4
         with:
           distribution: temurin

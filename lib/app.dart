@@ -3,7 +3,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'core/update/update_manifest.dart';
 import 'core/update/update_service.dart';
-import 'features/home/home_page.dart';
+import 'features/auth/firebase_auth_bootstrap.dart';
 import 'features/update/update_gate_page.dart';
 
 class MobileApp extends StatelessWidget {
@@ -11,10 +11,13 @@ class MobileApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Uygulama Projesi',
-        theme: ThemeData(colorSchemeSeed: const Color(0xff315c9b), useMaterial3: true),
-        home: const StartupPage(),
-      );
+    title: 'Uygulama Projesi',
+    theme: ThemeData(
+      colorSchemeSeed: const Color(0xff315c9b),
+      useMaterial3: true,
+    ),
+    home: const StartupPage(),
+  );
 }
 
 class StartupPage extends StatefulWidget {
@@ -93,17 +96,19 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
         mandatory: mandatory,
         currentVersion: _currentVersion ?? 'bilinmiyor',
         service: _service,
-        onContinue: () => setState(() => _destination = _StartupDestination.home()),
+        onContinue: () =>
+            setState(() => _destination = _StartupDestination.home()),
       );
     }
-    return HomePage(version: _currentVersion ?? 'bilinmiyor');
+    return FirebaseAuthBootstrap(version: _currentVersion ?? 'bilinmiyor');
   }
 }
 
 class _StartupDestination {
   const _StartupDestination._({this.manifest});
 
-  const _StartupDestination.update(UpdateManifest manifest) : this._(manifest: manifest);
+  const _StartupDestination.update(UpdateManifest manifest)
+    : this._(manifest: manifest);
 
   const _StartupDestination.home() : this._();
 

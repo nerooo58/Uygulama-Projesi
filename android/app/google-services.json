@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "39250477589",
+    "project_id": "uygulamaproje",
+    "storage_bucket": "uygulamaproje.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:39250477589:android:4000e45d0c18047915841c",
+        "android_client_info": {
+          "package_name": "com.nerooo58.mobileapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC-p3RnaPfUxRObB7ClIMh1IEdT1pGyQTk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

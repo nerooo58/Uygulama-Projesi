@@ -1,0 +1,11 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // No app file storage paths are in use. Keep the bucket closed by default.
+    // Future user-owned paths must check both UID ownership and email verification.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

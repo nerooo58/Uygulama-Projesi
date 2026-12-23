@@ -19,6 +19,13 @@ android/key.properties
 *.p12
 *.pfx
 
+# Firebase emulator tests
+node_modules/
+firebase-debug.log
+ui-debug.log
+firestore-debug.log
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+
 # Editors / OS
 .idea/
 .vscode/

@@ -1,0 +1,12 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // This app has no Firestore data model yet. Keep every path closed by default.
+    // When collections are introduced, grant only per-user access and require
+    // request.auth.token.email_verified == true for protected data.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
