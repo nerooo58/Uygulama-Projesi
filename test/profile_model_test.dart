@@ -40,6 +40,6 @@ void main() {
     expect(profile.displayName, 'Ada');
     expect(profile.avatarPath, isNull);
     expect(profile.coverPath, isNull);
-    expect(profile.usernameChangedAt, DateTime.utc(2026, 1, 1));
+    expect(profile.usernameChangedAt?.toUtc(), DateTime.utc(2026, 1, 1));
   });
 }
