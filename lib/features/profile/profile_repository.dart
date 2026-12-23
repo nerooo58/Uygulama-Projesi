@@ -1,29 +1,13 @@
-import 'dart:developer' as developer;
-import 'dart:typed_data';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
-import 'package:firebase_storage/firebase_storage.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../core/firestore/firestore_paths.dart';
 import 'profile_model.dart';
 
-enum ProfileImageKind { avatar, cover }
-
-class ProfileRepository {
-  ProfileRepository({
-    FirebaseFirestore? firestore,
-    FirebaseStorage? storage,
-    FirebaseFunctions? functions,
-  }) : _firestore = firestore ?? FirebaseFirestore.instance,
-       _storage = storage ?? FirebaseStorage.instance,
-       _functions =
-           functions ?? FirebaseFunctions.instanceFor(region: 'europe-west3');
+class ProfileRepository implements ProfileDataSource {
+  ProfileRepository({FirebaseFirestore? firestore})
+    : _firestore = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _firestore;
-  final FirebaseStorage _storage;
-  final FirebaseFunctions _functions;
 
   DocumentReference<Map<String, dynamic>> _profileReference(String uid) =>
       _firestore.doc(FirestorePaths.publicProfile(uid));
@@ -31,56 +15,115 @@ class ProfileRepository {
   DocumentReference<Map<String, dynamic>> _privateReference(String uid) =>
       _firestore.doc(FirestorePaths.privateUser(uid));
 
+  DocumentReference<Map<String, dynamic>> _usernameReservationReference(
+    String username,
+  ) => _firestore.doc('usernameReservations/$username');
+
+  @override
   Stream<ProfileRecord?> watchProfile(String uid) =>
       _profileReference(uid).snapshots().map(ProfileRecord.fromSnapshot);
 
+  @override
   Future<ProfileRecord?> getProfile(String uid) async =>
       ProfileRecord.fromSnapshot(await _profileReference(uid).get());
 
-  Future<void> saveProfileFields({
+  @override
+  Future<void> saveProfile({
     required String uid,
     required String displayName,
     required String bio,
+    required String? username,
+    required String avatarCharacter,
+    required String avatarBackground,
+    required String avatarPattern,
+    required String profileBadge,
   }) async {
     final cleanName = displayName.trim();
     final cleanBio = bio.trim();
+    final cleanUsername = ProfileUsernamePolicy.normalize(username);
     if (cleanName.isEmpty || cleanName.length > 48) {
       throw ArgumentError('Görünen ad 1-48 karakter arasında olmalıdır.');
     }
     if (cleanBio.length > 160) {
       throw ArgumentError('Biyografi en fazla 160 karakter olabilir.');
     }
+    if (cleanUsername != null &&
+        !ProfileUsernamePolicy.isValid(cleanUsername)) {
+      throw ArgumentError(
+        'Kullanıcı adı 3-24 karakter olmalı; ayrılmış veya geçersiz ad kullanılamaz.',
+      );
+    }
+    if (!ProfileAvatarCatalog.containsSelection(
+      character: avatarCharacter,
+      background: avatarBackground,
+      pattern: avatarPattern,
+      badge: profileBadge,
+    )) {
+      throw ArgumentError('Avatar seçimi desteklenmiyor.');
+    }
 
-    final reference = _profileReference(uid);
-    final existing = await reference.get();
+    final profileReference = _profileReference(uid);
+    final snapshot = await profileReference.get();
+    final existing = snapshot.data() ?? const <String, dynamic>{};
+    final currentUsername = existing['username'] as String?;
+    if (currentUsername != null && cleanUsername == null) {
+      throw ArgumentError('Kullanıcı adı kaldırılamaz; başka bir ad seçin.');
+    }
+    if (currentUsername != null &&
+        !ProfileUsernamePolicy.isValid(currentUsername)) {
+      throw StateError(
+        'Kayıtlı kullanıcı adı biçimi güvenli biçimde değiştirilemiyor.',
+      );
+    }
+
+    final usernameChanged =
+        cleanUsername != null && cleanUsername != currentUsername;
     final fields = <String, Object?>{
       'displayName': cleanName,
       'bio': cleanBio,
+      'avatarCharacter': avatarCharacter,
+      'avatarBackground': avatarBackground,
+      'avatarPattern': avatarPattern,
+      'profileBadge': profileBadge,
       'updatedAt': FieldValue.serverTimestamp(),
     };
+    if (cleanUsername != null) fields['username'] = cleanUsername;
+    if (usernameChanged) {
+      fields['usernameChangedAt'] = FieldValue.serverTimestamp();
+    }
 
-    if (existing.exists) {
-      await reference.update(fields);
+    final batch = _firestore.batch();
+    if (snapshot.exists) {
+      batch.update(profileReference, fields);
     } else {
-      await reference.set({
+      batch.set(profileReference, {
         'uid': uid,
         ...fields,
         'createdAt': FieldValue.serverTimestamp(),
       });
     }
+
+    if (usernameChanged) {
+      final reservation = _usernameReservationReference(cleanUsername);
+      batch.set(reservation, {
+        'uid': uid,
+        'claimedAt': FieldValue.serverTimestamp(),
+        'releasedAt': null,
+        // Kept null during rollout for compatibility with existing reservations
+        // written by the earlier callable implementation.
+        'reusableAt': null,
+      });
+      if (currentUsername != null) {
+        batch.update(_usernameReservationReference(currentUsername), {
+          'releasedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
   }
 
-  Future<DateTime?> claimUsername(String rawUsername) async {
-    final requested = rawUsername.trim().replaceFirst(RegExp(r'^@'), '');
-    final callable = _functions.httpsCallable('claimUsername');
-    final result = await callable.call<Map<String, dynamic>>({
-      'username': requested,
-    });
-    final nextChangeAt = result.data['nextChangeAt'];
-    if (nextChangeAt is String) return DateTime.tryParse(nextChangeAt);
-    return null;
-  }
-
+  @override
   Future<PrivateProfileSettings> getOrCreatePrivateSettings({
     required String uid,
     required String email,
@@ -114,6 +157,7 @@ class ProfileRepository {
     return PrivateProfileSettings.fromData({...data, 'email': cleanEmail});
   }
 
+  @override
   Future<void> setProfileVisibility({
     required String uid,
     required String email,
@@ -142,112 +186,5 @@ class ProfileRepository {
         'updatedAt': FieldValue.serverTimestamp(),
       });
     }
-  }
-
-  Future<void> uploadProfileImage({
-    required String uid,
-    required ProfileImageKind kind,
-    required XFile image,
-  }) async {
-    final data = await image.readAsBytes();
-    if (data.isEmpty) throw ArgumentError('Seçilen görsel boş.');
-
-    final contentType = _contentTypeFor(image);
-    if (contentType == null) {
-      throw ArgumentError('JPEG, PNG veya WebP biçiminde bir görsel seçin.');
-    }
-    final maxBytes = kind == ProfileImageKind.avatar
-        ? 5 * 1024 * 1024
-        : 8 * 1024 * 1024;
-    if (data.lengthInBytes > maxBytes) {
-      final maxMiB = kind == ProfileImageKind.avatar ? 5 : 8;
-      throw ArgumentError('Görsel boyutu $maxMiB MiB sınırını aşıyor.');
-    }
-
-    final assetType = kind == ProfileImageKind.avatar ? 'avatar' : 'cover';
-    final field = kind == ProfileImageKind.avatar ? 'avatarPath' : 'coverPath';
-    final newPath =
-        'users/$uid/profile/$assetType/${DateTime.now().microsecondsSinceEpoch}';
-    final reference = _storage.ref(newPath);
-    final profileReference = _profileReference(uid);
-    final profileSnapshot = await profileReference.get();
-    if (!profileSnapshot.exists) {
-      throw StateError(
-        'Önce görünen adınızı kaydedin, ardından görsel yükleyin.',
-      );
-    }
-    final oldPath = profileSnapshot.data()?[field] as String?;
-
-    try {
-      await reference.putData(data, SettableMetadata(contentType: contentType));
-      await profileReference.update({
-        field: newPath,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-    } catch (_) {
-      try {
-        await reference.delete();
-      } on FirebaseException {
-        // Best-effort cleanup; preserve the original upload/update failure.
-      }
-      rethrow;
-    }
-
-    if (oldPath != null && oldPath != newPath) {
-      await _deleteStorageObjectBestEffort(oldPath);
-    }
-  }
-
-  Future<void> removeProfileImage({
-    required String uid,
-    required ProfileImageKind kind,
-  }) async {
-    final field = kind == ProfileImageKind.avatar ? 'avatarPath' : 'coverPath';
-    final reference = _profileReference(uid);
-    final snapshot = await reference.get();
-    final oldPath = snapshot.data()?[field] as String?;
-    if (!snapshot.exists || oldPath == null || oldPath.isEmpty) return;
-
-    await reference.update({
-      field: FieldValue.delete(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    await _deleteStorageObjectBestEffort(oldPath);
-  }
-
-  Future<Uint8List?> loadImage(String path, {required int maxBytes}) async {
-    try {
-      return await _storage.ref(path).getData(maxBytes);
-    } on FirebaseException {
-      rethrow;
-    }
-  }
-
-  Future<void> _deleteStorageObjectBestEffort(String path) async {
-    try {
-      await _storage.ref(path).delete();
-    } catch (error, stackTrace) {
-      developer.log(
-        'Profile image cleanup failed after the profile change was saved.',
-        name: 'enano.profile',
-        error: error,
-        stackTrace: stackTrace,
-      );
-    }
-  }
-
-  String? _contentTypeFor(XFile image) {
-    final supplied = image.mimeType?.toLowerCase();
-    if (supplied == 'image/jpeg' ||
-        supplied == 'image/png' ||
-        supplied == 'image/webp') {
-      return supplied;
-    }
-
-    final name = image.name.toLowerCase();
-    if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
-    if (name.endsWith('.png')) return 'image/png';
-    if (name.endsWith('.webp')) return 'image/webp';
-    return null;
   }
 }

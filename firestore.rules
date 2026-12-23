@@ -22,6 +22,61 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLength);
     }
 
+    function validUsername(username) {
+      return username is string
+        && username.matches('^[a-z0-9][a-z0-9._]{1,22}[a-z0-9]$')
+        && !(username in ['admin', 'api', 'enano', 'help', 'info', 'moderator', 'null', 'root', 'settings', 'support', 'undefined']);
+    }
+
+    function validAvatarSelection(data) {
+      return data.keys().hasAll(['avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
+        && data.avatarCharacter in ['astronaut', 'fox', 'cat', 'robot', 'owl', 'alien']
+        && data.avatarBackground in ['violet', 'cyan', 'pink', 'sunset', 'ocean', 'graphite']
+        && data.avatarPattern in ['solid', 'diagonal', 'dots', 'rings']
+        && data.profileBadge in ['none', 'spark', 'star', 'bolt', 'crown', 'moon'];
+    }
+
+    function reservationMatchesProfile(uid, username) {
+      let reservation = getAfter(/databases/$(database)/documents/usernameReservations/$(username)).data;
+      return reservation.uid == uid
+        && reservation.claimedAt == request.time
+        && reservation.releasedAt == null
+        && reservation.reusableAt == null;
+    }
+
+    function releasedReservationMatchesProfile(uid, username) {
+      let reservation = getAfter(/databases/$(database)/documents/usernameReservations/$(username)).data;
+      return reservation.uid == uid && reservation.releasedAt == request.time;
+    }
+
+    function sameOptionalField(before, after, field) {
+      return (!(field in before) && !(field in after))
+        || ((field in before) && (field in after) && before[field] == after[field]);
+    }
+
+    function unchangedUsernameFields() {
+      return sameOptionalField(resource.data, request.resource.data, 'username')
+        && sameOptionalField(resource.data, request.resource.data, 'usernameChangedAt');
+    }
+
+    function newProfileClaimIsValid(uid) {
+      return 'username' in request.resource.data
+        && validUsername(request.resource.data.username)
+        && request.resource.data.usernameChangedAt == request.time
+        && reservationMatchesProfile(uid, request.resource.data.username);
+    }
+
+    function changedProfileClaimIsValid(uid) {
+      return 'username' in request.resource.data
+        && validUsername(request.resource.data.username)
+        && request.resource.data.usernameChangedAt == request.time
+        && reservationMatchesProfile(uid, request.resource.data.username)
+        && (!('username' in resource.data)
+          || (resource.data.usernameChangedAt is timestamp
+            && request.time - resource.data.usernameChangedAt >= duration.value(48, 'h')
+            && releasedReservationMatchesProfile(uid, resource.data.username)));
+    }
+
     function canReadPublicProfile(uid) {
       return verifiedUser() && (
         request.auth.uid == uid
@@ -85,34 +140,80 @@ service cloud.firestore {
       allow list: if false;
 
       allow create: if self(uid)
-        && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['uid', 'displayName', 'bio', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'createdAt', 'updatedAt'])
         && request.resource.data.uid == uid
         && validText(request.resource.data.displayName, 48)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && validOptionalText(request.resource.data, 'bio', 160)
-        && (!('avatarPath' in request.resource.data) || request.resource.data.avatarPath is string)
-        && (!('coverPath' in request.resource.data) || request.resource.data.coverPath is string);
+        && validAvatarSelection(request.resource.data)
+        && (!('usernameChangedAt' in request.resource.data) || 'username' in request.resource.data)
+        && (!('username' in request.resource.data) || newProfileClaimIsValid(uid));
 
       allow update: if self(uid)
-        && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'bio', 'avatarPath', 'coverPath', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'updatedAt'])
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
         && validText(request.resource.data.displayName, 48)
         && validOptionalText(request.resource.data, 'bio', 160)
-        && (!('avatarPath' in request.resource.data) || request.resource.data.avatarPath is string)
-        && (!('coverPath' in request.resource.data) || request.resource.data.coverPath is string);
+        && validAvatarSelection(request.resource.data)
+        && (unchangedUsernameFields() || changedProfileClaimIsValid(uid));
 
       allow delete: if false;
     }
 
     match /usernameReservations/{normalizedUsername} {
-      // Reserved and maintained exclusively by trusted backend Admin SDK code.
-      allow read, write: if false;
+      function validReservationClaim(data) {
+        return data.keys().hasAll(['uid', 'claimedAt', 'releasedAt', 'reusableAt'])
+          && data.keys().hasOnly(['uid', 'claimedAt', 'releasedAt', 'reusableAt'])
+          && data.uid == request.auth.uid
+          && data.claimedAt == request.time
+          && data.releasedAt == null
+          && data.reusableAt == null
+          && getAfter(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data.username == normalizedUsername
+          && getAfter(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data.usernameChangedAt == request.time;
+      }
+
+      function canReuseReservation() {
+        return resource.data.uid == request.auth.uid
+          || (('reusableAt' in resource.data)
+            && resource.data.reusableAt is timestamp
+            && resource.data.reusableAt <= request.time)
+          || (('releasedAt' in resource.data)
+            && resource.data.releasedAt is timestamp
+            && request.time - resource.data.releasedAt >= duration.value(48, 'h'));
+      }
+
+      function validReservationRelease() {
+        let profile = getAfter(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data;
+        return request.resource.data.keys().hasAll(['uid', 'claimedAt', 'releasedAt', 'reusableAt'])
+          && request.resource.data.keys().hasOnly(['uid', 'claimedAt', 'releasedAt', 'reusableAt'])
+          && resource.data.uid == request.auth.uid
+          && resource.data.claimedAt is timestamp
+          && ('reusableAt' in resource.data)
+          && resource.data.reusableAt == null
+          && (!('releasedAt' in resource.data) || resource.data.releasedAt == null)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.claimedAt == resource.data.claimedAt
+          && request.resource.data.reusableAt == resource.data.reusableAt
+          && request.resource.data.releasedAt == request.time
+          && profile.username != normalizedUsername
+          && profile.usernameChangedAt == request.time;
+      }
+
+      allow read: if false;
+      allow create: if verifiedUser()
+        && validUsername(normalizedUsername)
+        && validReservationClaim(request.resource.data);
+      allow update: if verifiedUser()
+        && validUsername(normalizedUsername)
+        && (validReservationClaim(request.resource.data) && canReuseReservation()
+          || validReservationRelease());
+      allow delete: if false;
     }
 
     match /privateUsers/{uid} {

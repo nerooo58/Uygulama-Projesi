@@ -1,112 +1,155 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 
 import '../../core/theme/premium_theme.dart';
-import 'profile_repository.dart';
+import 'profile_model.dart';
 
-class ProfileImage extends StatefulWidget {
-  const ProfileImage({
-    required this.path,
+class ProfileAvatar extends StatelessWidget {
+  const ProfileAvatar({
+    required this.character,
+    required this.background,
+    required this.pattern,
+    required this.badge,
     required this.size,
-    this.cover = false,
     super.key,
   });
 
-  final String? path;
+  final String character;
+  final String background;
+  final String pattern;
+  final String badge;
   final double size;
-  final bool cover;
 
-  @override
-  State<ProfileImage> createState() => _ProfileImageState();
-}
+  static const _backgrounds = <String, List<Color>>{
+    'violet': [Color(0xFF512C9B), Color(0xFFB13A88)],
+    'cyan': [Color(0xFF075A80), Color(0xFF1DB7B8)],
+    'pink': [Color(0xFF762750), Color(0xFFE44A9D)],
+    'sunset': [Color(0xFFB36A35), Color(0xFFD83D70)],
+    'ocean': [Color(0xFF073C67), Color(0xFF317CC4)],
+    'graphite': [Color(0xFF292D42), Color(0xFF596179)],
+  };
 
-class _ProfileImageState extends State<ProfileImage> {
-  late Future<Uint8List?> _image;
+  static const _characters = <String, IconData>{
+    'astronaut': Icons.rocket_launch_rounded,
+    'fox': Icons.pets_rounded,
+    'cat': Icons.face_3_rounded,
+    'robot': Icons.smart_toy_rounded,
+    'owl': Icons.nightlight_round,
+    'alien': Icons.auto_awesome_rounded,
+  };
 
-  @override
-  void initState() {
-    super.initState();
-    _image = _load();
-  }
-
-  @override
-  void didUpdateWidget(covariant ProfileImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path || oldWidget.cover != widget.cover) {
-      _image = _load();
-    }
-  }
-
-  Future<Uint8List?> _load() {
-    final path = widget.path;
-    if (path == null || path.isEmpty) return Future.value(null);
-    return ProfileRepository().loadImage(
-      path,
-      maxBytes: widget.cover ? 8 * 1024 * 1024 : 5 * 1024 * 1024,
-    );
-  }
+  static const _badges = <String, IconData>{
+    'spark': Icons.auto_awesome_rounded,
+    'star': Icons.star_rounded,
+    'bolt': Icons.bolt_rounded,
+    'crown': Icons.workspace_premium_rounded,
+    'moon': Icons.nightlight_round,
+  };
 
   @override
   Widget build(BuildContext context) {
-    final child = FutureBuilder<Uint8List?>(
-      future: _image,
-      builder: (context, snapshot) {
-        if (snapshot.hasData && snapshot.data != null) {
-          return Image.memory(
-            snapshot.data!,
-            fit: BoxFit.cover,
-            width: widget.cover ? double.infinity : widget.size,
-            height: widget.cover ? widget.size * .42 : widget.size,
-            errorBuilder: (context, error, stackTrace) => _placeholder(),
-          );
-        }
-        return _placeholder(
-          loading:
-              snapshot.connectionState == ConnectionState.waiting &&
-              widget.path != null,
-        );
-      },
-    );
+    final safeBackground = _backgrounds.containsKey(background)
+        ? background
+        : ProfileAvatarCatalog.defaultBackground;
+    final safeCharacter = _characters.containsKey(character)
+        ? character
+        : ProfileAvatarCatalog.defaultCharacter;
+    final colors = _backgrounds[safeBackground]!;
+    final badgeIcon = _badges[badge];
 
-    if (widget.cover) {
-      return SizedBox(
-        width: double.infinity,
-        height: widget.size * .42,
-        child: ClipRRect(borderRadius: BorderRadius.circular(22), child: child),
-      );
-    }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.size * .32),
-      child: SizedBox(width: widget.size, height: widget.size, child: child),
+      borderRadius: BorderRadius.circular(size * .32),
+      child: SizedBox.square(
+        dimension: size,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: colors,
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (pattern != 'solid')
+                CustomPaint(painter: _AvatarPatternPainter(pattern: pattern)),
+              Center(
+                child: Icon(
+                  _characters[safeCharacter],
+                  size: size * .48,
+                  color: Colors.white.withOpacity(.94),
+                ),
+              ),
+              if (badgeIcon != null)
+                Positioned(
+                  right: size * .06,
+                  bottom: size * .06,
+                  child: Container(
+                    width: size * .30,
+                    height: size * .30,
+                    decoration: BoxDecoration(
+                      color: PremiumTheme.midnight.withOpacity(.85),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white.withOpacity(.8)),
+                    ),
+                    child: Icon(
+                      badgeIcon,
+                      size: size * .17,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
+}
 
-  Widget _placeholder({bool loading = false}) => Container(
-    width: widget.cover ? double.infinity : widget.size,
-    height: widget.cover ? widget.size * .42 : widget.size,
-    decoration: BoxDecoration(
-      gradient: LinearGradient(
-        colors: [
-          PremiumTheme.pink.withOpacity(.38),
-          PremiumTheme.cyan.withOpacity(.30),
-        ],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ),
-    ),
-    child: Center(
-      child: loading
-          ? const SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : Icon(
-              widget.cover ? Icons.image_outlined : Icons.person_rounded,
-              color: Colors.white.withOpacity(.86),
-              size: widget.cover ? 34 : widget.size * .52,
-            ),
-    ),
-  );
+class _AvatarPatternPainter extends CustomPainter {
+  const _AvatarPatternPainter({required this.pattern});
+
+  final String pattern;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withOpacity(.17)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3;
+
+    switch (pattern) {
+      case 'diagonal':
+        const step = 14.0;
+        for (var x = -size.height; x < size.width + size.height; x += step) {
+          canvas.drawLine(
+            Offset(x, size.height),
+            Offset(x + size.height, 0),
+            paint,
+          );
+        }
+      case 'dots':
+        const step = 12.0;
+        final dotPaint = Paint()
+          ..color = Colors.white.withOpacity(.23)
+          ..style = PaintingStyle.fill;
+        for (var x = step / 2; x < size.width; x += step) {
+          for (var y = step / 2; y < size.height; y += step) {
+            canvas.drawCircle(Offset(x, y), 1.4, dotPaint);
+          }
+        }
+      case 'rings':
+        final center = Offset(size.width / 2, size.height / 2);
+        for (var radius = size.width * .18; radius < size.width; radius += 12) {
+          canvas.drawCircle(center, radius, paint);
+        }
+      default:
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AvatarPatternPainter oldDelegate) =>
+      oldDelegate.pattern != pattern;
 }

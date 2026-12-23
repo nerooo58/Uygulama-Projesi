@@ -1,65 +1,56 @@
-# ENANO Firestore data contract
+# ENANO Firestore veri sözleşmesi
 
-This document defines the client-facing Firestore paths and security boundary. Profile UI behavior is implemented in the app, while the existing Firebase Authentication and verified-email gate remain in place. Emulator fixtures use only the disposable `demo-mobileapp` project; this work does not seed or modify production data, deploy production rules/indexes, or deploy Cloud Functions.
+Bu belge uygulamanın Firestore koleksiyonlarını ve güvenlik sınırlarını tanımlar. Firebase Authentication ve e-posta doğrulama kapısı korunur. Emulator verileri yalnızca silinebilir `demo-mobileapp` projesinde kullanılır; üretim verisi veya uzak yapılandırma bu görevde değiştirilmez.
 
-## Identity and shared rules
+## Kimlik ve ortak kurallar
 
-Every user-owned document carries the Firebase Authentication UID in its path and, where applicable, in a `uid`, `ownerUid`, `senderUid`, `requesterUid`, `recipientUid`, `reporterUid`, or `createdByUid` field. Client access requires a signed-in user whose ID token has `email_verified == true`. Private ownership checks compare the token UID to the UID in the path or stored document. Unmatched paths are denied.
+Kullanıcıya ait her belge Firebase Authentication UID'sine bağlanır. İstemci erişimleri oturum ve doğrulanmış e-posta gerektirir. Kurallar sahipliği token UID'si ile belge yolu/veri alanı üzerinden denetler; eşleşmeyen tüm yollar varsayılan olarak reddedilir. Oluşturma/değişiklik zamanları sunucu zaman damgası olmalıdır. E-posta, bildirim tokenı ve özel moderasyon bilgileri herkese açık profilde tutulmaz.
 
-Use Firestore server timestamps for creation and mutable activity fields; rules check writes against `request.time`. Document shapes are allow-listed. Avoid putting email, notification tokens, moderation notes, or other private fields in public profiles. No client write can assign a report status, manufacture a verified identity, or change an immutable owner/sender field.
+## Koleksiyonlar
 
-## Collections
-
-| Path | Purpose and client access |
+| Yol | Amaç ve istemci erişimi |
 | --- | --- |
-| `/publicProfiles/{uid}` | Profile fields are `uid`, `displayName` (1–48 characters), optional `bio` (0–160 characters), optional `avatarPath`, optional `coverPath`, `createdAt`, and `updatedAt`; optional `username` and `usernameChangedAt` are backend-only. A verified owner can get their own profile; other verified users can get it only when the corresponding private user's `profileVisibility` is `public`. Client listing is denied. The owner may create without username fields and may update only `displayName`, `bio`, `avatarPath`, `coverPath`, and `updatedAt`; `uid`, `createdAt`, and username fields cannot be changed by clients. Unknown/private fields are rejected. |
-| `/privateUsers/{uid}` | Only the verified owner may get or write their `email`, optional `locale`, and optional `profileVisibility` (`public` or `private`). Email must exactly match the authenticated token. Missing visibility is treated as private; the app default is private. Listing and deletion are denied. |
-| `/usernameReservations/{normalizedUsername}` | Server-only reservation records. All client reads and writes are explicitly denied; the Cloud Function uses the Admin SDK to manage reservations. |
-| `/friendships/{firstUid}/relationships/{secondUid}` | One canonical relationship per UID pair. Rules require `firstUid < secondUid` and `memberUids == [firstUid, secondUid]`, so a reversed or arbitrary duplicate path is rejected. Only participants can read. The requester creates `pending`; only the recipient may accept/decline, and only the requester may cancel. There is no client delete. |
-| `/directConversations/{firstUid}/threads/{secondUid}` | One canonical immutable two-member conversation per UID pair, with the same enforced sorted path convention. Only those two verified UIDs can read it. |
-| `/directConversations/{firstUid}/threads/{secondUid}/messages/{messageId}` | Participant-only text messages. `senderUid` must match the caller. The sender may edit their text or delete their own message. A block in either direction prevents creating a conversation or sending a new message. Existing history remains readable to participants. |
-| `/groups/{groupId}` | Group metadata and `ownerUid`. Reads require membership. Group creation is an atomic batch with an owner membership document, checked via `getAfter`. |
-| `/groups/{groupId}/members/{uid}` | Canonical group membership with `uid`, `role` (`owner`, `admin`, `member`), and `joinedAt`. Members may read group membership; users may query only membership documents whose `uid` is their own. Owners/admins may add members; only an owner may grant/change admin status. An owner cannot be removed through client rules. |
-| `/groups/{groupId}/messages/{messageId}` | Member-only text messages. Sender UID must match the caller. A sender or group owner/admin may edit/delete messages. |
-| `/servers/{serverId}` | Server metadata and `ownerUid`. Reads require server membership. Creation is atomic with the owner's membership record. |
-| `/servers/{serverId}/members/{uid}` | Canonical server membership (`uid`, `roleId`, `joinedAt`). Members can read membership records; a collection-group query constrained by `uid == currentUid` lists only the caller's own memberships. Only a server owner or a role with `manageMembers` can add members; only the owner changes role assignments. A non-owner with `manageMembers` may assign only basic roles whose permissions are limited to `viewChannels` and `sendMessages`. |
-| `/servers/{serverId}/roles/{roleId}` | Owner-managed named role and allow-listed permissions: `viewChannels`, `sendMessages`, `manageChannels`, `manageMembers`, `manageRoles`, `manageMessages`, and `manageInvites`. Owners have all permissions implicitly; custom role documents may grant only the listed capabilities. Only owners can create/update/delete custom roles. |
-| `/servers/{serverId}/channels/{channelId}` | Server-member channel metadata. `viewChannels` is required to read; `manageChannels` is required to create/update/delete. |
-| `/servers/{serverId}/channels/{channelId}/messages/{messageId}` | Messages require `viewChannels`; sending additionally requires `sendMessages`. Sender UID must match. Senders or members with `manageMessages` may edit/delete. |
-| `/servers/{serverId}/invites/{inviteId}` | Manager-only invitation metadata, including a `codeHash`, target non-owner `roleId`, expiry, use limit/count, revocation flag, creator UID, and creation timestamp. Only users with `manageInvites` can read/write invites. Client invite redemption is deliberately not enabled until a trusted, atomic acceptance flow exists. |
-| `/users/{uid}/blockedUsers/{blockedUid}` | Owner-only block record. A user cannot block their own UID. Either direction blocks new friendship requests, direct conversations, and DM messages. |
-| `/users/{uid}/notificationTokens/{tokenId}` | Owner-only Android notification token record. Tokens are private and bound to the matching UID. |
-| `/reports/{reportId}` | Immutable report creation by the verified reporter, with `reporterUid`, `subjectUid`, category, details, and timestamp. Only the reporter may read it; trusted moderation access is not granted to clients. |
+| `/publicProfiles/{uid}` | Profil alanları: `uid`, `displayName` (1–48), isteğe bağlı `bio` (0–160), `avatarCharacter`, `avatarBackground`, `avatarPattern`, `profileBadge`, zaman damgaları ve isteğe bağlı `username`/`usernameChangedAt`. Avatar alanları yalnız Rules allow-list'indeki küçük sabit anahtarlardır. Sahibi okuyabilir; diğer doğrulanmış kullanıcılar yalnız `privateUsers/{uid}.profileVisibility == public` ise okuyabilir. Listeleme/silme kapalıdır. |
+| `/privateUsers/{uid}` | E-posta, isteğe bağlı `locale` ve `profileVisibility` (`public`/`private`). Yalnız doğrulanmış sahibi okuyup yazabilir; e-posta Auth token'ındaki e-posta ile eşleşmelidir. Varsayılan görünürlük özeldir. |
+| `/usernameReservations/{normalizedUsername}` | `uid`, `claimedAt`, `releasedAt`, `reusableAt` alanlarını içeren kullanıcı adı claim'i. İstemci okuması kapalıdır. Uygun create/update yalnız profil belgesiyle aynı atomic batch'te, Security Rules karşılıklı `getAfter()` denetiminden geçerse kabul edilir. |
+| `/friendships/{firstUid}/relationships/{secondUid}` | UID çiftinin kanonik tek ilişkisi; `firstUid < secondUid`, `memberUids == [firstUid, secondUid]`. Katılımcılar okuyabilir; istek sahibi `pending` oluşturur, alıcı kabul/red, gönderen iptal eder. |
+| `/directConversations/{firstUid}/threads/{secondUid}` | UID çifti başına kanonik iki kişilik sohbet. Yalnız katılımcılar okuyabilir. |
+| `/directConversations/{firstUid}/threads/{secondUid}/messages/{messageId}` | Yalnız katılımcıların okuyabildiği metin mesajı. Gönderen UID token sahibiyle eşleşir; gönderen kendi mesajını düzenleyip silebilir. Engelleme yeni konuşma/mesajı durdurur. |
+| `/groups/{groupId}` | Üye erişimli grup meta verisi ve sahip UID. Oluşturma sahip üye kaydıyla aynı atomic batch'te yapılır; `getAfter()` ile doğrulanır. |
+| `/groups/{groupId}/members/{uid}` | `uid`, `role` (`owner`/`admin`/`member`) ve `joinedAt`. Üyeler üyelikleri okuyabilir; istemcinin collection-group sorgusu yalnız kendi UID'sini döndürebilir. Yönetici/sahip ekleme yetkileri Rules ile ayrılır; sahip kaldırılamaz. |
+| `/groups/{groupId}/messages/{messageId}` | Üyelere açık metin mesajları; gönderen kendi mesajını, sahip/yönetici üyeleri düzenleyip silebilir. |
+| `/servers/{serverId}` | Üyelik gerektiren sunucu meta verisi ve sahip UID; oluşturma aynı atomic batch'teki owner membership belgesiyle doğrulanır. |
+| `/servers/{serverId}/members/{uid}` | `uid`, `roleId`, `joinedAt`. Üyeler kayıtları okuyabilir ve yalnız kendi UID'sine göre sorgulayabilir. Üye/rol yönetimi Rules izinlerini gerektirir; sahip rolü ayrıcalığı korunur. |
+| `/servers/{serverId}/roles/{roleId}` | Sunucu sahibinin yönettiği rol ve allow-list izinleri: `viewChannels`, `sendMessages`, `manageChannels`, `manageMembers`, `manageRoles`, `manageMessages`, `manageInvites`. |
+| `/servers/{serverId}/channels/{channelId}` | `viewChannels` ile okunabilen; `manageChannels` izniyle değiştirilebilen kanal meta verisi. |
+| `/servers/{serverId}/channels/{channelId}/messages/{messageId}` | Kanalı görebilenler okur; mesaj göndermek için ayrıca `sendMessages` gerekir. Düzenleme/silme gönderen veya `manageMessages` izni ister. |
+| `/servers/{serverId}/invites/{inviteId}` | `manageInvites` izni olanlara açık davet meta verisi. İstemci davet kabulü güvenilir atomik akış eklenene dek kapalıdır. |
+| `/users/{uid}/blockedUsers/{blockedUid}` | UID sahibinin okuyup oluşturabildiği engel; kullanıcı kendisini engelleyemez. Engelleme yeni arkadaşlık/DM akışlarını önler. |
+| `/users/{uid}/notificationTokens/{tokenId}` | Yalnız sahibi erişebildiği, UID'ye bağlı Android bildirim tokenı. |
+| `/reports/{reportId}` | Doğrulanmış kullanıcı rapor oluşturabilir; yalnız rapor sahibi okuyabilir. İstemci güncelleme/silme veya moderasyon yetkisi alamaz. |
 
-`FirestorePaths` in `lib/core/firestore/firestore_paths.dart` centralizes paths. It sorts two distinct UIDs into separate nested document path segments. The same ordering is checked in Security Rules, preventing a second record created by reversing the pair; the pair path itself is not treated as a secret or an authorization token.
+### Kullanıcı adı atomik claim'i ve 48 saat kuralı
 
-## Profile media in Cloud Storage
+Uygulama `/publicProfiles/{uid}` belgesini ve `/usernameReservations/{normalizedUsername}` kaydını aynı Firestore batch içinde yazar. Değişiklikte eski rezervasyon da aynı batch'te `releasedAt` ile bırakılır. Rules profil yeni rezervasyona, rezervasyon da profildeki UID/kullanıcı adı/zaman damgasına `getAfter()` ile bakarak her iki yönlü eşleşmeyi zorunlu kılar. `request.time` username claim zamanı olarak yazılır ve var olan `usernameChangedAt` üzerinden 48 saat geçmeden değişiklik kabul edilmez. Eski ad başka bir UID'ye ancak `releasedAt` üzerinden 48 saat sonra açılır. Rezervasyon belgeleri müşterilerce okunamaz.
 
-Profile assets use `users/{uid}/profile/{assetType}/{assetId}`, where `assetType` is `avatar` or `cover`; the corresponding path may be stored in the public profile's `avatarPath` or `coverPath`. Only a verified owner may create, replace, or delete an object. Writes accept only `image/jpeg`, `image/png`, or `image/webp`, with a maximum of 5 MiB for avatars and 8 MiB for covers. Object `get` is available to the verified owner or to another verified user when the corresponding `/privateUsers/{uid}.profileVisibility` is `public`; object listing is denied. Unmatched Storage paths remain denied.
+Eski callable şemasındaki `reusableAt` alanı geçiş için desteklenir: süresi henüz dolmamış legacy timestamp'ler başka kullanıcıya claim'i reddeder; geçmiş timestamp uygunluğu gösterir. Yeni istemci kodu `reusableAt` değerini null bırakır, eski üretim kayıtlarını değiştirmez.
 
-## Query and index contracts
+Eski profil kayıtlarında `avatarPath`/`coverPath` alanları kalmış olabilir. Yeni kod bunları kullanmaz. Rules eski belgelerde mevcut değerlerin korunmasına izin verir ama istemci tarafından eklenmelerini/değiştirilmelerini engeller. Üretim belge veya Storage nesnesi temizliği yapılmadı.
 
-The supported initial queries are:
+## Sorgu ve index sözleşmesi
 
-1. Accepted friendships for one user: a collection-group query on `relationships`, with `memberUids array-contains uid`, `status == accepted`, ordered by `updatedAt desc`.
-2. Direct conversations for one user: a collection-group query on `threads`, with `memberUids array-contains uid`, ordered by `updatedAt desc`.
-3. A user's group/server membership records: a collection-group query on `members` constrained by `uid == currentUid`.
-4. Conversation, group, and channel message pages: ordered by `createdAt`; Firestore's normal single-field indexes cover these until additional filters are introduced.
+İlk sorgular: (1) `relationships` collection-group üzerinde `memberUids array-contains uid`, `status == accepted`, `updatedAt desc`; (2) `threads` collection-group üzerinde `memberUids array-contains uid`, `updatedAt desc`; (3) `members` collection-group üzerinde `uid == currentUid`; (4) mesaj sayfalarında `createdAt` sırası. İlk iki bileşik sorgunun index'i `firestore.indexes.json` içindedir ve `firebase.json` tarafından eşlenir. Yeni filtre/sıralama şekilleri için önce matching index ve Emulator testi eklenmelidir.
 
-The first two compound queries are declared as collection-group indexes in `firestore.indexes.json`, referenced by `firebase.json`. Any future query shape that combines additional filters/orderings must add its matching composite index and an Emulator query test before use.
+## Emulator doğrulaması ve sınırlar
 
-## Emulator tests and operational boundary
-
-`test/firebase_rules.test.mjs` exercises anonymous, unverified, verified owner/participant/member, and unrelated-user access. Fixtures are written only through the rules-unit-testing admin context inside the disposable `demo-mobileapp` Emulator project. It tests profile visibility and field protections, private-user settings, backend-only username reservations, profile media ownership/visibility/MIME/size/list/delete behavior, canonical pair paths, friendship transitions, participant-only DM access and blocking, atomic group/server creation, group/server permissions including privilege escalation denial, invite visibility, reports, notification tokens, collection queries, and default deny. `functions/test/username_claim_service.test.mjs` covers normalization, reserved names, atomic uniqueness, concurrent conflicts, and the 48-hour boundaries; `functions/test/username_claim_callable_emulator.test.mjs` exercises the actual callable as anonymous, unverified, and verified Auth Emulator users. `test/firestore_paths_test.dart` checks pair-path stability and collision resistance.
-
-Run locally with Node.js 24 and Java 25 or newer:
+`test/firebase_rules.test.mjs` anonim/doğrulanmamış/üye/katılımcı/yönetici/ilgisiz kullanıcıları, profile allow-list'i, username unique/race/atomiklik/48h/legacy davranışını, özel kullanıcı verisini, arkadaşlıkları, DM ve engellemeyi, grup/sunucu/rol/kanal/davetleri, raporları, bildirim tokenlarını ve varsayılan reddi sınar. Flutter testleri model/preset galerisi ve profil save akışını kapsar.
 
 ```sh
 npm ci --ignore-scripts
-npm ci --prefix functions --ignore-scripts
-npx firebase emulators:exec --project demo-mobileapp --only auth,firestore,storage,functions "npm test"
+npx firebase emulators:exec --project demo-mobileapp --only auth,firestore "npm test"
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
 ```
 
-The existing GitHub Actions workflow runs these tests before Flutter analysis, tests, and debug APK build. The Emulator project ID is intentionally `demo-mobileapp`; no real Firebase project is selected. Authentication bootstrap and email-verification behavior, package ID, signing configuration, update mechanism, and release workflow remain unchanged. Profile pages use the verified UID supplied by AuthGate.
-
-No production Firebase project, database, or data was accessed or changed, and there was no production rules, Storage, or Functions deployment. Before a future production launch, an authorized project owner will need to review and deploy `firestore.rules`, `storage.rules`, and `firestore.indexes.json` to the intended Firebase project and test the Auth/Firestore/Storage integration there. The `claimUsername` callable function and its transactional reservation service are included locally and in Emulator configuration, but must be deliberately deployed to production. Firebase Console billing, default Storage bucket, and Storage-to-Firestore rule access prerequisites are documented in `docs/profile-system-v1.md`. Invitation redemption and report moderation remain outside this V1 and require trusted backend processing; username reservation reads/writes are intentionally unavailable to client SDKs.
+GitHub Actions aynı doğrulamalar başarılı olunca debug APK üretir. Yalnız trusted `main` push işinde mevcut release sertifikasıyla imzalı `android-test-apk` artifact'i oluşturulur; PR job'larında imza secret'ları yoktur. Bu workflow GitHub Release/Pages yayımlamaz. Üretim kullanımından önce yetkili proje sahibi doğru Firebase projesine güncellenmiş `firestore.rules` dosyasını ayrıca yayımlamalı ve Android cihazda test etmelidir. Üretim Auth, Firestore verisi, Rules/Indexes ve Storage bu çalışmada değiştirilmedi.

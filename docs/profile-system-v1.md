@@ -1,62 +1,54 @@
-# ENANO Profil Sistemi V1
+# ENANO Profil Sistemi V1 — Spark uyumlu
 
-## Bu sürümde
+## Kapsam
 
-Profil akışı mevcut doğrulanmış Firebase Authentication oturumunu kullanır. AuthGate yalnızca doğrulanmış e-posta sahibi oturum açmış kullanıcıya ana ekranı açar ve Firebase UID'yi profil katmanına geçirir. Profil ekranları yalnızca bu UID'nin kendi Firestore belgelerine erişir.
+Profil ekranları mevcut Firebase Authentication oturumunu ve doğrulanmış e-posta kapısını kullanır. Oturum açmış kullanıcının Firebase UID'si profil belgesi ve özel ayar belge yolu olarak kullanılır. Bu değişiklik yeni sohbet özelliği veya başka ürün işlevi eklemez.
 
-- Sol paneldeki profil kartı Firestore'dan gerçek görünen adı, kullanıcı adını ve profil fotoğrafını gösterir; kayıt yoksa sahte kullanıcı üretmeden boş durum sunar. Profil görüntüleme, düzenleme ve hesap/gizlilik ekranları mobil ve tablet boyutlarına uyumludur.
-- Görünen ad 1–48 karakter; biyografi en fazla 160 karakterdir. Hesap e-postası `/privateUsers/{uid}` altında kalır; public profile belgesine yazılmaz.
-- Görünürlük ilk oluşturulurken `private` olur. Kullanıcı bunu hesap/gizlilik ekranından açıkça herkese açık yapabilir. Firestore ve Storage kuralları, public profil/görsel okumalarını yalnızca doğrulanmış kullanıcılara açar; belge/liste sorguları kapalıdır.
-- Profil görselleri Firebase Storage'a `users/{uid}/profile/{avatar|cover}/{assetId}` yolu ile yüklenir. Yalnız JPEG/PNG/WebP kabul edilir; avatar 5 MiB, kapak 8 MiB ile sınırlıdır. Flutter uygulaması kalıcı download URL yerine Storage SDK üzerinden erişim denetimli byte okuması kullanır. Görsel değiştirilirken önce yeni nesne yüklenir ve profil yolu güncellenir; başarısız Firestore güncellemesinde yeni nesne için temizlik denenir.
-- Benzersiz kullanıcı adı yalnızca `claimUsername` callable Cloud Function ile alınır/değiştirilir. Sunucu ASCII kullanıcı adını küçük harfe normalize eder, 3–24 karakter ve `[a-z0-9._]` kuralını/reserved adları doğrular, Firestore transaction ile rezervasyon ve profili atomik günceller, 48 saat sınırını sunucu saatinde uygular. Eski ad 48 saat daha rezerve tutulur. Firestore istemci kuralları hem `usernameReservations` koleksiyonunu hem `username`/`usernameChangedAt` profil alanlarını istemci yazımına kapatır. E-posta doğrulanmamış callable çağrısı reddedilir.
+- Profil görüntüleme/düzenleme; görünen ad, kullanıcı adı ve biyografi alanlarını korur. Görünen ad 1–48, biyografi 0–160 karakterle sınırlıdır.
+- Profil fotoğrafı ve kapak dosyası yükleme kaldırıldı. Galeride izinli karakter, arka plan rengi, desen ve rozet/simge kombinasyonları bulunur. Seçimler yalnızca küçük metin anahtarları olarak `/publicProfiles/{uid}` belgesinde saklanır; görsel dosyası veya URL saklanmaz.
+- Avatar anahtarları `ProfileAvatarCatalog` içinde tanımlıdır. Yeni profil varsayılanları: `astronaut`, `violet`, `solid`, `none`. Firestore Rules aynı allow-list'i doğrular; istemci özel URL/anahtar yazarak avatar sağlayamaz.
+- E-posta `/privateUsers/{uid}` altında kalır; public profil belgesine alınmaz. Profil görünürlüğü ilk oluşturulurken özeldir; değişiklik yalnız kullanıcının özel belgesinde tutulur.
 
-Sohbet, arkadaşlık, grup, sunucu, oyun durumu veya oyun entegrasyonu özellikleri bu V1'e eklenmemiştir. Mevcut APK sürümü, paket kimliği, keystore/signing ayarları ve update/release sistemi değiştirilmemiştir; yeni APK release yayımlanmamıştır.
+## Kullanıcı adı güvenliği
 
-## Veri yolları ve güvenlik
+Kullanıcı adı küçük harfe normalize edilir ve 3–24 karakterlik `^[a-z0-9][a-z0-9._]{1,22}[a-z0-9]$` biçimine ve ayrılmış ad listesine uymalıdır. Benzersizlik, aynı Firestore batch/atomic commit içinde profil ile `/usernameReservations/{username}` belgesinin yazılmasıyla sağlanır. Firestore Security Rules `getAfter()` ile iki yazımı karşılıklı doğrular; eksik/eşleşmeyen çift, başkasının rezervasyonu veya bozuk/ayrılmış ad reddedilir. Kullanıcı adı rezervasyonları istemcilerce okunamaz.
 
-| Yol | Profil V1 kullanımı |
+Yeni kullanıcı adı edinildiğinde ve her değişiklikte `usernameChangedAt` yalnız `request.time` ile eşleşen sunucu zaman damgası olabilir. Var olan kullanıcı adı ancak önceki değişiklikten en az 48 saat sonra değiştirilebilir. Eski adın rezervasyonuna `releasedAt` eklenir; başkası bu adı ancak 48 saat dolduktan sonra alabilir. Bu koşullar istemci koduna değil Firestore Rules'a dayanır; eski uygulama/elle oluşturulmuş istekler de kural denetiminden geçer.
+
+Geçiş uyumu için eski callable şemasındaki `reusableAt` alanı tanınır: gelecekteki `reusableAt` zamanı olan eski rezervasyonlar kullanım süresi dolana dek başkasına verilemez; geçmişte kalan zaman uygunluğu gösterir. Yeni kayıtlar `releasedAt`/`reusableAt` alanlarını içerir ve `reusableAt` null kalır. Mevcut rezervasyonlar silinmez veya migrate edilmez.
+
+## Veri yolları ve Rules
+
+| Yol | Kullanım |
 | --- | --- |
-| `/publicProfiles/{uid}` | `uid`, `displayName`, `bio`, `avatarPath`, `coverPath`, timestamps; username alanları yalnız Functions Admin SDK tarafından yazılır. |
-| `/privateUsers/{uid}` | `uid`, `email`, isteğe bağlı `locale`, `profileVisibility` (`private` varsayılanı veya `public`) ve timestamps; yalnız doğrulanmış sahibi okuyup yazabilir. |
-| `/usernameReservations/{normalizedUsername}` | Admin SDK ile tutulan, case-insensitive benzersiz username rezervasyonları; tüm istemci erişimleri reddedilir. |
-| `users/{uid}/profile/{avatar|cover}/{assetId}` | Sahip yükler/değiştirir/kaldırır. Public profilde doğrulanmış kullanıcılar okuyabilir; `private` profilde yalnız sahip okuyabilir. Storage listesi reddedilir. |
+| `/publicProfiles/{uid}` | UID, görünen ad, biyografi, allow-list avatar anahtarları, zaman damgaları ve isteğe bağlı kullanıcı adı alanları. Sahibi okuyabilir; diğer doğrulanmış kullanıcılar yalnız profil herkese açıksa okuyabilir. Listeleme ve silme kapalıdır. |
+| `/privateUsers/{uid}` | E-posta, isteğe bağlı dil ve profil görünürlüğü. Yalnız doğrulanmış sahibi okuyup güncelleyebilir. |
+| `/usernameReservations/{normalizedUsername}` | Küçük harfli benzersiz kullanıcı adı rezervasyonu; uygulama müşterileri için okuma kapalı, yazma yalnız karşılıklı doğrulanan atomik claim/release akışında açık. |
 
-Firestore rules profil alanlarını allow-list ile sınırlar; UID, e-posta ve server-managed kullanıcı adı alanlarının taklit edilmesini engeller. Mevcut eşleşmeyen yollar deny-all kalır. Storage kuralları `privateUsers/{uid}.profileVisibility` kontrolü için Storage Security Rules içinden Firestore `get()` kullanır.
+Önceden yazılmış belgelerde `avatarPath`/`coverPath` gibi legacy alanlar bulunabilir. Yeni uygulama bunları kullanmaz ve Rules mevcut bir belgedeki bu alanları değiştirmeye izin vermez. Üretim belgeleri veya Storage nesneleri bu görevde silinmez/değiştirilmez. `firestore.rules` dışındaki, tanımlanmamış yollar deny-all kalır.
 
 ## Yerel doğrulama
 
-Emulator testleri yalnızca `demo-mobileapp` sahte proje kimliğini kullanır; üretim Firebase projesi seçilmez.
+Testler yalnızca yoklama/fixture amacıyla `demo-mobileapp` Emulator projesini kullanır; üretim Firebase projesine bağlanmaz.
 
 ```sh
 npm ci --ignore-scripts
-npm ci --prefix functions --ignore-scripts
-npx firebase emulators:exec --project demo-mobileapp --only auth,firestore,storage,functions "npm test"
-/tmp/flutter-install/flutter/bin/flutter analyze --no-fatal-infos
-/tmp/flutter-install/flutter/bin/flutter test
-/tmp/flutter-install/flutter/bin/flutter build apk --debug
+npx firebase emulators:exec --project demo-mobileapp --only auth,firestore "npm test"
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
 ```
 
-Mevcut `.github/workflows/android.yml` aynı workflow içinde root ve Functions bağımlılıklarını kurar, Auth/Firestore/Storage/Functions Emulator testlerini (callable'ın anonim, e-postası doğrulanmamış ve doğrulanmış oturumları dahil), Flutter analizini ve testlerini ve yalnız debug APK derlemesini çalıştırır. Yeni workflow veya APK release akışı eklenmedi.
+Firestore Emulator senaryoları benzersizlik ve yarış, atomik profil/rezervasyon çifti, bozuk/büyük-küçük harfli/ayrılmış kullanıcı adı, 48 saatten önce ret ve sonrasında kabul, eski adın tutulması, eski `reusableAt` uyumu, avatar allow-list'i ve eski dosya yolu alanlarının değiştirilememesini kapsar. Flutter widget testi avatar seçimini, önizlemeyi ve profil alanlarının tek save çağrısında taşınmasını doğrular.
 
-## Üretim için kullanıcı işlemleri — henüz yapılmadı
+## Firebase Console ve dağıtım sınırı
 
-Bu değişiklik sırasında Firebase Console, üretim kuralları, Storage bucket, Cloud Functions, veriler veya faturalandırma planı değiştirilmedi. Üretim kullanımı öncesinde proje sahibi aşağıdakileri ayrıca yapmalıdır:
+Firebase Console'a, üretim Rules'a, veritabanına veya kullanıcı verilerine bu görevde dokunulmadı. Üretime geçmeden önce proje sahibi **doğru Firebase projesinde Firestore Security Rules dosyasının (`firestore.rules`) güncel sürümünü yayımlamalıdır**. Bu profil değişikliği için Firestore index veya Auth sağlayıcı ayarı değişikliği gerekmiyor. Uygulamanın profil özelliği kod düzeyinde Cloud Functions ve Firebase Storage SDK bağımlılığı kullanmaz; Firebase Spark üzerinde çalışacak şekilde tasarlanmıştır.
 
-1. **Planı ve maliyeti gözden geçirin.** Cloud Storage for Firebase ve Cloud Functions üretime dağıtımı için Blaze (kullandıkça öde) planı gereklidir. Ücretsiz kullanım/ücret limitlerini ve bütçe uyarılarını proje sahibi incelemelidir.
-2. **Doğru varsayılan Storage bucket'ını doğrulayın/oluşturun.** Uygulama yapılandırmasındaki bucket `uygulamaproje.firebasestorage.app` değeridir; bu görev sırasında etkin olduğu doğrulanmadı. Firebase Console'da aynı proje ve uygun bölge için varsayılan bucket oluşturulmalı/seçilmelidir.
-3. **Storage Rules'ın Firestore erişimine izin verin.** Storage Security Rules içinden Firestore'a erişim için Console'daki izin etkinleştirme istemini onaylayın. Kurallar yalnızca Firestore'un `(default)` veritabanına erişir ve bir evaluation başına en çok iki Firestore belge erişimi kullanmalıdır.
-4. **Kod ve hedef projeyi gözden geçirdikten sonra rules/değişikliklerini dağıtın.** Uygun proje ID'sini açıkça seçip Firestore rules, Storage rules ve gereken indexes yapılandırmasını ayrı bir kontrollü işlem olarak dağıtın. Bu V1 değişikliğinin production Firestore/Storage kuralları dağıtılmadı.
-5. **Callable Functions'ı ayrıca dağıtın ve doğrulayın.** Firebase CLI ile doğru proje seçilerek `claimUsername` function'ı dağıtılmalı, region/Node runtime ve verified-email davranışı Console/Functions loglarında kontrol edilmelidir. Functions Emulator kodu yerelde sınanabilir; production deploy için Blaze gerekir.
-6. **Gerçek cihazda uçtan uca test yapın.** Doğrulanmış test hesabıyla profil kaydetme, kullanıcı adı çakışması ve 48 saat sınırı, avatar/kapak ekleme-değiştirme-kaldırma ve public/private erişimini Android telefon ve tablette doğrulayın. Bu görevde gerçek cihaz testi yapılmadı.
+Daha önce üretime dağıtılmış olabilecek Cloud Function'lar, Storage bucket'ı veya Storage nesneleri otomatik silinmedi/kapatılmadı. Bu görevde üretim verisini korumak için bu kaynaklara müdahale edilmedi. Kullanıcı profilleri, Authentication, mevcut Firestore verileri ve imzalama anahtarı değiştirilmedi.
 
-Aşağıdaki resmi belgeler plan, bucket, Rules ve Functions koşullarını açıklar:
+## Cihaz testi ve teslim sınırları
 
-- Storage Rules içinden Firestore erişimi, iki belge erişimi sınırı ve izin açma notu: https://firebase.google.com/docs/storage/security/rules-conditions
-- Cloud Storage for Firebase kullanımı ve varsayılan bucket/Blaze koşulları: https://firebase.google.com/docs/storage/web/start
-- Cloud Functions Emulator ve production deploy için Blaze gereksinimi: https://firebase.google.com/docs/functions/get-started
+GitHub Actions, Flutter/Rules doğrulamasından sonra `main` dalı push'unda mevcut release sertifikasıyla imzalı bir test APK artifact'i üretir. Bu artifact GitHub Release oluşturmaz ve Pages manifesti yayımlamaz. Sürüm `0.1.4+5`, paket kimliği `com.nerooo58.mobileapp` olarak doğrulanır; aynı keystore ile `versionCode` 5, önceki 4 sürümünün üzerine kurulabilir.
 
-## Uygulama sınırları
-
-- Bu teslim yalnızca yerel kaynak kod, kurallar, belgeler, Emulator testleri ve mevcut GitHub Actions CI içindir.
-- Firebase Console'a giriş/ayar değişikliği, Firebase production deploy, production data migration, yeni APK release veya GitHub Release işlemi yapılmamıştır.
-- Gerçek cihazda image picker/Storage/Functions bağlantısı deneysel olarak doğrulanmamıştır; dağıtım ve Console önkoşulları tamamlandıktan sonra cihaz testi gerekir.
+APK'nın gerçek Android telefon/tablete indirilmesi, kurulması ve canlı Firebase hesabıyla profil akışının denenmesi bu çalışma ortamında yapılamaz. APK imza/paket/sürüm kontrollerinin başarılı olması Android cihazda uçtan uca test edildiği anlamına gelmez; cihaz testi ayrıca yapılmalıdır.

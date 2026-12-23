@@ -1,7 +1,5 @@
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../core/theme/premium_theme.dart';
 import 'profile_image.dart';
@@ -13,20 +11,22 @@ class ProfileViewPage extends StatelessWidget {
     required this.uid,
     required this.email,
     required this.onSignOut,
+    this.repository,
     super.key,
   });
 
   final String uid;
   final String email;
   final Future<void> Function() onSignOut;
+  final ProfileDataSource? repository;
 
   @override
   Widget build(BuildContext context) {
-    final repository = ProfileRepository();
+    final profileRepository = repository ?? ProfileRepository();
     return _ProfileScaffold(
       title: 'Profilim',
       child: StreamBuilder<ProfileRecord?>(
-        stream: repository.watchProfile(uid),
+        stream: profileRepository.watchProfile(uid),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting &&
               !snapshot.hasData) {
@@ -69,73 +69,78 @@ class _ProfileContents extends StatelessWidget {
     builder: (context, constraints) {
       final horizontal = constraints.maxWidth < 520 ? 16.0 : 28.0;
       return SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, 28),
+        padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 28),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                ProfileImage(path: profile.coverPath, size: 250, cover: true),
-                Transform.translate(
-                  offset: const Offset(22, -42),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border.all(color: PremiumTheme.panel, width: 5),
-                        borderRadius: BorderRadius.circular(26),
-                      ),
-                      child: ProfileImage(path: profile.avatarPath, size: 92),
-                    ),
-                  ),
-                ),
-                Transform.translate(
-                  offset: const Offset(0, -22),
-                  child: PremiumGlassPanel(
-                    padding: const EdgeInsets.all(22),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          profile.displayName.isEmpty
-                              ? 'Görünen ad ekleyin'
-                              : profile.displayName,
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          profile.username == null || profile.username!.isEmpty
-                              ? 'Kullanıcı adı eklenmedi'
-                              : '@${profile.username}',
-                          style: const TextStyle(
-                            color: PremiumTheme.cyan,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (profile.bio.isNotEmpty) ...[
-                          const SizedBox(height: 14),
-                          Text(profile.bio),
-                        ],
-                        const SizedBox(height: 16),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 10,
-                          children: [
-                            FilledButton.icon(
-                              onPressed: onEdit,
-                              icon: const Icon(Icons.edit_outlined),
-                              label: const Text('Profili düzenle'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: onSettings,
-                              icon: const Icon(Icons.settings_outlined),
-                              label: const Text('Hesap ve gizlilik'),
-                            ),
-                          ],
+                Center(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border.all(color: PremiumTheme.panel, width: 5),
+                      borderRadius: BorderRadius.circular(32),
+                      boxShadow: [
+                        BoxShadow(
+                          color: PremiumTheme.cyan.withOpacity(.18),
+                          blurRadius: 24,
                         ),
                       ],
                     ),
+                    child: ProfileAvatar(
+                      character: profile.avatarCharacter,
+                      background: profile.avatarBackground,
+                      pattern: profile.avatarPattern,
+                      badge: profile.profileBadge,
+                      size: 112,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                PremiumGlassPanel(
+                  padding: const EdgeInsets.all(22),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        profile.displayName.isEmpty
+                            ? 'Görünen ad ekleyin'
+                            : profile.displayName,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        profile.username == null || profile.username!.isEmpty
+                            ? 'Kullanıcı adı eklenmedi'
+                            : '@${profile.username}',
+                        style: const TextStyle(
+                          color: PremiumTheme.cyan,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (profile.bio.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Text(profile.bio),
+                      ],
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: onEdit,
+                            icon: const Icon(Icons.edit_outlined),
+                            label: const Text('Profili düzenle'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: onSettings,
+                            icon: const Icon(Icons.settings_outlined),
+                            label: const Text('Hesap ve gizlilik'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -148,9 +153,10 @@ class _ProfileContents extends StatelessWidget {
 }
 
 class ProfileEditPage extends StatefulWidget {
-  const ProfileEditPage({required this.uid, super.key});
+  const ProfileEditPage({required this.uid, this.repository, super.key});
 
   final String uid;
+  final ProfileDataSource? repository;
 
   @override
   State<ProfileEditPage> createState() => _ProfileEditPageState();
@@ -161,19 +167,20 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   final _displayNameController = TextEditingController();
   final _usernameController = TextEditingController();
   final _bioController = TextEditingController();
-  final _picker = ImagePicker();
-  late final ProfileRepository _repository;
+  late final ProfileDataSource _repository;
   late Future<ProfileRecord?> _initialProfile;
   ProfileRecord? _profile;
+  String _avatarCharacter = ProfileAvatarCatalog.defaultCharacter;
+  String _avatarBackground = ProfileAvatarCatalog.defaultBackground;
+  String _avatarPattern = ProfileAvatarCatalog.defaultPattern;
+  String _profileBadge = ProfileAvatarCatalog.defaultBadge;
   bool _saving = false;
-  bool _uploadingAvatar = false;
-  bool _uploadingCover = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _repository = ProfileRepository();
+    _repository = widget.repository ?? ProfileRepository();
     _initialProfile = _loadProfile();
   }
 
@@ -183,6 +190,13 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _displayNameController.text = profile?.displayName ?? '';
     _usernameController.text = profile?.username ?? '';
     _bioController.text = profile?.bio ?? '';
+    _avatarCharacter =
+        profile?.avatarCharacter ?? ProfileAvatarCatalog.defaultCharacter;
+    _avatarBackground =
+        profile?.avatarBackground ?? ProfileAvatarCatalog.defaultBackground;
+    _avatarPattern =
+        profile?.avatarPattern ?? ProfileAvatarCatalog.defaultPattern;
+    _profileBadge = profile?.profileBadge ?? ProfileAvatarCatalog.defaultBadge;
     return profile;
   }
 
@@ -196,11 +210,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate() || _saving) return;
-    final username = _usernameController.text.trim().replaceFirst(
-      RegExp(r'^@'),
-      '',
-    );
-    if ((_profile?.username?.isNotEmpty ?? false) && username.isEmpty) {
+    final username = ProfileUsernamePolicy.normalize(_usernameController.text);
+    if ((_profile?.username?.isNotEmpty ?? false) && username == null) {
       setState(
         () => _error = 'Kullanıcı adı kaldırılamaz; yeni bir adla değiştirin.',
       );
@@ -211,132 +222,47 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       _saving = true;
       _error = null;
     });
-    var profileFieldsSaved = false;
-    var usernameChangeRequested = false;
-    var usernameChangeSucceeded = false;
     try {
-      await _repository.saveProfileFields(
+      await _repository.saveProfile(
         uid: widget.uid,
         displayName: _displayNameController.text,
         bio: _bioController.text,
+        username: username,
+        avatarCharacter: _avatarCharacter,
+        avatarBackground: _avatarBackground,
+        avatarPattern: _avatarPattern,
+        profileBadge: _profileBadge,
       );
-      profileFieldsSaved = true;
-
-      final existingUsername = _profile?.username?.toLowerCase();
-      usernameChangeRequested =
-          username.isNotEmpty && username.toLowerCase() != existingUsername;
-      if (usernameChangeRequested) {
-        try {
-          await _repository.claimUsername(username);
-          usernameChangeSucceeded = true;
-        } on FirebaseFunctionsException catch (error) {
-          throw StateError(_usernameError(error));
-        }
-      }
-
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
-        final details = _friendlyError(error);
-        final message =
-            profileFieldsSaved &&
-                usernameChangeRequested &&
-                !usernameChangeSucceeded
-            ? 'Görünen ad ve biyografi kaydedildi; kullanıcı adı değiştirilemedi. $details'
-            : profileFieldsSaved
-            ? 'Profil alanları kaydedildi ancak işlem tamamlanamadı. $details'
-            : details;
-        setState(() => _error = message);
+        setState(() => _error = _friendlyError(error));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  String _usernameError(FirebaseFunctionsException error) {
-    if (error.code == 'not-found' || error.code == 'unavailable') {
-      return 'Kullanıcı adı sunucusu henüz etkin değil. Sunucu hazır olduğunda yeniden deneyin.';
-    }
-    return error.message ?? 'Kullanıcı adı güvenli biçimde güncellenemedi.';
-  }
-
   String _friendlyError(Object error) {
-    if (error is StateError || error is ArgumentError)
+    if (error is FirebaseException && error.code == 'permission-denied') {
+      final requested = ProfileUsernamePolicy.normalize(
+        _usernameController.text,
+      );
+      if (requested != _profile?.username) {
+        return 'Kullanıcı adı alınmış olabilir veya son değişiklikten bu yana 48 saat geçmemiş olabilir. Güvenlik nedeniyle profil değişikliklerinin hiçbiri kaydedilmedi.';
+      }
+    }
+    if (error is StateError || error is ArgumentError) {
       return error
           .toString()
           .replaceFirst('Bad state: ', '')
           .replaceFirst('Invalid argument(s): ', '');
+    }
     if (error is FirebaseException) {
       return error.message ??
           'Firebase işlemi tamamlanamadı. Bağlantınızı kontrol edip yeniden deneyin.';
     }
     return 'Profil kaydedilemedi. Bağlantınızı kontrol edip yeniden deneyin.';
-  }
-
-  Future<void> _pickImage(ProfileImageKind kind) async {
-    if (_profile == null) {
-      setState(() => _error = 'Önce görünen adınızı kaydedin.');
-      return;
-    }
-    final file = await _picker.pickImage(source: ImageSource.gallery);
-    if (file == null || !mounted) return;
-    setState(() {
-      _error = null;
-      if (kind == ProfileImageKind.avatar) {
-        _uploadingAvatar = true;
-      } else {
-        _uploadingCover = true;
-      }
-    });
-    try {
-      await _repository.uploadProfileImage(
-        uid: widget.uid,
-        kind: kind,
-        image: file,
-      );
-      _profile = await _repository.getProfile(widget.uid);
-      if (mounted) setState(() {});
-    } catch (error) {
-      if (mounted) setState(() => _error = _friendlyError(error));
-    } finally {
-      if (mounted) {
-        setState(() {
-          if (kind == ProfileImageKind.avatar) {
-            _uploadingAvatar = false;
-          } else {
-            _uploadingCover = false;
-          }
-        });
-      }
-    }
-  }
-
-  Future<void> _removeImage(ProfileImageKind kind) async {
-    setState(() {
-      _error = null;
-      if (kind == ProfileImageKind.avatar) {
-        _uploadingAvatar = true;
-      } else {
-        _uploadingCover = true;
-      }
-    });
-    try {
-      await _repository.removeProfileImage(uid: widget.uid, kind: kind);
-      _profile = await _repository.getProfile(widget.uid);
-      if (mounted) setState(() {});
-    } catch (error) {
-      if (mounted) setState(() => _error = _friendlyError(error));
-    } finally {
-      if (mounted) {
-        setState(() {
-          if (kind == ProfileImageKind.avatar) {
-            _uploadingAvatar = false;
-          } else {
-            _uploadingCover = false;
-          }
-        });
-      }
-    }
   }
 
   @override
@@ -369,70 +295,48 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (profile != null) ...[
-                          Stack(
+                        Center(
+                          child: Column(
                             children: [
-                              ProfileImage(
-                                path: profile.coverPath,
-                                size: 250,
-                                cover: true,
+                              ProfileAvatar(
+                                key: const Key('avatar-preview'),
+                                character: _avatarCharacter,
+                                background: _avatarBackground,
+                                pattern: _avatarPattern,
+                                badge: _profileBadge,
+                                size: 104,
                               ),
-                              Positioned(
-                                right: 12,
-                                bottom: 12,
-                                child: _MediaAction(
-                                  label: 'Kapağı değiştir',
-                                  icon: Icons.add_photo_alternate_outlined,
-                                  busy: _uploadingCover,
-                                  onPressed: _uploadingCover
-                                      ? null
-                                      : () =>
-                                            _pickImage(ProfileImageKind.cover),
-                                  onRemove: profile.coverPath == null
-                                      ? null
-                                      : () => _removeImage(
-                                          ProfileImageKind.cover,
-                                        ),
-                                ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Avatar galerisi',
+                                style: Theme.of(context).textTheme.titleMedium,
                               ),
                             ],
                           ),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              ProfileImage(path: profile.avatarPath, size: 76),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: _MediaAction(
-                                  label: 'Profil fotoğrafını değiştir',
-                                  icon: Icons.add_a_photo_outlined,
-                                  busy: _uploadingAvatar,
-                                  onPressed: _uploadingAvatar
-                                      ? null
-                                      : () =>
-                                            _pickImage(ProfileImageKind.avatar),
-                                  onRemove: profile.avatarPath == null
-                                      ? null
-                                      : () => _removeImage(
-                                          ProfileImageKind.avatar,
-                                        ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 22),
-                        ] else ...[
-                          const _InlineNotice(
-                            text:
-                                'Profil fotoğrafı veya kapak eklemeden önce görünen adınızı kaydedin.',
-                          ),
-                          const SizedBox(height: 16),
-                        ],
+                        ),
+                        const SizedBox(height: 16),
                         PremiumGlassPanel(
                           padding: const EdgeInsets.all(20),
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
+                              ProfileAvatarPicker(
+                                character: _avatarCharacter,
+                                background: _avatarBackground,
+                                pattern: _avatarPattern,
+                                badge: _profileBadge,
+                                onCharacterChanged: (value) =>
+                                    setState(() => _avatarCharacter = value),
+                                onBackgroundChanged: (value) =>
+                                    setState(() => _avatarBackground = value),
+                                onPatternChanged: (value) =>
+                                    setState(() => _avatarPattern = value),
+                                onBadgeChanged: (value) =>
+                                    setState(() => _profileBadge = value),
+                              ),
+                              const SizedBox(height: 20),
                               TextFormField(
+                                key: const Key('profile-display-name'),
                                 controller: _displayNameController,
                                 maxLength: 48,
                                 textInputAction: TextInputAction.next,
@@ -450,6 +354,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                               ),
                               const SizedBox(height: 10),
                               TextFormField(
+                                key: const Key('profile-username'),
                                 controller: _usernameController,
                                 maxLength: 24,
                                 textInputAction: TextInputAction.next,
@@ -463,19 +368,18 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                       '3-24 karakter; a-z, 0-9, nokta ve alt çizgi.',
                                 ),
                                 validator: (value) {
-                                  final username = (value ?? '')
-                                      .trim()
-                                      .replaceFirst(RegExp(r'^@'), '');
-                                  if (username.isEmpty &&
+                                  final username =
+                                      ProfileUsernamePolicy.normalize(value);
+                                  if (username == null &&
                                       (_profile?.username?.isNotEmpty ??
                                           false)) {
                                     return 'Mevcut kullanıcı adınızı silmeyin; yeni bir ad girin.';
                                   }
-                                  if (username.isNotEmpty &&
-                                      !RegExp(
-                                        r'^[A-Za-z0-9][A-Za-z0-9._]{1,22}[A-Za-z0-9]$',
-                                      ).hasMatch(username)) {
-                                    return '3-24 karakter kullanın; ilk/son karakter harf veya rakam olmalı.';
+                                  if (username != null &&
+                                      !ProfileUsernamePolicy.isValid(
+                                        username,
+                                      )) {
+                                    return '3-24 karakter kullanın; a-z, 0-9, nokta ve alt çizgi geçerlidir. Ayrılmış adlar kullanılamaz.';
                                   }
                                   return null;
                                 },
@@ -494,6 +398,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                               ],
                               const SizedBox(height: 10),
                               TextFormField(
+                                key: const Key('profile-bio'),
                                 controller: _bioController,
                                 minLines: 3,
                                 maxLines: 5,
@@ -514,6 +419,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                               ],
                               const SizedBox(height: 12),
                               PremiumGradientButton(
+                                key: const Key('profile-save'),
                                 onPressed: _saving ? null : _save,
                                 child: _saving
                                     ? const SizedBox(
@@ -708,8 +614,8 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
                               ),
                               subtitle: Text(
                                 (_publicOverride ?? settings.isPublic)
-                                    ? 'Doğrulanmış kullanıcılar profilinizi ve profil görsellerinizi görebilir.'
-                                    : 'Profilinizi ve profil görsellerinizi yalnızca siz görebilirsiniz.',
+                                    ? 'Doğrulanmış kullanıcılar profilinizi ve avatarınızı görebilir.'
+                                    : 'Profilinizi ve avatarınızı yalnızca siz görebilirsiniz.',
                               ),
                             ),
                             if (_saving) const LinearProgressIndicator(),
@@ -764,43 +670,137 @@ class _SettingsRow extends StatelessWidget {
   );
 }
 
-class _MediaAction extends StatelessWidget {
-  const _MediaAction({
-    required this.label,
-    required this.icon,
-    required this.busy,
-    required this.onPressed,
-    this.onRemove,
+class ProfileAvatarPicker extends StatelessWidget {
+  const ProfileAvatarPicker({
+    super.key,
+    required this.character,
+    required this.background,
+    required this.pattern,
+    required this.badge,
+    required this.onCharacterChanged,
+    required this.onBackgroundChanged,
+    required this.onPatternChanged,
+    required this.onBadgeChanged,
   });
 
-  final String label;
-  final IconData icon;
-  final bool busy;
-  final VoidCallback? onPressed;
-  final VoidCallback? onRemove;
+  final String character;
+  final String background;
+  final String pattern;
+  final String badge;
+  final ValueChanged<String> onCharacterChanged;
+  final ValueChanged<String> onBackgroundChanged;
+  final ValueChanged<String> onPatternChanged;
+  final ValueChanged<String> onBadgeChanged;
+
+  static const _backgroundColors = <String, Color>{
+    'violet': Color(0xFF8B5CF6),
+    'cyan': Color(0xFF22D3EE),
+    'pink': Color(0xFFEC4899),
+    'sunset': Color(0xFFF97316),
+    'ocean': Color(0xFF2563EB),
+    'graphite': Color(0xFF475569),
+  };
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 8,
-    runSpacing: 8,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      OutlinedButton.icon(
-        onPressed: onPressed,
-        icon: busy
-            ? const SizedBox(
-                width: 15,
-                height: 15,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : Icon(icon, size: 18),
-        label: Text(label),
+      _optionGroup(
+        context,
+        title: 'Karakter',
+        prefix: 'avatar-character',
+        options: const {
+          'astronaut': 'Astronot',
+          'fox': 'Tilki',
+          'cat': 'Kedi',
+          'robot': 'Robot',
+          'owl': 'Baykuş',
+          'alien': 'Uzaylı',
+        },
+        selected: character,
+        onChanged: onCharacterChanged,
       ),
-      if (onRemove != null)
-        TextButton.icon(
-          onPressed: busy ? null : onRemove,
-          icon: const Icon(Icons.delete_outline_rounded, size: 18),
-          label: const Text('Kaldır'),
-        ),
+      const SizedBox(height: 14),
+      _optionGroup(
+        context,
+        title: 'Arka plan rengi',
+        prefix: 'avatar-background',
+        options: const {
+          'violet': 'Mor',
+          'cyan': 'Turkuaz',
+          'pink': 'Pembe',
+          'sunset': 'Gün batımı',
+          'ocean': 'Okyanus',
+          'graphite': 'Grafit',
+        },
+        selected: background,
+        onChanged: onBackgroundChanged,
+        colorOptions: _backgroundColors,
+      ),
+      const SizedBox(height: 14),
+      _optionGroup(
+        context,
+        title: 'Desen',
+        prefix: 'avatar-pattern',
+        options: const {
+          'solid': 'Düz',
+          'diagonal': 'Çapraz',
+          'dots': 'Noktalar',
+          'rings': 'Halkalar',
+        },
+        selected: pattern,
+        onChanged: onPatternChanged,
+      ),
+      const SizedBox(height: 14),
+      _optionGroup(
+        context,
+        title: 'Profil simgesi',
+        prefix: 'avatar-badge',
+        options: const {
+          'none': 'Yok',
+          'spark': 'Parıltı',
+          'star': 'Yıldız',
+          'bolt': 'Şimşek',
+          'crown': 'Taç',
+          'moon': 'Ay',
+        },
+        selected: badge,
+        onChanged: onBadgeChanged,
+      ),
+    ],
+  );
+
+  Widget _optionGroup(
+    BuildContext context, {
+    required String title,
+    required String prefix,
+    required Map<String, String> options,
+    required String selected,
+    required ValueChanged<String> onChanged,
+    Map<String, Color>? colorOptions,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(title, style: Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height: 7),
+      Wrap(
+        spacing: 7,
+        runSpacing: 4,
+        children: options.entries.map((option) {
+          final color = colorOptions?[option.key];
+          return ChoiceChip(
+            key: Key('$prefix-${option.key}'),
+            selected: selected == option.key,
+            onSelected: (value) {
+              if (value) onChanged(option.key);
+            },
+            avatar: color == null
+                ? null
+                : CircleAvatar(radius: 8, backgroundColor: color),
+            label: Text(option.value),
+          );
+        }).toList(),
+      ),
     ],
   );
 }

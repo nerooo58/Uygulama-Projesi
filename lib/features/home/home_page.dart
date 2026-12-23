@@ -333,8 +333,21 @@ class _ProfileIdentityState extends State<_ProfileIdentity> {
         children: [
           StreamBuilder<ProfileRecord?>(
             stream: _profile,
-            builder: (context, snapshot) =>
-                ProfileImage(path: snapshot.data?.avatarPath, size: 42),
+            builder: (context, snapshot) => ProfileAvatar(
+              character:
+                  snapshot.data?.avatarCharacter ??
+                  ProfileAvatarCatalog.defaultCharacter,
+              background:
+                  snapshot.data?.avatarBackground ??
+                  ProfileAvatarCatalog.defaultBackground,
+              pattern:
+                  snapshot.data?.avatarPattern ??
+                  ProfileAvatarCatalog.defaultPattern,
+              badge:
+                  snapshot.data?.profileBadge ??
+                  ProfileAvatarCatalog.defaultBadge,
+              size: 42,
+            ),
           ),
           const SizedBox(width: 11),
           Expanded(

@@ -1,9 +1,8 @@
-name: Android build and release
+name: Android validation and test APK
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -12,8 +11,7 @@ permissions:
 
 jobs:
   validate:
-    name: Analyze, test Firebase rules and build Android debug APK
-    if: github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref_name == 'main')
+    name: Emulator rules, Flutter checks, and debug build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -29,15 +27,13 @@ jobs:
         with:
           node-version: '24.12.0'
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            functions/package-lock.json
+          cache-dependency-path: package-lock.json
       - name: Install Firebase rule test tools
         run: npm ci --ignore-scripts
-      - name: Install username Cloud Function dependencies
-        run: npm ci --prefix functions --ignore-scripts
-      - name: Test Firebase rules in emulators
-        run: npx firebase emulators:exec --project demo-mobileapp --only auth,firestore,storage,functions "npm test"
+      - name: Test Firestore rules in Auth and Firestore emulators
+        env:
+          JAVA_TOOL_OPTIONS: -Xint
+        run: npx firebase emulators:exec --project demo-mobileapp --only auth,firestore "npm test"
       - name: Restore Java 17 for Android build
         uses: actions/setup-java@v4
         with:
@@ -53,186 +49,110 @@ jobs:
         run: flutter pub get
       - name: Analyze
         run: flutter analyze --no-fatal-infos
-      - name: Unit tests
+      - name: Unit and widget tests
         run: flutter test
-      - name: Build debug APK (CI only; not for distribution)
+      - name: Build debug APK (validation only)
         run: flutter build apk --debug
-      - name: Upload debug APK artifact
+      - name: Upload validation debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: android-debug-apk
+          name: android-debug-validation-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Sign APK and publish release
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+  signed-test-apk:
+    name: Build release-signed install-over test APK
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - name: Checkout all tags
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
           cache: gradle
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.4'
           cache: true
-      - name: Validate version, release tag and signing secrets
+      - name: Resolve packages
+        run: flutter pub get
+      - name: Verify app identity, version, and signing secrets
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           version_line="$(sed -n 's/^version: *//p' pubspec.yaml | tr -d "'\"")"
           version_name="${version_line%%+*}"
           version_code="${version_line##*+}"
-          if [[ "$version_line" == "$version_name" || ! "$version_code" =~ ^[0-9]+$ ]]; then
-            echo 'pubspec.yaml version must use name+integer form, for example 0.1.1+2.' >&2
-            exit 1
-          fi
-          [[ "$GITHUB_REF_NAME" == "v$version_name" ]] || {
-            echo "Tag $GITHUB_REF_NAME must match pubspec version v$version_name." >&2; exit 1;
-          }
-          minimum_code="$(python3 -c "import json; print(json.load(open('release/update-policy.json'))['minimumSupportedVersionCode'])")"
-          [[ "$minimum_code" =~ ^[0-9]+$ && "$minimum_code" -ge 1 && "$minimum_code" -le "$version_code" ]] || {
-            echo 'minimumSupportedVersionCode must be between 1 and this release versionCode.' >&2; exit 1;
+          [[ "$version_name" == "0.1.4" && "$version_code" == "5" ]] || {
+            echo "Expected upgradeable test build version 0.1.4+5; found $version_line." >&2; exit 1;
           }
           for secret_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [[ -z "${!secret_name:-}" ]]; then echo "Missing required GitHub secret: $secret_name" >&2; exit 1; fi
           done
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
-          [[ "$pinned_cert" =~ ^[a-f0-9]{64}$ ]] || {
-            echo 'Set release/signing-cert.sha256 to the SHA-256 fingerprint of the permanent release certificate before publishing.' >&2; exit 1;
-          }
-          previous_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -Fvx "$GITHUB_REF_NAME" | sed -n '1p' || true)"
-          if [[ -n "$previous_tag" ]]; then
-            previous_line="$(git show "$previous_tag:pubspec.yaml" | sed -n 's/^version: *//p' | tr -d "'\"")"
-            previous_code="${previous_line##*+}"
-            if [[ "$previous_code" =~ ^[0-9]+$ && "$version_code" -le "$previous_code" ]]; then
-              echo "versionCode must increase: current=$version_code, previous release=$previous_code." >&2; exit 1;
-            fi
-          fi
+          [[ "$pinned_cert" =~ ^[a-f0-9]{64}$ ]] || { echo 'Pinned release certificate fingerprint is invalid.' >&2; exit 1; }
           echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
-          echo "MINIMUM_CODE=$minimum_code" >> "$GITHUB_ENV"
-      - name: Prepare signing key outside the repository
+      - name: Prepare the existing release key outside the repository
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          set -euo pipefail
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-key.jks"
           chmod 600 "$RUNNER_TEMP/release-key.jks"
           test -s "$RUNNER_TEMP/release-key.jks"
           actual_cert="$(keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$RUNNER_TEMP/release-key.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" | sha256sum | cut -d ' ' -f 1)"
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
           [[ "$actual_cert" == "$pinned_cert" ]] || {
-            echo 'The keystore certificate does not match release/signing-cert.sha256; refusing to sign an incompatible update.' >&2; exit 1;
+            echo 'The keystore certificate does not match the repository-pinned release certificate.' >&2; exit 1;
           }
-      - name: Build signed release APK
+      - name: Build release-signed test APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release-key.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --build-name "$VERSION_NAME" --build-number "$VERSION_CODE"
-      - name: Calculate APK SHA-256
-        id: apk
+      - name: Verify package ID, version, release signature, and checksum
+        id: verify
+        shell: bash
         run: |
+          set -euo pipefail
           apk='build/app/outputs/flutter-apk/app-release.apk'
-          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          [[ -n "$apksigner" ]] || { echo 'Android apksigner was not found.' >&2; exit 1; }
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          apksigner="$build_tools/apksigner"
+          aapt="$build_tools/aapt"
+          [[ -x "$apksigner" && -x "$aapt" ]] || { echo 'Android build-tools utilities were not found.' >&2; exit 1; }
+          "$apksigner" verify --verbose "$apk"
           apk_cert="$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
-          [[ "$apk_cert" == "$pinned_cert" ]] || { echo 'Built APK certificate differs from the pinned release certificate.' >&2; exit 1; }
-          sha256="$(sha256sum "$apk" | cut -d ' ' -f 1)"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-          cp "$apk" app-release.apk
-      - name: Publish APK on GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
-          generate_release_notes: true
-          files: app-release.apk
-          fail_on_unmatched_files: true
-          make_latest: true
-      - name: Generate GitHub Pages update manifest
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
-        run: |
-          mkdir -p site
-          python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-          version = os.environ['VERSION_NAME']
-          code = int(os.environ['VERSION_CODE'])
-          minimum = int(os.environ['MINIMUM_CODE'])
-          tag = os.environ['RELEASE_TAG']
-          manifest = {
-            'packageName': 'com.nerooo58.mobileapp',
-            'version': version,
-            'versionCode': code,
-            'minimumSupportedVersionCode': minimum,
-            'apkUrl': f"https://github.com/nerooo58/Uygulama-Projesi/releases/download/{tag}/app-release.apk",
-            'sha256': os.environ['APK_SHA256'],
-            'releaseNotes': f'Uygulama Projesi {version} sürümü.',
-            'publishedAt': datetime.now(timezone.utc).isoformat(),
+          [[ "$apk_cert" == "$pinned_cert" ]] || { echo 'APK release certificate differs from the existing signing certificate.' >&2; exit 1; }
+          badging="$("$aapt" dump badging "$apk")"
+          grep -Fq "package: name='com.nerooo58.mobileapp' versionCode='5' versionName='0.1.4'" <<< "$badging" || {
+            echo 'APK package ID or version metadata does not match the expected upgrade target.' >&2; exit 1;
           }
-          with open('site/latest.json', 'w', encoding='utf-8') as output:
-            json.dump(manifest, output, ensure_ascii=False, indent=2)
-            output.write('\n')
-          with open('site/.nojekyll', 'w', encoding='utf-8') as output:
-            output.write('')
-          PY
-      - name: Preserve Pages artifact
+          mkdir -p test-apk
+          cp "$apk" test-apk/enano-0.1.4+5-release-signed.apk
+          (cd test-apk && sha256sum enano-0.1.4+5-release-signed.apk > SHA256SUMS.txt)
+          cat test-apk/SHA256SUMS.txt
+      - name: Upload release-signed test APK artifact
+        id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: pages-site
-          path: site/
+          name: android-test-apk
+          path: test-apk/
           if-no-files-found: error
-          retention-days: 2
-
-  publish-pages:
-    name: Publish update manifest to GitHub Pages
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-      actions: read
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Download generated manifest
-        uses: actions/download-artifact@v4
-        with:
-          name: pages-site
-          path: site/
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site/
-      - name: Deploy Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          retention-days: 30
