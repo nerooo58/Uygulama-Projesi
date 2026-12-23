@@ -57,13 +57,13 @@ Depoda **Settings → Pages → Build and deployment → Source → GitHub Actio
 
 ### 4. İlk release’i başlatın
 
-İlk release için repo `main` dalındaki sürüm `pubspec.yaml` içinde `0.1.0+1` olarak başlar. GitHub’da **Releases → Draft a new release** açın, `v0.1.0` etiketi oluşturup `main` dalını hedefleyin ve release yayımlayın. `v0.1.0` etiketi `pubspec.yaml` içindeki `0.1.0` ile bire bir eşleşmelidir. GitHub Actions imzalı APK’yı derler, Release’e ekler ve Pages manifestini yayımlar.
+`v0.1.0` etiketi ve boş GitHub Release korunur. Bu etiketin build code değeri `1` ile mevcut Release kontrolü çakıştığı için ilk imzalı APK sürümü `pubspec.yaml` içinde `0.1.1+2` olarak hazırlanmıştır. Actions ve Release adımını başlatmak için bu sürümdeki `main` commit'ine `v0.1.1` etiketi oluşturun/yayımlayın. Tag sürüm adıyla bire bir eşleşmeli; workflow imzalı APK’yı derleyip `v0.1.1` Release'ine ekler ve Pages manifestini yayımlar.
 
 Release sayfasında **Actions** sekmesinden `Android build and release` akışını izleyin. Sonuç başarılı olduktan sonra APK’yı Releases sayfasından Android cihaza indirin, dosyayı açın ve Android’in gösterdiği kurulum/onay adımlarını tamamlayın. Android 8 ve üzeri cihazlarda istenirse bu uygulamaya “bilinmeyen uygulamaları yükle” izni verin. Bu izin yalnızca kullanıcının başlattığı kurulum için kullanılır.
 
 ## Sonraki sürümler ve zorunlu güncelleme eşiği
 
-Sürüm yayımlamadan önce `pubspec.yaml` sürümünü hem semver adı hem artan build code ile değiştirin. Örnek: `0.1.0+1` → `0.1.1+2`; release etiketi `v0.1.1` olur. `versionCode` (artı işaretinden sonraki sayı) her Release’te kesinlikle artmalıdır; workflow bunu son GitHub Release’e göre denetler. Etiket, sürüm adı ve imzalı APK uyumsuzsa Release başarısız olur.
+Sonraki sürümlerde `pubspec.yaml` sürümünü hem semver adı hem artan build code ile güncelleyin. Örnek: `0.1.1+2` → `0.1.2+3`; release etiketi `v0.1.2` olur. `versionCode` (artı işaretinden sonraki sayı) her Release’te kesinlikle artmalıdır; workflow, yayımlanan hedef etiketi hariç önceki Release'i denetler ve mevcut Release yeniden denendiğinde kendisiyle karşılaştırmaz. Etiket, sürüm adı ve imzalı APK uyumsuzsa Release başarısız olur.
 
 Eski uygulama sürümlerini artık desteklememek ve zorunlu güncelleme istemek için `release/update-policy.json` içindeki `minimumSupportedVersionCode` değerini yükseltin. Değer, yayımlanan sürümün `versionCode` değerini aşamaz. Örneğin `2` değeri, `versionCode` 2’den eski istemcileri zorunlu güncelleme ekranına alır. Manifest alınamazsa uygulama güvenli tarafta kalıp tekrar deneme ister; ilk Pages kurulumu veya uzun kesintide açılış bu nedenle bloklanabilir.
 

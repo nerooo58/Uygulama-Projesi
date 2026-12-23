@@ -98,7 +98,7 @@ jobs:
           [[ "$pinned_cert" =~ ^[a-f0-9]{64}$ ]] || {
             echo 'Set release/signing-cert.sha256 to the SHA-256 fingerprint of the permanent release certificate before publishing.' >&2; exit 1;
           }
-          previous_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          previous_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -Fvx "$GITHUB_REF_NAME" | sed -n '1p' || true)"
           if [[ -n "$previous_tag" ]]; then
             previous_line="$(git show "$previous_tag:pubspec.yaml" | sed -n 's/^version: *//p' | tr -d "'\"")"
             previous_code="${previous_line##*+}"
