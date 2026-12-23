@@ -53,13 +53,13 @@ Depoda **Settings → Pages → Build and deployment → Source → GitHub Actio
 
 `https://nerooo58.github.io/Uygulama-Projesi/latest.json`
 
-İlk Pages yayınına kadar bu adresin 404 dönmesi normaldir; ilk sürüm yayımlandıktan sonra açılmalıdır. Depo sahibi Pages ayarına erişemiyorsa GitHub depo sahibinden bunu etkinleştirmesini isteyin.
+İlk Pages yayını öncesinde adres 404 dönebilir; yayımlama tamamlandıktan sonra `latest.json` bu adreste sunulur. v0.1.1 yayınıyla birlikte Pages deploy workflow'u `main` dalı ve `v*` sürüm etiketleri için yetkilidir.
 
 ### 4. İlk release’i başlatın
 
-`v0.1.0` etiketi ve boş GitHub Release korunur. Bu etiketin build code değeri `1` ile mevcut Release kontrolü çakıştığı için ilk imzalı APK sürümü `pubspec.yaml` içinde `0.1.1+2` olarak hazırlanmıştır. Actions ve Release adımını başlatmak için bu sürümdeki `main` commit'ine `v0.1.1` etiketi oluşturun/yayımlayın. Tag sürüm adıyla bire bir eşleşmeli; workflow imzalı APK’yı derleyip `v0.1.1` Release'ine ekler ve Pages manifestini yayımlar.
+`v0.1.0` etiketi ve boş GitHub Release korunur. İlk imzalı APK, mevcut Release kontrolünde versionCode artışını korumak için `0.1.1+2` sürümünde yayımlandı. `v0.1.1` Release'i `app-release.apk` dosyasını ve GitHub Pages'te `latest.json` manifestini içerir. APK’yı Releases sayfasından Android cihaza indirin, dosyayı açın ve Android’in gösterdiği kurulum/onay adımlarını tamamlayın. Android 8 ve üzeri cihazlarda istenirse bu uygulamaya “bilinmeyen uygulamaları yükle” izni verin. Bu izin yalnızca kullanıcının başlattığı kurulum için kullanılır.
 
-Release sayfasında **Actions** sekmesinden `Android build and release` akışını izleyin. Sonuç başarılı olduktan sonra APK’yı Releases sayfasından Android cihaza indirin, dosyayı açın ve Android’in gösterdiği kurulum/onay adımlarını tamamlayın. Android 8 ve üzeri cihazlarda istenirse bu uygulamaya “bilinmeyen uygulamaları yükle” izni verin. Bu izin yalnızca kullanıcının başlattığı kurulum için kullanılır.
+Sonraki release’lerde tag’i yayımladıktan sonra **Actions** sekmesinden `Android build and release` akışını izleyin; başarılı build release asset'ini ve Pages manifestini otomatik günceller.
 
 ## Sonraki sürümler ve zorunlu güncelleme eşiği
 
