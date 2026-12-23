@@ -29,11 +29,15 @@ jobs:
         with:
           node-version: '24.12.0'
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
       - name: Install Firebase rule test tools
         run: npm ci --ignore-scripts
+      - name: Install username Cloud Function dependencies
+        run: npm ci --prefix functions --ignore-scripts
       - name: Test Firebase rules in emulators
-        run: npx firebase emulators:exec --project demo-mobileapp --only firestore,storage "npm test"
+        run: npx firebase emulators:exec --project demo-mobileapp --only auth,firestore,storage,functions "npm test"
       - name: Restore Java 17 for Android build
         uses: actions/setup-java@v4
         with:

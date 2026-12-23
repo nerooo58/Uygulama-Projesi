@@ -93,8 +93,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         AuthAccess.signIn => SignInPage(auth: _auth),
         AuthAccess.verifyEmail => EmailVerificationPage(auth: _auth),
         AuthAccess.application => HomePage(
+          uid: user!.uid,
           version: _versionFromContext(context),
-          email: user?.email ?? '',
+          email: user.email ?? '',
           onSignOut: _auth.signOut,
         ),
       };

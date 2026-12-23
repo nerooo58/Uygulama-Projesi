@@ -1,15 +1,21 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/premium_theme.dart';
+import '../profile/profile_image.dart';
+import '../profile/profile_model.dart';
+import '../profile/profile_pages.dart';
+import '../profile/profile_repository.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage({
+    required this.uid,
     required this.version,
     required this.email,
     required this.onSignOut,
     super.key,
   });
 
+  final String uid;
   final String version;
   final String email;
   final Future<void> Function() onSignOut;
@@ -36,6 +42,7 @@ class HomePage extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: _NavigationPanel(
+                        uid: uid,
                         email: email,
                         version: version,
                         onSignOut: onSignOut,
@@ -56,6 +63,7 @@ class HomePage extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
                           child: _NavigationPanel(
+                            uid: uid,
                             email: email,
                             version: version,
                             onSignOut: onSignOut,
@@ -63,21 +71,42 @@ class HomePage extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      const Expanded(child: _ChatWorkspace(showMenuButton: false)),
+                      Expanded(
+                        child: _ChatWorkspace(
+                          showMenuButton: false,
+                          onOpenSettings: () => _openSettings(context),
+                        ),
+                      ),
                     ],
                   )
-                : const _ChatWorkspace(showMenuButton: true),
+                : _ChatWorkspace(
+                    showMenuButton: true,
+                    onOpenSettings: () => _openSettings(context),
+                  ),
           ),
         ),
+      ),
+    );
+  }
+
+  void _openSettings(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ProfileSettingsPage(uid: uid, email: email, onSignOut: onSignOut),
       ),
     );
   }
 }
 
 class _ChatWorkspace extends StatelessWidget {
-  const _ChatWorkspace({required this.showMenuButton});
+  const _ChatWorkspace({
+    required this.showMenuButton,
+    required this.onOpenSettings,
+  });
 
   final bool showMenuButton;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -96,7 +125,8 @@ class _ChatWorkspace extends StatelessWidget {
                         builder: (scaffoldContext) => _RoundIconButton(
                           tooltip: 'Menüyü aç',
                           icon: Icons.menu_rounded,
-                          onPressed: () => Scaffold.of(scaffoldContext).openDrawer(),
+                          onPressed: () =>
+                              Scaffold.of(scaffoldContext).openDrawer(),
                         ),
                       ),
                       const SizedBox(width: 4),
@@ -127,6 +157,7 @@ class _ChatWorkspace extends StatelessWidget {
           tooltip: 'Ayarlar',
           icon: Icons.settings_rounded,
           size: 44,
+          onPressed: onOpenSettings,
         ),
       ),
     ],
@@ -155,11 +186,13 @@ class _EnanoWordmark extends StatelessWidget {
 
 class _NavigationPanel extends StatelessWidget {
   const _NavigationPanel({
+    required this.uid,
     required this.email,
     required this.version,
     required this.onSignOut,
   });
 
+  final String uid;
   final String email;
   final String version;
   final Future<void> Function() onSignOut;
@@ -217,61 +250,17 @@ class _NavigationPanel extends StatelessWidget {
         ),
         const _PanelHeading('PROFİL'),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                gradient: PremiumTheme.accentGradient,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: const Icon(
-                Icons.person_rounded,
-                color: PremiumTheme.midnight,
-                size: 23,
-              ),
-            ),
-            const SizedBox(width: 11),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    email,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: const Color(0xFFF4F5FF),
-                      fontSize: 12,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    'Sürüm $version',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: PremiumTheme.mutedText,
-                      fontSize: 10,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+        _ProfileIdentity(uid: uid, onTap: () => _openProfile(context)),
         const SizedBox(height: 8),
         Row(
           children: [
             Expanded(
               child: TextButton.icon(
-                onPressed: null,
+                onPressed: () => _openProfile(context, edit: true),
                 icon: const Icon(Icons.edit_outlined, size: 16),
                 label: const Text('Profili düzenle'),
                 style: TextButton.styleFrom(
                   foregroundColor: PremiumTheme.mutedText,
-                  disabledForegroundColor: PremiumTheme.mutedText,
                   alignment: Alignment.centerLeft,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
@@ -286,7 +275,125 @@ class _NavigationPanel extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 2),
+        Text(
+          'Sürüm $version',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 10),
+        ),
       ],
+    ),
+  );
+
+  void _openProfile(BuildContext context, {bool edit = false}) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => edit
+            ? ProfileEditPage(uid: uid)
+            : ProfileViewPage(uid: uid, email: email, onSignOut: onSignOut),
+      ),
+    );
+  }
+}
+
+class _ProfileIdentity extends StatefulWidget {
+  const _ProfileIdentity({required this.uid, required this.onTap});
+
+  final String uid;
+  final VoidCallback onTap;
+
+  @override
+  State<_ProfileIdentity> createState() => _ProfileIdentityState();
+}
+
+class _ProfileIdentityState extends State<_ProfileIdentity> {
+  final ProfileRepository _repository = ProfileRepository();
+  late Stream<ProfileRecord?> _profile;
+
+  @override
+  void initState() {
+    super.initState();
+    _profile = _repository.watchProfile(widget.uid);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProfileIdentity oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid) {
+      _profile = _repository.watchProfile(widget.uid);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: widget.onTap,
+    borderRadius: BorderRadius.circular(16),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          StreamBuilder<ProfileRecord?>(
+            stream: _profile,
+            builder: (context, snapshot) =>
+                ProfileImage(path: snapshot.data?.avatarPath, size: 42),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: StreamBuilder<ProfileRecord?>(
+              stream: _profile,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Text(
+                    'Profil yüklenemedi',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  );
+                }
+                final profile = snapshot.data;
+                final displayName = profile?.displayName.trim() ?? '';
+                final subtitle =
+                    profile?.username == null || profile!.username!.isEmpty
+                    ? (profile == null
+                          ? 'Profili oluştur'
+                          : 'Kullanıcı adı ekle')
+                    : '@${profile.username}';
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      displayName.isEmpty ? 'Profilini oluştur' : displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: const Color(0xFFF4F5FF),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      snapshot.connectionState == ConnectionState.waiting &&
+                              profile == null
+                          ? 'Yükleniyor…'
+                          : subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(fontSize: 10),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          const Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: PremiumTheme.mutedText,
+          ),
+        ],
+      ),
     ),
   );
 }

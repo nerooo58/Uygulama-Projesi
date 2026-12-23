@@ -2,8 +2,36 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    // No app file storage paths are in use. Keep the bucket closed by default.
-    // Future user-owned paths must check both UID ownership and email verification.
+    function verifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function owner(uid) {
+      return verifiedUser() && request.auth.uid == uid;
+    }
+
+    function publicProfile(uid) {
+      return verifiedUser()
+        && firestore.get(/databases/(default)/documents/privateUsers/$(uid)).data.profileVisibility == 'public';
+    }
+
+    function allowedImage() {
+      return request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'];
+    }
+
+    match /users/{uid}/profile/{assetType}/{assetId} {
+      allow get: if owner(uid) || publicProfile(uid);
+      allow list: if false;
+
+      allow create, update: if owner(uid)
+        && assetType in ['avatar', 'cover']
+        && allowedImage()
+        && request.resource.size <= (assetType == 'avatar' ? 5 * 1024 * 1024 : 8 * 1024 * 1024);
+
+      allow delete: if owner(uid) && assetType in ['avatar', 'cover'];
+    }
+
+    // All other paths and operations remain denied by default.
     match /{allPaths=**} {
       allow read, write: if false;
     }

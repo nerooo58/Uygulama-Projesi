@@ -4,6 +4,7 @@
 abstract final class FirestorePaths {
   static const publicProfiles = 'publicProfiles';
   static const privateUsers = 'privateUsers';
+  static const usernameReservations = 'usernameReservations';
   static const friendships = 'friendships';
   static const directConversations = 'directConversations';
   static const groups = 'groups';
@@ -13,6 +14,8 @@ abstract final class FirestorePaths {
 
   static String publicProfile(String uid) => '$publicProfiles/$uid';
   static String privateUser(String uid) => '$privateUsers/$uid';
+  static String usernameReservation(String normalizedUsername) =>
+      '$usernameReservations/$normalizedUsername';
   static String friendship(String uidA, String uidB) {
     final pair = canonicalPairUids(uidA, uidB);
     return '$friendships/${pair[0]}/relationships/${pair[1]}';

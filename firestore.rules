@@ -18,6 +18,17 @@ service cloud.firestore {
       return value is string && value.size() > 0 && value.size() <= maxLength;
     }
 
+    function validOptionalText(data, field, maxLength) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLength);
+    }
+
+    function canReadPublicProfile(uid) {
+      return verifiedUser() && (
+        request.auth.uid == uid
+        || get(/databases/$(database)/documents/privateUsers/$(uid)).data.profileVisibility == 'public'
+      );
+    }
+
     function hasGroupMember(groupId, uid) {
       return exists(/databases/$(database)/documents/groups/$(groupId)/members/$(uid))
         && get(/databases/$(database)/documents/groups/$(groupId)/members/$(uid)).data.uid == uid;
@@ -70,27 +81,38 @@ service cloud.firestore {
     }
 
     match /publicProfiles/{uid} {
-      allow get, list: if verifiedUser();
+      allow get: if canReadPublicProfile(uid);
+      allow list: if false;
 
       allow create: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'displayName', 'bio', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
         && request.resource.data.uid == uid
         && validText(request.resource.data.displayName, 48)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
-        && (!('photoUrl' in request.resource.data) || request.resource.data.photoUrl is string);
+        && validOptionalText(request.resource.data, 'bio', 160)
+        && (!('avatarPath' in request.resource.data) || request.resource.data.avatarPath is string)
+        && (!('coverPath' in request.resource.data) || request.resource.data.coverPath is string);
 
       allow update: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'bio', 'avatarPath', 'coverPath', 'updatedAt'])
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
         && validText(request.resource.data.displayName, 48)
-        && (!('photoUrl' in request.resource.data) || request.resource.data.photoUrl is string);
+        && validOptionalText(request.resource.data, 'bio', 160)
+        && (!('avatarPath' in request.resource.data) || request.resource.data.avatarPath is string)
+        && (!('coverPath' in request.resource.data) || request.resource.data.coverPath is string);
 
       allow delete: if false;
+    }
+
+    match /usernameReservations/{normalizedUsername} {
+      // Reserved and maintained exclusively by trusted backend Admin SDK code.
+      allow read, write: if false;
     }
 
     match /privateUsers/{uid} {
@@ -99,22 +121,24 @@ service cloud.firestore {
 
       allow create: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['uid', 'email', 'locale', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'locale', 'profileVisibility', 'createdAt', 'updatedAt'])
         && request.resource.data.uid == uid
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.email is string
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
-        && (!('locale' in request.resource.data) || validText(request.resource.data.locale, 20));
+        && (!('locale' in request.resource.data) || validText(request.resource.data.locale, 20))
+        && (!('profileVisibility' in request.resource.data) || request.resource.data.profileVisibility in ['public', 'private']);
 
       allow update: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['uid', 'email', 'locale', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'locale', 'profileVisibility', 'createdAt', 'updatedAt'])
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && (!('locale' in request.resource.data) || validText(request.resource.data.locale, 20));
+        && (!('locale' in request.resource.data) || validText(request.resource.data.locale, 20))
+        && (!('profileVisibility' in request.resource.data) || request.resource.data.profileVisibility in ['public', 'private']);
 
       allow delete: if false;
     }
