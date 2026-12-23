@@ -21,7 +21,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  deleteObject,
   getBytes,
+  listAll,
   ref,
   uploadBytes,
 } from 'firebase/storage';
@@ -100,6 +102,7 @@ async function seedServer(serverId = 's1') {
 
 test.beforeEach(async () => {
   await environment.clearFirestore();
+  await environment.clearStorage();
 });
 
 test.after(async () => {
@@ -125,17 +128,37 @@ for (const [label, makeContext] of [
   });
 }
 
-test('public profiles are visible to verified users and writable only by their UID owner', async () => {
-  await seed([['publicProfiles/alice', {
-    uid: 'alice', displayName: 'Alice', createdAt: timestamp, updatedAt: timestamp,
-  }]]);
+test('public profiles are readable by the owner or verified users only when visibility is public', async () => {
+  await seed([
+    ['publicProfiles/alice', {
+      uid: 'alice', displayName: 'Alice', createdAt: timestamp, updatedAt: timestamp,
+    }],
+    ['privateUsers/alice', {
+      uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    ['publicProfiles/cara', {
+      uid: 'cara', displayName: 'Cara', createdAt: timestamp, updatedAt: timestamp,
+    }],
+    ['privateUsers/cara', {
+      uid: 'cara', email: 'cara@example.invalid', profileVisibility: 'private',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+  ]);
 
   const aliceDb = verified('alice').firestore();
   const bobDb = verified('bob').firestore();
   await assertSucceeds(getDoc(doc(bobDb, 'publicProfiles', 'alice')));
   await assertSucceeds(getDoc(doc(aliceDb, 'publicProfiles', 'alice')));
+  await assertFails(getDoc(doc(bobDb, 'publicProfiles', 'cara')));
+  await assertSucceeds(getDoc(doc(verified('cara').firestore(), 'publicProfiles', 'cara')));
+  await assertFails(getDocs(collection(bobDb, 'publicProfiles')));
   await assertSucceeds(setDoc(doc(aliceDb, 'publicProfiles', 'alice'), {
     uid: 'alice', displayName: 'Alice Updated', createdAt: timestamp, updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), {
+    displayName: 'Alice Profile', bio: '', avatarPath: 'users/alice/profile/avatar/a1',
+    coverPath: 'users/alice/profile/cover/c1', updatedAt: serverTimestamp(),
   }));
   await assertFails(setDoc(doc(bobDb, 'publicProfiles', 'alice'), {
     uid: 'alice', displayName: 'Impersonated', createdAt: timestamp, updatedAt: serverTimestamp(),
@@ -143,6 +166,45 @@ test('public profiles are visible to verified users and writable only by their U
   await assertFails(setDoc(doc(aliceDb, 'publicProfiles', 'bob'), {
     uid: 'bob', displayName: 'Wrong owner', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   }));
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { uid: 'bob' }));
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { createdAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { email: 'private@example.invalid' }));
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { bio: 'x'.repeat(161) }));
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { displayName: '' }));
+
+  const newProfileDb = verified('new-profile').firestore();
+  await assertSucceeds(setDoc(doc(newProfileDb, 'publicProfiles', 'new-profile'), {
+    uid: 'new-profile', displayName: 'New', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  const usernameSpoofDb = verified('username-spoof').firestore();
+  await assertFails(setDoc(doc(usernameSpoofDb, 'publicProfiles', 'username-spoof'), {
+    uid: 'username-spoof', username: 'taken', displayName: 'Spoofed',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(usernameSpoofDb, 'publicProfiles', 'username-spoof'), {
+    uid: 'username-spoof', displayName: 'Has private email', email: 'private@example.invalid',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  const timestampSpoofDb = verified('timestamp-spoof').firestore();
+  await assertFails(setDoc(doc(timestampSpoofDb, 'publicProfiles', 'timestamp-spoof'), {
+    uid: 'timestamp-spoof', displayName: 'Spoofed', createdAt: timestamp, updatedAt: serverTimestamp(),
+  }));
+
+  await seed([['publicProfiles/alice', {
+    uid: 'alice', username: 'reserved_name', usernameChangedAt: timestamp,
+    displayName: 'Backend managed', createdAt: timestamp, updatedAt: timestamp,
+  }]]);
+  const backendManaged = doc(aliceDb, 'publicProfiles', 'alice');
+  await assertSucceeds(updateDoc(backendManaged, { displayName: 'Still client-editable', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(backendManaged, { username: 'different_name' }));
+  await assertFails(updateDoc(backendManaged, { usernameChangedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(backendManaged));
+
+  const reservations = doc(aliceDb, 'usernameReservations', 'reserved_name');
+  await assertFails(getDoc(reservations));
+  await assertFails(getDocs(collection(aliceDb, 'usernameReservations')));
+  await assertFails(setDoc(reservations, { uid: 'alice' }));
+  await assertFails(deleteDoc(reservations));
 });
 
 test('private user data is readable and writable only by its verified owner', async () => {
@@ -154,12 +216,26 @@ test('private user data is readable and writable only by its verified owner', as
   await assertSucceeds(getDoc(doc(aliceDb, 'privateUsers', 'alice')));
   await assertFails(getDoc(doc(verified('bob').firestore(), 'privateUsers', 'alice')));
   await assertFails(getDoc(doc(unverified('alice').firestore(), 'privateUsers', 'alice')));
+  await assertFails(getDocs(collection(aliceDb, 'privateUsers')));
   await assertSucceeds(updateDoc(doc(aliceDb, 'privateUsers', 'alice'), {
     locale: 'en', updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(aliceDb, 'privateUsers', 'alice'), {
+    profileVisibility: 'public', updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(aliceDb, 'privateUsers', 'alice'), {
+    profileVisibility: 'private', updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(aliceDb, 'privateUsers', 'alice'), {
+    profileVisibility: 'friends', updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(aliceDb, 'privateUsers', 'alice'), {
+    email: 'forged@example.invalid', updatedAt: serverTimestamp(),
   }));
   await assertFails(updateDoc(doc(verified('bob').firestore(), 'privateUsers', 'alice'), {
     locale: 'en', updatedAt: serverTimestamp(),
   }));
+  await assertFails(deleteDoc(doc(aliceDb, 'privateUsers', 'alice')));
 });
 
 test('friendship request creator can cancel; only recipient can accept or decline', async () => {
@@ -463,3 +539,78 @@ for (const [label, makeContext] of [
     await assertFails(uploadBytes(target, new Uint8Array([1, 2, 3])));
   });
 }
+
+test('Storage profile assets enforce owner writes, public visibility reads, and deny listing', async () => {
+  await seed([['privateUsers/alice', {
+    uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
+    createdAt: timestamp, updatedAt: timestamp,
+  }]]);
+  const ownerStorage = verified('alice').storage();
+  const otherStorage = verified('bob').storage();
+  const avatarOwner = ref(ownerStorage, 'users/alice/profile/avatar/avatar-1');
+  const coverOwner = ref(ownerStorage, 'users/alice/profile/cover/cover-1');
+  const avatarOther = ref(otherStorage, 'users/alice/profile/avatar/avatar-1');
+
+  await assertSucceeds(uploadBytes(avatarOwner, new Uint8Array([1, 2, 3]), { contentType: 'image/png' }));
+  await assertSucceeds(uploadBytes(coverOwner, new Uint8Array([4, 5, 6]), { contentType: 'image/webp' }));
+  await assertSucceeds(getBytes(avatarOther));
+  await assertSucceeds(getBytes(coverOwner));
+  await assertFails(uploadBytes(ref(otherStorage, 'users/alice/profile/avatar/forged'), new Uint8Array([7]), {
+    contentType: 'image/png',
+  }));
+  await assertFails(deleteObject(ref(otherStorage, 'users/alice/profile/avatar/avatar-1')));
+  await assertFails(listAll(ref(ownerStorage, 'users/alice/profile/avatar')));
+  await assertSucceeds(uploadBytes(avatarOwner, new Uint8Array([8, 9]), { contentType: 'image/jpeg' }));
+  await assertSucceeds(deleteObject(coverOwner));
+
+  await seed([['privateUsers/alice', {
+    uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'private',
+    createdAt: timestamp, updatedAt: timestamp,
+  }]]);
+  await assertFails(getBytes(avatarOther));
+  await assertSucceeds(getBytes(avatarOwner));
+  await assertSucceeds(deleteObject(avatarOwner));
+});
+
+test('Storage profile assets reject unverified users, invalid MIME types, and oversized objects', async () => {
+  await seed([['privateUsers/alice', {
+    uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
+    createdAt: timestamp, updatedAt: timestamp,
+  }]]);
+  const ownerStorage = verified('alice').storage();
+  const unverifiedStorage = unverified('alice').storage();
+  const strangerStorage = verified('stranger').storage();
+
+  await assertFails(uploadBytes(ref(ownerStorage, 'users/alice/profile/avatar/not-image'), new Uint8Array([1]), {
+    contentType: 'text/plain',
+  }));
+  await assertFails(uploadBytes(ref(ownerStorage, 'users/alice/profile/avatar/unsupported'), new Uint8Array([1]), {
+    contentType: 'image/gif',
+  }));
+  await assertSucceeds(uploadBytes(
+    ref(ownerStorage, 'users/alice/profile/avatar/maximum'),
+    new Uint8Array(5 * 1024 * 1024),
+    { contentType: 'image/jpeg' },
+  ));
+  await assertFails(uploadBytes(
+    ref(ownerStorage, 'users/alice/profile/avatar/too-large'),
+    new Uint8Array(5 * 1024 * 1024 + 1),
+    { contentType: 'image/png' },
+  ));
+  await assertSucceeds(uploadBytes(
+    ref(ownerStorage, 'users/alice/profile/cover/maximum'),
+    new Uint8Array(8 * 1024 * 1024),
+    { contentType: 'image/webp' },
+  ));
+  await assertFails(uploadBytes(
+    ref(ownerStorage, 'users/alice/profile/cover/too-large'),
+    new Uint8Array(8 * 1024 * 1024 + 1),
+    { contentType: 'image/jpeg' },
+  ));
+  await assertFails(getBytes(ref(unverifiedStorage, 'users/alice/profile/avatar/maximum')));
+  await assertFails(uploadBytes(ref(unverifiedStorage, 'users/alice/profile/avatar/unverified'), new Uint8Array([1]), {
+    contentType: 'image/png',
+  }));
+  await assertSucceeds(getBytes(ref(strangerStorage, 'users/alice/profile/avatar/maximum')));
+  await assertFails(deleteObject(ref(strangerStorage, 'users/alice/profile/avatar/maximum')));
+});

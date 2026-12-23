@@ -1,6 +1,6 @@
 # ENANO Firestore data contract
 
-This document defines the client-facing Firestore paths and the local security boundary. It does not create a database, seed production data, deploy rules/indexes, or add any read/write behavior to the app UI. The app's current Firebase Authentication and verified-email gate remain unchanged.
+This document defines the client-facing Firestore paths and security boundary. Profile UI behavior is implemented in the app, while the existing Firebase Authentication and verified-email gate remain in place. Emulator fixtures use only the disposable `demo-mobileapp` project; this work does not seed or modify production data, deploy production rules/indexes, or deploy Cloud Functions.
 
 ## Identity and shared rules
 
@@ -12,8 +12,9 @@ Use Firestore server timestamps for creation and mutable activity fields; rules 
 
 | Path | Purpose and client access |
 | --- | --- |
-| `/publicProfiles/{uid}` | Verified users may read public profile fields. Only the matching UID may create/update its `displayName` and optional `photoUrl`; UID and `createdAt` are immutable. |
-| `/privateUsers/{uid}` | Only the verified owner may read/write their `email` and optional `locale`. Email must match the authenticated token. Listing and deletion are denied. |
+| `/publicProfiles/{uid}` | Profile fields are `uid`, `displayName` (1–48 characters), optional `bio` (0–160 characters), optional `avatarPath`, optional `coverPath`, `createdAt`, and `updatedAt`; optional `username` and `usernameChangedAt` are backend-only. A verified owner can get their own profile; other verified users can get it only when the corresponding private user's `profileVisibility` is `public`. Client listing is denied. The owner may create without username fields and may update only `displayName`, `bio`, `avatarPath`, `coverPath`, and `updatedAt`; `uid`, `createdAt`, and username fields cannot be changed by clients. Unknown/private fields are rejected. |
+| `/privateUsers/{uid}` | Only the verified owner may get or write their `email`, optional `locale`, and optional `profileVisibility` (`public` or `private`). Email must exactly match the authenticated token. Missing visibility is treated as private; the app default is private. Listing and deletion are denied. |
+| `/usernameReservations/{normalizedUsername}` | Server-only reservation records. All client reads and writes are explicitly denied; the Cloud Function uses the Admin SDK to manage reservations. |
 | `/friendships/{firstUid}/relationships/{secondUid}` | One canonical relationship per UID pair. Rules require `firstUid < secondUid` and `memberUids == [firstUid, secondUid]`, so a reversed or arbitrary duplicate path is rejected. Only participants can read. The requester creates `pending`; only the recipient may accept/decline, and only the requester may cancel. There is no client delete. |
 | `/directConversations/{firstUid}/threads/{secondUid}` | One canonical immutable two-member conversation per UID pair, with the same enforced sorted path convention. Only those two verified UIDs can read it. |
 | `/directConversations/{firstUid}/threads/{secondUid}/messages/{messageId}` | Participant-only text messages. `senderUid` must match the caller. The sender may edit their text or delete their own message. A block in either direction prevents creating a conversation or sending a new message. Existing history remains readable to participants. |
@@ -32,6 +33,10 @@ Use Firestore server timestamps for creation and mutable activity fields; rules 
 
 `FirestorePaths` in `lib/core/firestore/firestore_paths.dart` centralizes paths. It sorts two distinct UIDs into separate nested document path segments. The same ordering is checked in Security Rules, preventing a second record created by reversing the pair; the pair path itself is not treated as a secret or an authorization token.
 
+## Profile media in Cloud Storage
+
+Profile assets use `users/{uid}/profile/{assetType}/{assetId}`, where `assetType` is `avatar` or `cover`; the corresponding path may be stored in the public profile's `avatarPath` or `coverPath`. Only a verified owner may create, replace, or delete an object. Writes accept only `image/jpeg`, `image/png`, or `image/webp`, with a maximum of 5 MiB for avatars and 8 MiB for covers. Object `get` is available to the verified owner or to another verified user when the corresponding `/privateUsers/{uid}.profileVisibility` is `public`; object listing is denied. Unmatched Storage paths remain denied.
+
 ## Query and index contracts
 
 The supported initial queries are:
@@ -45,15 +50,16 @@ The first two compound queries are declared as collection-group indexes in `fire
 
 ## Emulator tests and operational boundary
 
-`test/firebase_rules.test.mjs` exercises anonymous, unverified, verified owner/participant/member, and unrelated-user access. Fixtures are written only through the rules-unit-testing admin context inside the disposable `demo-mobileapp` Emulator project. It tests canonical pair paths, friendship transitions, participant-only DM access and blocking, atomic group/server creation, group/server permissions including privilege escalation denial, invite visibility, reports, notification tokens, collection queries, default deny, and unchanged Storage deny-all behavior. `test/firestore_paths_test.dart` checks pair-path stability and collision resistance.
+`test/firebase_rules.test.mjs` exercises anonymous, unverified, verified owner/participant/member, and unrelated-user access. Fixtures are written only through the rules-unit-testing admin context inside the disposable `demo-mobileapp` Emulator project. It tests profile visibility and field protections, private-user settings, backend-only username reservations, profile media ownership/visibility/MIME/size/list/delete behavior, canonical pair paths, friendship transitions, participant-only DM access and blocking, atomic group/server creation, group/server permissions including privilege escalation denial, invite visibility, reports, notification tokens, collection queries, and default deny. `functions/test/username_claim_service.test.mjs` covers normalization, reserved names, atomic uniqueness, concurrent conflicts, and the 48-hour boundaries; `functions/test/username_claim_callable_emulator.test.mjs` exercises the actual callable as anonymous, unverified, and verified Auth Emulator users. `test/firestore_paths_test.dart` checks pair-path stability and collision resistance.
 
 Run locally with Node.js 24 and Java 25 or newer:
 
 ```sh
 npm ci --ignore-scripts
-npx firebase emulators:exec --project demo-mobileapp --only firestore,storage "npm test"
+npm ci --prefix functions --ignore-scripts
+npx firebase emulators:exec --project demo-mobileapp --only auth,firestore,storage,functions "npm test"
 ```
 
-The existing GitHub Actions workflow runs these tests before Flutter analysis, tests, and debug APK build. The Emulator project ID is intentionally `demo-mobileapp`; no real Firebase project is selected. `storage.rules`, Authentication bootstrap, auth-gate, package ID, signing configuration, update mechanism, and UI remain untouched.
+The existing GitHub Actions workflow runs these tests before Flutter analysis, tests, and debug APK build. The Emulator project ID is intentionally `demo-mobileapp`; no real Firebase project is selected. Authentication bootstrap and email-verification behavior, package ID, signing configuration, update mechanism, and release workflow remain unchanged. Profile pages use the verified UID supplied by AuthGate.
 
-No Firebase Console, remote database, rules, indexes, or users were changed as part of this work. Before a future production launch, an authorized project owner will need to create/enable the Firestore database, review and deploy `firestore.rules` and `firestore.indexes.json` to the intended Firebase project, and then test the Auth/Firestore integration against that project. Those operations are intentionally deferred; this document is not a request to do them now. Invitation redemption and report moderation require a trusted backend/Cloud Functions or another server-side process before those flows are exposed.
+No production Firebase project, database, or data was accessed or changed, and there was no production rules, Storage, or Functions deployment. Before a future production launch, an authorized project owner will need to review and deploy `firestore.rules`, `storage.rules`, and `firestore.indexes.json` to the intended Firebase project and test the Auth/Firestore/Storage integration there. The `claimUsername` callable function and its transactional reservation service are included locally and in Emulator configuration, but must be deliberately deployed to production. Firebase Console billing, default Storage bucket, and Storage-to-Firestore rule access prerequisites are documented in `docs/profile-system-v1.md`. Invitation redemption and report moderation remain outside this V1 and require trusted backend processing; username reservation reads/writes are intentionally unavailable to client SDKs.
