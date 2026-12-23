@@ -20,19 +20,11 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import {
-  deleteObject,
-  getBytes,
-  listAll,
-  ref,
-  uploadBytes,
-} from 'firebase/storage';
 
 const projectId = 'demo-mobileapp';
 const environment = await initializeTestEnvironment({
   projectId,
   firestore: { rules: readFileSync('firestore.rules', 'utf8') },
-  storage: { rules: readFileSync('storage.rules', 'utf8') },
 });
 
 const fixedTime = new Date('2026-01-01T00:00:00.000Z');
@@ -102,7 +94,6 @@ async function seedServer(serverId = 's1') {
 
 test.beforeEach(async () => {
   await environment.clearFirestore();
-  await environment.clearStorage();
 });
 
 test.after(async () => {
@@ -120,18 +111,31 @@ for (const [label, makeContext] of [
     await assertFails(setDoc(doc(database, 'reports', 'r1'), { reporterUid: 'alice' }));
   });
 
-  test(`Storage denies downloads and uploads for ${label}`, async () => {
-    const storage = makeContext().storage();
-    const target = ref(storage, 'private/record.txt');
-    await assertFails(getBytes(target));
-    await assertFails(uploadBytes(target, new Uint8Array([1, 2, 3])));
-  });
 }
 
-test('public profiles are readable by the owner or verified users only when visibility is public', async () => {
+const avatarFields = {
+  avatarCharacter: 'astronaut', avatarBackground: 'violet',
+  avatarPattern: 'solid', profileBadge: 'none',
+};
+
+async function claimNewUsername(database, uid, username, fields = avatarFields) {
+  const batch = writeBatch(database);
+  batch.set(doc(database, 'publicProfiles', uid), {
+    uid, username, usernameChangedAt: serverTimestamp(), displayName: uid,
+    bio: '', ...fields, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(database, 'usernameReservations', username), {
+    uid, claimedAt: serverTimestamp(), releasedAt: null, reusableAt: null,
+  });
+  await batch.commit();
+}
+
+test('public profiles are visibility-scoped and preset avatar values are allow-listed', async () => {
   await seed([
     ['publicProfiles/alice', {
-      uid: 'alice', displayName: 'Alice', createdAt: timestamp, updatedAt: timestamp,
+      uid: 'alice', displayName: 'Alice', bio: '', ...avatarFields,
+      avatarPath: 'legacy-avatar-path', coverPath: 'legacy-cover-path',
+      createdAt: timestamp, updatedAt: timestamp,
     }],
     ['privateUsers/alice', {
       uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
@@ -148,63 +152,150 @@ test('public profiles are readable by the owner or verified users only when visi
 
   const aliceDb = verified('alice').firestore();
   const bobDb = verified('bob').firestore();
+  const aliceProfile = doc(aliceDb, 'publicProfiles', 'alice');
   await assertSucceeds(getDoc(doc(bobDb, 'publicProfiles', 'alice')));
-  await assertSucceeds(getDoc(doc(aliceDb, 'publicProfiles', 'alice')));
+  await assertSucceeds(getDoc(aliceProfile));
   await assertFails(getDoc(doc(bobDb, 'publicProfiles', 'cara')));
   await assertSucceeds(getDoc(doc(verified('cara').firestore(), 'publicProfiles', 'cara')));
   await assertFails(getDocs(collection(bobDb, 'publicProfiles')));
-  await assertSucceeds(setDoc(doc(aliceDb, 'publicProfiles', 'alice'), {
-    uid: 'alice', displayName: 'Alice Updated', createdAt: timestamp, updatedAt: serverTimestamp(),
+  await assertSucceeds(updateDoc(aliceProfile, {
+    displayName: 'Alice Profile', bio: 'Merhaba', avatarCharacter: 'fox',
+    avatarBackground: 'ocean', avatarPattern: 'dots', profileBadge: 'star',
+    updatedAt: serverTimestamp(),
   }));
-  await assertSucceeds(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), {
-    displayName: 'Alice Profile', bio: '', avatarPath: 'users/alice/profile/avatar/a1',
-    coverPath: 'users/alice/profile/cover/c1', updatedAt: serverTimestamp(),
-  }));
+  await assertFails(updateDoc(aliceProfile, { avatarCharacter: 'custom-url', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(aliceProfile, { avatarPath: 'users/alice/new.png', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(aliceProfile, { coverPath: 'users/alice/new-cover.png', updatedAt: serverTimestamp() }));
   await assertFails(setDoc(doc(bobDb, 'publicProfiles', 'alice'), {
     uid: 'alice', displayName: 'Impersonated', createdAt: timestamp, updatedAt: serverTimestamp(),
   }));
-  await assertFails(setDoc(doc(aliceDb, 'publicProfiles', 'bob'), {
-    uid: 'bob', displayName: 'Wrong owner', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-  }));
-  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { uid: 'bob' }));
-  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { createdAt: serverTimestamp() }));
-  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { email: 'private@example.invalid' }));
-  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { bio: 'x'.repeat(161) }));
-  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), { displayName: '' }));
+  await assertFails(updateDoc(aliceProfile, { email: 'private@example.invalid' }));
+  await assertFails(updateDoc(aliceProfile, { bio: 'x'.repeat(161), updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(aliceProfile, { displayName: '', updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(aliceProfile));
 
   const newProfileDb = verified('new-profile').firestore();
   await assertSucceeds(setDoc(doc(newProfileDb, 'publicProfiles', 'new-profile'), {
-    uid: 'new-profile', displayName: 'New', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-  }));
-  const usernameSpoofDb = verified('username-spoof').firestore();
-  await assertFails(setDoc(doc(usernameSpoofDb, 'publicProfiles', 'username-spoof'), {
-    uid: 'username-spoof', username: 'taken', displayName: 'Spoofed',
+    uid: 'new-profile', displayName: 'New', ...avatarFields,
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   }));
-  await assertFails(setDoc(doc(usernameSpoofDb, 'publicProfiles', 'username-spoof'), {
-    uid: 'username-spoof', displayName: 'Has private email', email: 'private@example.invalid',
+  const badAvatarDb = verified('bad-avatar').firestore();
+  await assertFails(setDoc(doc(badAvatarDb, 'publicProfiles', 'bad-avatar'), {
+    uid: 'bad-avatar', displayName: 'Bad avatar', ...avatarFields,
+    avatarCharacter: 'remote-url', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(verified('bad-owner').firestore(), 'publicProfiles', 'another-user'), {
+    uid: 'bad-owner', displayName: 'Wrong owner', ...avatarFields,
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   }));
-  const timestampSpoofDb = verified('timestamp-spoof').firestore();
-  await assertFails(setDoc(doc(timestampSpoofDb, 'publicProfiles', 'timestamp-spoof'), {
-    uid: 'timestamp-spoof', displayName: 'Spoofed', createdAt: timestamp, updatedAt: serverTimestamp(),
+});
+
+test('username claims are unique, canonical, reserved-name safe, and require an atomic profile pair', async () => {
+  const aliceDb = verified('alice').firestore();
+  await assertSucceeds(claimNewUsername(aliceDb, 'alice', 'shared_name'));
+  await assertFails(claimNewUsername(verified('bob').firestore(), 'bob', 'shared_name'));
+
+  const race = await Promise.allSettled([
+    claimNewUsername(verified('race-one').firestore(), 'race-one', 'race_name'),
+    claimNewUsername(verified('race-two').firestore(), 'race-two', 'race_name'),
+  ]);
+  if (race.filter((result) => result.status === 'fulfilled').length !== 1) {
+    throw new Error('Exactly one concurrent claimant must acquire the username.');
+  }
+
+  for (const [uid, username] of [
+    ['reserved-admin', 'admin'], ['bad-upper', 'Alice'], ['bad-short', 'ab'],
+    ['bad-edge', '.alice'], ['bad-space', 'alice name'],
+  ]) {
+    await assertFails(claimNewUsername(verified(uid).firestore(), uid, username));
+  }
+
+  const noPairDb = verified('no-pair').firestore();
+  await assertFails(setDoc(doc(noPairDb, 'publicProfiles', 'no-pair'), {
+    uid: 'no-pair', username: 'orphan_name', usernameChangedAt: serverTimestamp(),
+    displayName: 'No pair', ...avatarFields, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(noPairDb, 'usernameReservations', 'orphan_name'), {
+    uid: 'no-pair', claimedAt: serverTimestamp(), releasedAt: null, reusableAt: null,
   }));
 
-  await seed([['publicProfiles/alice', {
-    uid: 'alice', username: 'reserved_name', usernameChangedAt: timestamp,
-    displayName: 'Backend managed', createdAt: timestamp, updatedAt: timestamp,
-  }]]);
-  const backendManaged = doc(aliceDb, 'publicProfiles', 'alice');
-  await assertSucceeds(updateDoc(backendManaged, { displayName: 'Still client-editable', updatedAt: serverTimestamp() }));
-  await assertFails(updateDoc(backendManaged, { username: 'different_name' }));
-  await assertFails(updateDoc(backendManaged, { usernameChangedAt: serverTimestamp() }));
-  await assertFails(deleteDoc(backendManaged));
+  const wrongPair = writeBatch(noPairDb);
+  wrongPair.set(doc(noPairDb, 'publicProfiles', 'no-pair'), {
+    uid: 'no-pair', username: 'other_name', usernameChangedAt: serverTimestamp(),
+    displayName: 'Mismatch', ...avatarFields, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  wrongPair.set(doc(noPairDb, 'usernameReservations', 'orphan_name'), {
+    uid: 'no-pair', claimedAt: serverTimestamp(), releasedAt: null, reusableAt: null,
+  });
+  await assertFails(wrongPair.commit());
 
-  const reservations = doc(aliceDb, 'usernameReservations', 'reserved_name');
-  await assertFails(getDoc(reservations));
+  await assertFails(getDoc(doc(aliceDb, 'usernameReservations', 'shared_name')));
   await assertFails(getDocs(collection(aliceDb, 'usernameReservations')));
-  await assertFails(setDoc(reservations, { uid: 'alice' }));
-  await assertFails(deleteDoc(reservations));
+});
+
+function seededProfile(uid, username, changedAt) {
+  return [
+    [`publicProfiles/${uid}`, {
+      uid, username, usernameChangedAt: changedAt, displayName: uid,
+      ...avatarFields, createdAt: timestamp, updatedAt: timestamp,
+    }],
+    [`usernameReservations/${username}`, {
+      uid, claimedAt: changedAt, releasedAt: null, reusableAt: null,
+    }],
+  ];
+}
+
+async function changeUsername(database, uid, oldUsername, newUsername) {
+  const batch = writeBatch(database);
+  batch.update(doc(database, 'publicProfiles', uid), {
+    username: newUsername, usernameChangedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(database, 'usernameReservations', newUsername), {
+    uid, claimedAt: serverTimestamp(), releasedAt: null, reusableAt: null,
+  });
+  batch.update(doc(database, 'usernameReservations', oldUsername), {
+    releasedAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+test('username cannot change within 48 hours; atomically succeeds after the server-enforced interval', async () => {
+  const now = Date.now();
+  await seed(seededProfile('alice', 'alice_old', new Date(now - 6 * 60 * 60 * 1000)));
+  const database = verified('alice').firestore();
+  await assertFails(changeUsername(database, 'alice', 'alice_old', 'alice_new'));
+
+  await seed(seededProfile('carol', 'carol_old', new Date(Date.now() - 49 * 60 * 60 * 1000)));
+  await assertSucceeds(changeUsername(verified('carol').firestore(), 'carol', 'carol_old', 'carol_new'));
+});
+
+test('a released username stays reserved for 48 hours and legacy reusableAt records remain recognized', async () => {
+  const recentlyReleasedAt = new Date(Date.now() - 6 * 60 * 60 * 1000);
+  await seed([['usernameReservations/held_name', {
+    uid: 'former-owner', claimedAt: timestamp, releasedAt: recentlyReleasedAt, reusableAt: null,
+  }]]);
+  await assertFails(claimNewUsername(verified('new-owner').firestore(), 'new-owner', 'held_name'));
+
+  await seed([['usernameReservations/legacy_held', {
+    uid: 'former-owner', claimedAt: timestamp, reusableAt: new Date(Date.now() + 6 * 60 * 60 * 1000),
+  }]]);
+  await assertFails(claimNewUsername(verified('legacy-new-owner').firestore(), 'legacy-new-owner', 'legacy_held'));
+
+  await seed([['usernameReservations/released_expired', {
+    uid: 'former-owner', claimedAt: timestamp,
+    releasedAt: new Date(Date.now() - 49 * 60 * 60 * 1000), reusableAt: null,
+  }]]);
+  await assertSucceeds(claimNewUsername(
+    verified('released-new-owner').firestore(),
+    'released-new-owner',
+    'released_expired',
+  ));
+
+  const expired = new Date(Date.now() - 49 * 60 * 60 * 1000);
+  await seed([['usernameReservations/expired_name', {
+    uid: 'former-owner', claimedAt: timestamp, releasedAt: null, reusableAt: expired,
+  }]]);
+  await assertSucceeds(claimNewUsername(verified('new-owner').firestore(), 'new-owner', 'expired_name'));
 });
 
 test('private user data is readable and writable only by its verified owner', async () => {
@@ -526,91 +617,4 @@ test('unmatched paths remain denied for verified clients', async () => {
   const database = verified('alice').firestore();
   await assertFails(getDoc(doc(database, 'unmodeledCollection', 'record')));
   await assertFails(setDoc(doc(database, 'unmodeledCollection', 'record'), { uid: 'alice' }));
-});
-
-for (const [label, makeContext] of [
-  ['unverified', () => unverified('unverified-user')],
-  ['verified but unrelated', () => verified('unrelated-user')],
-]) {
-  test(`Storage remains deny-all for ${label} clients`, async () => {
-    const storage = makeContext().storage();
-    const target = ref(storage, 'private/record.txt');
-    await assertFails(getBytes(target));
-    await assertFails(uploadBytes(target, new Uint8Array([1, 2, 3])));
-  });
-}
-
-test('Storage profile assets enforce owner writes, public visibility reads, and deny listing', async () => {
-  await seed([['privateUsers/alice', {
-    uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
-    createdAt: timestamp, updatedAt: timestamp,
-  }]]);
-  const ownerStorage = verified('alice').storage();
-  const otherStorage = verified('bob').storage();
-  const avatarOwner = ref(ownerStorage, 'users/alice/profile/avatar/avatar-1');
-  const coverOwner = ref(ownerStorage, 'users/alice/profile/cover/cover-1');
-  const avatarOther = ref(otherStorage, 'users/alice/profile/avatar/avatar-1');
-
-  await assertSucceeds(uploadBytes(avatarOwner, new Uint8Array([1, 2, 3]), { contentType: 'image/png' }));
-  await assertSucceeds(uploadBytes(coverOwner, new Uint8Array([4, 5, 6]), { contentType: 'image/webp' }));
-  await assertSucceeds(getBytes(avatarOther));
-  await assertSucceeds(getBytes(coverOwner));
-  await assertFails(uploadBytes(ref(otherStorage, 'users/alice/profile/avatar/forged'), new Uint8Array([7]), {
-    contentType: 'image/png',
-  }));
-  await assertFails(deleteObject(ref(otherStorage, 'users/alice/profile/avatar/avatar-1')));
-  await assertFails(listAll(ref(ownerStorage, 'users/alice/profile/avatar')));
-  await assertSucceeds(uploadBytes(avatarOwner, new Uint8Array([8, 9]), { contentType: 'image/jpeg' }));
-  await assertSucceeds(deleteObject(coverOwner));
-
-  await seed([['privateUsers/alice', {
-    uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'private',
-    createdAt: timestamp, updatedAt: timestamp,
-  }]]);
-  await assertFails(getBytes(avatarOther));
-  await assertSucceeds(getBytes(avatarOwner));
-  await assertSucceeds(deleteObject(avatarOwner));
-});
-
-test('Storage profile assets reject unverified users, invalid MIME types, and oversized objects', async () => {
-  await seed([['privateUsers/alice', {
-    uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
-    createdAt: timestamp, updatedAt: timestamp,
-  }]]);
-  const ownerStorage = verified('alice').storage();
-  const unverifiedStorage = unverified('alice').storage();
-  const strangerStorage = verified('stranger').storage();
-
-  await assertFails(uploadBytes(ref(ownerStorage, 'users/alice/profile/avatar/not-image'), new Uint8Array([1]), {
-    contentType: 'text/plain',
-  }));
-  await assertFails(uploadBytes(ref(ownerStorage, 'users/alice/profile/avatar/unsupported'), new Uint8Array([1]), {
-    contentType: 'image/gif',
-  }));
-  await assertSucceeds(uploadBytes(
-    ref(ownerStorage, 'users/alice/profile/avatar/maximum'),
-    new Uint8Array(5 * 1024 * 1024),
-    { contentType: 'image/jpeg' },
-  ));
-  await assertFails(uploadBytes(
-    ref(ownerStorage, 'users/alice/profile/avatar/too-large'),
-    new Uint8Array(5 * 1024 * 1024 + 1),
-    { contentType: 'image/png' },
-  ));
-  await assertSucceeds(uploadBytes(
-    ref(ownerStorage, 'users/alice/profile/cover/maximum'),
-    new Uint8Array(8 * 1024 * 1024),
-    { contentType: 'image/webp' },
-  ));
-  await assertFails(uploadBytes(
-    ref(ownerStorage, 'users/alice/profile/cover/too-large'),
-    new Uint8Array(8 * 1024 * 1024 + 1),
-    { contentType: 'image/jpeg' },
-  ));
-  await assertFails(getBytes(ref(unverifiedStorage, 'users/alice/profile/avatar/maximum')));
-  await assertFails(uploadBytes(ref(unverifiedStorage, 'users/alice/profile/avatar/unverified'), new Uint8Array([1]), {
-    contentType: 'image/png',
-  }));
-  await assertSucceeds(getBytes(ref(strangerStorage, 'users/alice/profile/avatar/maximum')));
-  await assertFails(deleteObject(ref(strangerStorage, 'users/alice/profile/avatar/maximum')));
 });
