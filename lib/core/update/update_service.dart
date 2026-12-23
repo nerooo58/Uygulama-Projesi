@@ -49,7 +49,7 @@ class UpdateService {
     final file = File('${directory.path}/verified-update.apk');
     if (await file.exists()) await file.delete();
 
-    final digestSink = AccumulatorSink<Digest>();
+    final digestSink = _DigestSink();
     final hashInput = sha256.startChunkedConversion(digestSink);
     final output = file.openWrite();
     var receivedBytes = 0;
@@ -66,7 +66,7 @@ class UpdateService {
       await output.close();
       hashInput.close();
       if (receivedBytes == 0) throw const FormatException('İndirilen APK boş.');
-      final actualHash = digestSink.events.single.toString();
+      final actualHash = digestSink.digest.toString();
       if (actualHash.toLowerCase() != manifest.sha256.toLowerCase()) {
         throw const FormatException('APK SHA-256 doğrulaması başarısız.');
       }
@@ -77,4 +77,16 @@ class UpdateService {
       rethrow;
     }
   }
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? _value;
+
+  Digest get digest => _value ?? (throw StateError('SHA-256 sonucu bulunamadı.'));
+
+  @override
+  void add(Digest value) => _value = value;
+
+  @override
+  void close() {}
 }
