@@ -91,19 +91,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version_line="$(sed -n 's/^version: *//p' pubspec.yaml | tr -d "'\"")"
-          version_name="${version_line%%+*}"
-          version_code="${version_line##*+}"
-          [[ "$version_name" == "0.1.4" && "$version_code" == "5" ]] || {
-            echo "Expected upgradeable test build version 0.1.4+5; found $version_line." >&2; exit 1;
+          version_line="$(sed -n 's/^version: *//p' pubspec.yaml | head -n 1 | tr -d "'\"[:space:]")"
+          [[ "$version_line" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]] || {
+            echo "Invalid pubspec.yaml version format: $version_line (expected X.Y.Z+N)." >&2; exit 1;
+          }
+          EXPECTED_VERSION_NAME="${version_line%%+*}"
+          EXPECTED_VERSION_CODE="${version_line##*+}"
+          (( 10#$EXPECTED_VERSION_CODE >= 1 )) || {
+            echo "EXPECTED_VERSION_CODE must be a positive integer; found $EXPECTED_VERSION_CODE." >&2; exit 1;
+          }
+          min_supported="$(sed -n 's/.*"minimumSupportedVersionCode"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' release/update-policy.json | head -n 1)"
+          [[ "$min_supported" =~ ^[0-9]+$ ]] || {
+            echo "Invalid minimumSupportedVersionCode in release/update-policy.json." >&2; exit 1;
+          }
+          (( 10#$EXPECTED_VERSION_CODE >= 10#$min_supported )) || {
+            echo "EXPECTED_VERSION_CODE ($EXPECTED_VERSION_CODE) is lower than minimumSupportedVersionCode ($min_supported)." >&2; exit 1;
           }
           for secret_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [[ -z "${!secret_name:-}" ]]; then echo "Missing required GitHub secret: $secret_name" >&2; exit 1; fi
           done
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
           [[ "$pinned_cert" =~ ^[a-f0-9]{64}$ ]] || { echo 'Pinned release certificate fingerprint is invalid.' >&2; exit 1; }
-          echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERSION_NAME=$EXPECTED_VERSION_NAME" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERSION_CODE=$EXPECTED_VERSION_CODE" >> "$GITHUB_ENV"
       - name: Prepare the existing release key outside the repository
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -125,7 +135,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --build-name "$VERSION_NAME" --build-number "$VERSION_CODE"
+        run: flutter build apk --release --build-name "$EXPECTED_VERSION_NAME" --build-number "$EXPECTED_VERSION_CODE"
       - name: Verify package ID, version, release signature, and checksum
         id: verify
         shell: bash
@@ -141,12 +151,13 @@ jobs:
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
           [[ "$apk_cert" == "$pinned_cert" ]] || { echo 'APK release certificate differs from the existing signing certificate.' >&2; exit 1; }
           badging="$("$aapt" dump badging "$apk")"
-          grep -Fq "package: name='com.nerooo58.mobileapp' versionCode='5' versionName='0.1.4'" <<< "$badging" || {
-            echo 'APK package ID or version metadata does not match the expected upgrade target.' >&2; exit 1;
+          grep -Fq "package: name='com.nerooo58.mobileapp' versionCode='${EXPECTED_VERSION_CODE}' versionName='${EXPECTED_VERSION_NAME}'" <<< "$badging" || {
+            echo "APK package ID or version metadata does not match com.nerooo58.mobileapp ${EXPECTED_VERSION_NAME}+${EXPECTED_VERSION_CODE}." >&2; exit 1;
           }
+          apk_filename="enano-${EXPECTED_VERSION_NAME}+${EXPECTED_VERSION_CODE}-release-signed.apk"
           mkdir -p test-apk
-          cp "$apk" test-apk/enano-0.1.4+5-release-signed.apk
-          (cd test-apk && sha256sum enano-0.1.4+5-release-signed.apk > SHA256SUMS.txt)
+          cp "$apk" "test-apk/${apk_filename}"
+          (cd test-apk && sha256sum "${apk_filename}" > SHA256SUMS.txt)
           cat test-apk/SHA256SUMS.txt
       - name: Upload release-signed test APK artifact
         id: upload
