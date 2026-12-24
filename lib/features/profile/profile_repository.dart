@@ -50,14 +50,20 @@ class ProfileRepository implements ProfileDataSource {
     final profileReference = _profileReference(uid);
     final snapshot = await profileReference.get();
     if (snapshot.exists) {
+      final existing = snapshot.data() ?? const <String, dynamic>{};
+      final hasVisibility =
+          existing['profileVisibility'] == 'public' ||
+          existing['profileVisibility'] == 'private';
       await profileReference.update({
         ...detailsFields,
+        if (!hasVisibility) 'profileVisibility': await _currentVisibility(uid),
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } else {
       await profileReference.set({
         'uid': uid,
         ...detailsFields,
+        'profileVisibility': await _currentVisibility(uid),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -144,12 +150,14 @@ class ProfileRepository implements ProfileDataSource {
     if (!snapshot.exists) {
       if (plan.shouldRunUsernameBatch) {
         final nextUsername = plan.usernameDecision.normalizedUsername!;
+        final visibility = await _currentVisibility(uid);
         final batch = _firestore.batch();
         batch.set(profileReference, {
           'uid': uid,
           ...details,
           'username': nextUsername,
           'usernameChangedAt': FieldValue.serverTimestamp(),
+          'profileVisibility': visibility,
           'createdAt': FieldValue.serverTimestamp(),
           'updatedAt': FieldValue.serverTimestamp(),
         });
@@ -184,9 +192,11 @@ class ProfileRepository implements ProfileDataSource {
         );
       }
 
+      final visibility = await _currentVisibility(uid);
       await profileReference.set({
         'uid': uid,
         ...details,
+        'profileVisibility': visibility,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -208,8 +218,12 @@ class ProfileRepository implements ProfileDataSource {
 
     // Existing profile: update details FIRST without touching username,
     // usernameChangedAt, /usernameReservations, or legacy path fields.
+    final hasVisibility =
+        existing['profileVisibility'] == 'public' ||
+        existing['profileVisibility'] == 'private';
     await profileReference.update({
       ...details,
+      if (!hasVisibility) 'profileVisibility': await _currentVisibility(uid),
       'updatedAt': FieldValue.serverTimestamp(),
     });
 
@@ -364,17 +378,23 @@ class ProfileRepository implements ProfileDataSource {
       throw StateError('Doğrulanmış hesap e-postası bulunamadı.');
     }
 
-    final reference = _privateReference(uid);
-    final snapshot = await reference.get();
+    final privateReference = _privateReference(uid);
+    final profileReference = _profileReference(uid);
+    final snapshots = await Future.wait<DocumentSnapshot<Map<String, dynamic>>>(
+      [privateReference.get(), profileReference.get()],
+    );
+    final privateSnapshot = snapshots[0];
+    final profileSnapshot = snapshots[1];
     final visibility = isPublic ? 'public' : 'private';
-    if (snapshot.exists) {
-      await reference.update({
+    final batch = _firestore.batch();
+    if (privateSnapshot.exists) {
+      batch.update(privateReference, {
         'email': cleanEmail,
         'profileVisibility': visibility,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } else {
-      await reference.set({
+      batch.set(privateReference, {
         'uid': uid,
         'email': cleanEmail,
         'profileVisibility': visibility,
@@ -382,5 +402,18 @@ class ProfileRepository implements ProfileDataSource {
         'updatedAt': FieldValue.serverTimestamp(),
       });
     }
+    if (profileSnapshot.exists) {
+      batch.update(profileReference, {
+        'profileVisibility': visibility,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  Future<String> _currentVisibility(String uid) async {
+    final privateSnapshot = await _privateReference(uid).get();
+    final data = privateSnapshot.data();
+    return data?['profileVisibility'] == 'public' ? 'public' : 'private';
   }
 }

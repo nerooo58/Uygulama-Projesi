@@ -364,7 +364,7 @@ test('public profile list requires a small limit and never exposes private profi
   await seed([
     ['publicProfiles/alice', {
       uid: 'alice', username: 'alice_pub', displayName: 'Alice', bio: '', ...avatarFields,
-      createdAt: timestamp, updatedAt: timestamp,
+      profileVisibility: 'public', createdAt: timestamp, updatedAt: timestamp,
     }],
     ['privateUsers/alice', {
       uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
@@ -372,7 +372,7 @@ test('public profile list requires a small limit and never exposes private profi
     }],
     ['publicProfiles/cara', {
       uid: 'cara', username: 'cara_priv', displayName: 'Cara', bio: '', ...avatarFields,
-      createdAt: timestamp, updatedAt: timestamp,
+      profileVisibility: 'private', createdAt: timestamp, updatedAt: timestamp,
     }],
     ['privateUsers/cara', {
       uid: 'cara', email: 'cara@example.invalid', profileVisibility: 'private',
@@ -381,21 +381,62 @@ test('public profile list requires a small limit and never exposes private profi
   ]);
 
   const bobDb = verified('bob').firestore();
-  await assertFails(getDocs(collection(bobDb, 'publicProfiles')));
-  await assertFails(getDocs(query(collection(bobDb, 'publicProfiles'), limit(11))));
+  const aliceDb = verified('alice').firestore();
+  const profiles = collection(bobDb, 'publicProfiles');
+
+  // Unbounded, unfiltered, over-limit, and private list queries must fail.
+  await assertFails(getDocs(profiles));
+  await assertFails(getDocs(query(profiles, where('profileVisibility', '==', 'public'))));
+  await assertFails(getDocs(query(profiles, where('profileVisibility', '==', 'public'), limit(11))));
+  await assertFails(getDocs(query(profiles, limit(1))));
+  await assertFails(getDocs(query(profiles, where('username', '==', 'alice_pub'), limit(1))));
+  await assertFails(getDocs(query(profiles, where('profileVisibility', '==', 'private'), limit(1))));
+
+  // Suggestions query (public + small limit) returns only public profiles.
+  const suggestions = await assertSucceeds(getDocs(query(
+    profiles,
+    where('profileVisibility', '==', 'public'),
+    limit(8),
+  )));
+  if (suggestions.size !== 1 || suggestions.docs[0].id !== 'alice') {
+    throw new Error('Expected public suggestions query to return only alice.');
+  }
+
+  // Exact @username search returns public profile and never exposes private profile.
   const found = await assertSucceeds(getDocs(query(
-    collection(bobDb, 'publicProfiles'),
+    profiles,
+    where('profileVisibility', '==', 'public'),
     where('username', '==', 'alice_pub'),
     limit(1),
   )));
   if (found.size !== 1 || found.docs[0].id !== 'alice') {
     throw new Error('Expected exact public username search to return alice.');
   }
-  await assertFails(getDocs(query(
-    collection(bobDb, 'publicProfiles'),
+  const hidden = await assertSucceeds(getDocs(query(
+    profiles,
+    where('profileVisibility', '==', 'public'),
     where('username', '==', 'cara_priv'),
     limit(1),
   )));
+  if (hidden.size !== 0) {
+    throw new Error('Expected exact search for private username to return zero documents.');
+  }
+
+  // profileVisibility must be allow-listed and stay in sync with privateUsers when present.
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), {
+    profileVisibility: 'friends', updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(aliceDb, 'publicProfiles', 'alice'), {
+    profileVisibility: 'private', updatedAt: serverTimestamp(),
+  }));
+  const syncBatch = writeBatch(aliceDb);
+  syncBatch.update(doc(aliceDb, 'privateUsers', 'alice'), {
+    profileVisibility: 'private', updatedAt: serverTimestamp(),
+  });
+  syncBatch.update(doc(aliceDb, 'publicProfiles', 'alice'), {
+    profileVisibility: 'private', updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(syncBatch.commit());
 });
 
 test('friendship prevents self/duplicate/blocked requests and supports remove, resend, and owner unblock', async () => {

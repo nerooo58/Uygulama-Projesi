@@ -87,6 +87,17 @@ service cloud.firestore {
       );
     }
 
+    function validPublicProfileVisibility(uid, data) {
+      return !('profileVisibility' in data)
+        || (
+          data.profileVisibility in ['public', 'private']
+          && (
+            !exists(/databases/$(database)/documents/privateUsers/$(uid))
+            || getAfter(/databases/$(database)/documents/privateUsers/$(uid)).data.get('profileVisibility', 'private') == data.profileVisibility
+          )
+        );
+    }
+
     function hasGroupMember(groupId, uid) {
       return exists(/databases/$(database)/documents/groups/$(groupId)/members/$(uid))
         && get(/databases/$(database)/documents/groups/$(groupId)/members/$(uid)).data.uid == uid;
@@ -145,32 +156,32 @@ service cloud.firestore {
         && request.query.limit is int
         && request.query.limit > 0
         && request.query.limit <= 10
-        && ('uid' in resource.data)
-        && resource.data.uid is string
-        && canReadPublicProfile(resource.data.uid);
+        && resource.data.profileVisibility == 'public';
 
       allow create: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'createdAt', 'updatedAt'])
         && request.resource.data.uid == uid
         && validText(request.resource.data.displayName, 48)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && validOptionalText(request.resource.data, 'bio', 160)
         && validAvatarSelection(request.resource.data)
+        && validPublicProfileVisibility(uid, request.resource.data)
         && (!('usernameChangedAt' in request.resource.data) || 'username' in request.resource.data)
         && (!('username' in request.resource.data) || newProfileClaimIsValid(uid));
 
       allow update: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'updatedAt'])
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
         && validText(request.resource.data.displayName, 48)
         && validOptionalText(request.resource.data, 'bio', 160)
         && validAvatarSelection(request.resource.data)
+        && validPublicProfileVisibility(uid, request.resource.data)
         && (unchangedUsernameFields() || changedProfileClaimIsValid(uid));
 
       allow delete: if false;

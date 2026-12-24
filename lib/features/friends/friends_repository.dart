@@ -166,6 +166,7 @@ class FriendsRepository implements FriendsDataSource {
     try {
       querySnapshot = await _firestore
           .collection(FirestorePaths.publicProfiles)
+          .where('profileVisibility', isEqualTo: 'public')
           .where('username', isEqualTo: normalized)
           .limit(FriendsRules.maxSearchQueryLimit)
           .get();
@@ -441,6 +442,7 @@ class FriendsRepository implements FriendsDataSource {
     try {
       final snapshot = await _firestore
           .collection(FirestorePaths.publicProfiles)
+          .where('profileVisibility', isEqualTo: 'public')
           .limit(FriendsRules.maxSuggestions)
           .get();
 
@@ -455,8 +457,7 @@ class FriendsRepository implements FriendsDataSource {
       }
       return suggestions;
     } on FirebaseException {
-      // Firestore list rules reject a query if any matched doc is private;
-      // fail closed with an empty list instead of surfacing fake data or crashing.
+      // Fail closed with an empty list instead of surfacing fake data or crashing.
       return const <FriendPerson>[];
     }
   }
