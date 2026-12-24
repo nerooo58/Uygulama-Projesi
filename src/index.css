@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-midnight: #090b1b;
+  --color-deep-indigo: #11152d;
+  --color-panel: #171a35;
+  --color-cyan-accent: #55e6e0;
+  --color-pink-accent: #ff4fcb;
+  --color-purple-accent: #b45dff;
+  --color-muted-text: #b7bed7;
+  --color-fg: #f4f5ff;
+  --color-body-text: #e6e9f8;
+  --color-danger: #ff718a;
+
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    font-family: var(--font-sans);
+    background-color: #090b1b;
+    color: #f4f5ff;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+.premium-bg {
+  position: relative;
+  min-height: 100vh;
+  overflow-x: hidden;
+  background: linear-gradient(135deg, #11152f 0%, #090b1b 52%, #111027 100%);
+}
+
+.premium-glass-panel {
+  background-color: rgba(23, 26, 53, 0.76);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 26px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.22);
+}
+
+.premium-accent-gradient {
+  background: linear-gradient(90deg, #ff4fcb 0%, #b45dff 50%, #55e6e0 100%);
+}
+
+.premium-wordmark {
+  background: linear-gradient(90deg, #ff4fcb 0%, #b45dff 50%, #55e6e0 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-family: var(--font-mono);
+  font-weight: 900;
+  letter-spacing: 0.14em;
+}
+
+@keyframes premium-entrance {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.premium-entrance {
+  animation: premium-entrance 520ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .premium-entrance {
+    animation: none;
+  }
+}
