@@ -238,37 +238,75 @@ class _SignInPageState extends State<SignInPage> {
                                   onFieldSubmitted: (_) =>
                                       _busy ? null : _submit(),
                                 ),
-                                if (_registering) ...[
-                                  const SizedBox(height: 14),
-                                  TextFormField(
-                                    controller: _confirmPasswordController,
-                                    obscureText: obscure,
-                                    textInputAction: TextInputAction.done,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Parolayı doğrulayın',
-                                      prefixIcon: Icon(
-                                        Icons.verified_user_outlined,
-                                      ),
-                                    ),
-                                    validator: (value) =>
-                                        value != _passwordController.text
-                                        ? 'Parolalar eşleşmiyor.'
-                                        : null,
-                                    onFieldSubmitted: (_) =>
-                                        _busy ? null : _submit(),
-                                  ),
-                                ],
+                                AnimatedSize(
+                                  duration: const Duration(milliseconds: 200),
+                                  curve: Curves.easeOutCubic,
+                                  alignment: Alignment.topCenter,
+                                  child: _registering
+                                      ? Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 14,
+                                          ),
+                                          child: TextFormField(
+                                            controller:
+                                                _confirmPasswordController,
+                                            obscureText: obscure,
+                                            textInputAction:
+                                                TextInputAction.done,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Parolayı doğrulayın',
+                                              prefixIcon: Icon(
+                                                Icons.verified_user_outlined,
+                                              ),
+                                            ),
+                                            validator: (value) =>
+                                                value != _passwordController.text
+                                                ? 'Parolalar eşleşmiyor.'
+                                                : null,
+                                            onFieldSubmitted: (_) =>
+                                                _busy ? null : _submit(),
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
                               ],
                             ),
                           ),
-                          if (_error != null) ...[
-                            const SizedBox(height: 16),
-                            _StatusMessage(text: _error!, isError: true),
-                          ],
-                          if (_message != null) ...[
-                            const SizedBox(height: 16),
-                            _StatusMessage(text: _message!),
-                          ],
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 190),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            transitionBuilder: (child, animation) =>
+                                ScaleTransition(
+                                  scale: Tween<double>(
+                                    begin: 0.94,
+                                    end: 1.0,
+                                  ).animate(animation),
+                                  child: child,
+                                ),
+                            child: _error != null
+                                ? Padding(
+                                    key: ValueKey<String>('err-$_error'),
+                                    padding: const EdgeInsets.only(top: 16),
+                                    child: _StatusMessage(
+                                      text: _error!,
+                                      isError: true,
+                                    ),
+                                  )
+                                : (_message != null
+                                      ? Padding(
+                                          key: ValueKey<String>(
+                                            'msg-$_message',
+                                          ),
+                                          padding: const EdgeInsets.only(
+                                            top: 16,
+                                          ),
+                                          child: _StatusMessage(
+                                            text: _message!,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink()),
+                          ),
                           const SizedBox(height: 22),
                           PremiumGradientButton(
                             onPressed: _busy ? null : _submit,
@@ -296,10 +334,16 @@ class _SignInPageState extends State<SignInPage> {
                           ),
                           if (!_registering)
                             Center(
-                              child: TextButton.icon(
-                                onPressed: _busy ? null : _sendPasswordReset,
-                                icon: const Icon(Icons.lock_reset_rounded, size: 18),
-                                label: const Text('Parolamı unuttum'),
+                              child: EnanoPressable(
+                                enabled: !_busy,
+                                child: TextButton.icon(
+                                  onPressed: _busy ? null : _sendPasswordReset,
+                                  icon: const Icon(
+                                    Icons.lock_reset_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Parolamı unuttum'),
+                                ),
                               ),
                             ),
                           const SizedBox(height: 8),
@@ -336,11 +380,11 @@ class _StatusMessage extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     decoration: BoxDecoration(
       color: (isError ? const Color(0xFFFF718A) : PremiumTheme.cyan)
-          .withOpacity(.10),
+          .withValues(alpha: .10),
       borderRadius: BorderRadius.circular(14),
       border: Border.all(
         color: (isError ? const Color(0xFFFF718A) : PremiumTheme.cyan)
-            .withOpacity(.30),
+            .withValues(alpha: .30),
       ),
     ),
     child: Text(

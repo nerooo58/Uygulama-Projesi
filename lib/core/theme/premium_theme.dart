@@ -1,6 +1,5 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// Reusable colors and Material theme for the premium dark visual system.
 abstract final class PremiumTheme {
@@ -35,7 +34,7 @@ abstract final class PremiumTheme {
       colorScheme: colorScheme,
       scaffoldBackgroundColor: midnight,
       canvasColor: midnight,
-      dividerColor: Colors.white.withOpacity(.12),
+      dividerColor: const Color(0x1FFFFFFF),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
         foregroundColor: Color(0xFFF4F5FF),
@@ -61,36 +60,33 @@ abstract final class PremiumTheme {
         bodyMedium: TextStyle(color: mutedText, height: 1.5),
         labelLarge: TextStyle(fontWeight: FontWeight.w700),
       ),
-      inputDecorationTheme: InputDecorationTheme(
+      inputDecorationTheme: const InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white.withOpacity(.055),
-        labelStyle: const TextStyle(color: mutedText),
-        hintStyle: const TextStyle(color: mutedText),
+        fillColor: Color(0x0EFFFFFF),
+        labelStyle: TextStyle(color: mutedText),
+        hintStyle: TextStyle(color: mutedText),
         prefixIconColor: mutedText,
         suffixIconColor: mutedText,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 17,
-        ),
+        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 17),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: Colors.white.withOpacity(.15)),
+          borderRadius: BorderRadius.all(Radius.circular(16)),
+          borderSide: BorderSide(color: Color(0x26FFFFFF)),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: Colors.white.withOpacity(.15)),
+          borderRadius: BorderRadius.all(Radius.circular(16)),
+          borderSide: BorderSide(color: Color(0x26FFFFFF)),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: cyan, width: 1.5),
+          borderRadius: BorderRadius.all(Radius.circular(16)),
+          borderSide: BorderSide(color: cyan, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: Color(0xFFFF718A)),
+          borderRadius: BorderRadius.all(Radius.circular(16)),
+          borderSide: BorderSide(color: Color(0xFFFF718A)),
         ),
         focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: Color(0xFFFF718A), width: 1.5),
+          borderRadius: BorderRadius.all(Radius.circular(16)),
+          borderSide: BorderSide(color: Color(0xFFFF718A), width: 1.5),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -103,7 +99,7 @@ abstract final class PremiumTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: const Color(0xFFF4F5FF),
-          side: BorderSide(color: Colors.white.withOpacity(.24)),
+          side: const BorderSide(color: Color(0x3DFFFFFF)),
           minimumSize: const Size(48, 52),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
@@ -115,8 +111,179 @@ abstract final class PremiumTheme {
         backgroundColor: panel,
         contentTextStyle: TextStyle(color: Color(0xFFF4F5FF)),
       ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: _EnanoPageTransitionsBuilder(),
+          TargetPlatform.iOS: _EnanoPageTransitionsBuilder(),
+          TargetPlatform.fuchsia: _EnanoPageTransitionsBuilder(),
+          TargetPlatform.linux: _EnanoPageTransitionsBuilder(),
+          TargetPlatform.macOS: _EnanoPageTransitionsBuilder(),
+          TargetPlatform.windows: _EnanoPageTransitionsBuilder(),
+        },
+      ),
     );
   }
+}
+
+class _EnanoPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _EnanoPageTransitionsBuilder();
+
+  static const _slideTween = Tween<Offset>(
+    begin: Offset(0.06, 0),
+    end: Offset.zero,
+  );
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (animation.status == AnimationStatus.completed) {
+      return child;
+    }
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: const Interval(0, 0.78, curve: Curves.easeOutCubic),
+      reverseCurve: Curves.easeInCubic,
+    );
+    return SlideTransition(
+      position: _slideTween.animate(curved),
+      child: FadeTransition(opacity: curved, child: child),
+    );
+  }
+}
+
+/// Tactile press wrapper with a short GPU-friendly scale (0.96) and light haptic.
+///
+/// Uses [Listener] so taps continue to flow cleanly to nested InkWell/Buttons.
+class EnanoPressable extends StatefulWidget {
+  const EnanoPressable({
+    required this.child,
+    this.enabled = true,
+    this.pressedScale = 0.96,
+    this.enableHaptic = true,
+    super.key,
+  });
+
+  final Widget child;
+  final bool enabled;
+  final double pressedScale;
+  final bool enableHaptic;
+
+  @override
+  State<EnanoPressable> createState() => _EnanoPressableState();
+}
+
+class _EnanoPressableState extends State<EnanoPressable> {
+  bool _pressed = false;
+
+  void _setPressed(bool next) {
+    if (!mounted || _pressed == next) return;
+    setState(() => _pressed = next);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: widget.enabled
+        ? (_) {
+            _setPressed(true);
+            if (widget.enableHaptic) {
+              HapticFeedback.lightImpact();
+            }
+          }
+        : null,
+    onPointerUp: (_) => _setPressed(false),
+    onPointerCancel: (_) => _setPressed(false),
+    child: AnimatedScale(
+      scale: widget.enabled && _pressed ? widget.pressedScale : 1,
+      duration: const Duration(milliseconds: 110),
+      curve: Curves.easeOutCubic,
+      child: widget.child,
+    ),
+  );
+}
+
+/// Crisp vector ENANO 'E' mark matching the Android adaptive launcher icon.
+class EnanoLogoMark extends StatelessWidget {
+  const EnanoLogoMark({this.size = 76, super.key});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: SizedBox.square(
+      dimension: size,
+      child: CustomPaint(painter: _EnanoLogoPainter()),
+    ),
+  );
+}
+
+class _EnanoLogoPainter extends CustomPainter {
+  static const _gradient = LinearGradient(
+    begin: Alignment.bottomLeft,
+    end: Alignment.topRight,
+    colors: [Color(0xFFFF4FCB), Color(0xFF8F7DFF), Color(0xFF39D8F5)],
+    stops: [0.0, 0.48, 1.0],
+  );
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 108.0;
+    final sy = size.height / 108.0;
+
+    final path = Path()
+      ..moveTo(39.5 * sx, 27 * sy)
+      ..lineTo(75.5 * sx, 27 * sy)
+      ..arcToPoint(
+        Offset(75.5 * sx, 38 * sy),
+        radius: Radius.elliptical(5.5 * sx, 5.5 * sy),
+      )
+      ..lineTo(48.2 * sx, 38 * sy)
+      ..arcToPoint(
+        Offset(48.2 * sx, 46.4 * sy),
+        radius: Radius.elliptical(4.2 * sx, 4.2 * sy),
+        clockwise: false,
+      )
+      ..lineTo(67.2 * sx, 46.4 * sy)
+      ..arcToPoint(
+        Offset(67.2 * sx, 57.4 * sy),
+        radius: Radius.elliptical(5.5 * sx, 5.5 * sy),
+      )
+      ..lineTo(45.0 * sx, 57.4 * sy)
+      ..arcToPoint(
+        Offset(45.0 * sx, 65.8 * sy),
+        radius: Radius.elliptical(4.2 * sx, 4.2 * sy),
+        clockwise: false,
+      )
+      ..lineTo(69.5 * sx, 65.8 * sy)
+      ..arcToPoint(
+        Offset(69.5 * sx, 76.8 * sy),
+        radius: Radius.elliptical(5.5 * sx, 5.5 * sy),
+      )
+      ..lineTo(31.2 * sx, 76.8 * sy)
+      ..arcToPoint(
+        Offset(25.5 * sx, 69.0 * sy),
+        radius: Radius.elliptical(6.0 * sx, 6.0 * sy),
+      )
+      ..lineTo(33.8 * sx, 31.8 * sy)
+      ..arcToPoint(
+        Offset(39.5 * sx, 27 * sy),
+        radius: Radius.elliptical(6.0 * sx, 6.0 * sy),
+      )
+      ..close();
+
+    final paint = Paint()
+      ..style = PaintingStyle.fill
+      ..shader = _gradient.createShader(Offset.zero & size);
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _EnanoLogoPainter oldDelegate) => false;
 }
 
 /// Full-bleed atmospheric gradient with softly diffused neon light blooms.
@@ -214,7 +381,7 @@ class _GlowOrb extends StatelessWidget {
   );
 }
 
-/// Translucent, blurred card surface for grouping related content.
+/// Translucent dark-glass card surface without expensive BackdropFilter passes.
 class PremiumGlassPanel extends StatelessWidget {
   const PremiumGlassPanel({
     required this.child,
@@ -225,37 +392,28 @@ class PremiumGlassPanel extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
 
-  static final ImageFilter _blurFilter = ImageFilter.blur(
-    sigmaX: 10,
-    sigmaY: 10,
-  );
-  static const BorderRadius _borderRadius = BorderRadius.all(
-    Radius.circular(26),
+  static const _decoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [Color(0xDC1C2040), Color(0xD4141730)],
+    ),
+    borderRadius: BorderRadius.all(Radius.circular(26)),
+    border: Border.fromBorderSide(BorderSide(color: Color(0x24FFFFFF))),
+    boxShadow: [
+      BoxShadow(
+        color: Color(0x2A000000),
+        blurRadius: 18,
+        offset: Offset(0, 8),
+      ),
+    ],
   );
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
-    child: ClipRRect(
-      borderRadius: _borderRadius,
-      child: BackdropFilter(
-        filter: _blurFilter,
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: PremiumTheme.panel.withValues(alpha: .80),
-            borderRadius: _borderRadius,
-            border: Border.all(color: Colors.white.withValues(alpha: .13)),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x33000000),
-                blurRadius: 24,
-                offset: Offset(0, 12),
-              ),
-            ],
-          ),
-          child: child,
-        ),
-      ),
+    child: DecoratedBox(
+      decoration: _decoration,
+      child: Padding(padding: padding, child: child),
     ),
   );
 }
@@ -284,11 +442,11 @@ class PremiumBrandHeader extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: PremiumTheme.accentGradient,
           borderRadius: BorderRadius.circular(24),
-          boxShadow: [
+          boxShadow: const [
             BoxShadow(
-              color: PremiumTheme.cyan.withOpacity(.22),
-              blurRadius: 28,
-              offset: const Offset(0, 9),
+              color: Color(0x3855E6E0),
+              blurRadius: 22,
+              offset: Offset(0, 8),
             ),
           ],
         ),
@@ -384,11 +542,11 @@ class PremiumGradientButton extends StatelessWidget {
     if (onPressed == null) {
       return Opacity(opacity: .52, child: button);
     }
-    return button;
+    return EnanoPressable(child: button);
   }
 }
 
-/// Subtle one-shot reveal without allocating or disposing an animation controller.
+/// Subtle one-shot reveal without Opacity saveLayer or looping controllers.
 class PremiumEntrance extends StatelessWidget {
   const PremiumEntrance({required this.child, super.key});
 
@@ -397,17 +555,15 @@ class PremiumEntrance extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(begin: 0, end: 1),
-    duration: const Duration(milliseconds: 520),
+    duration: const Duration(milliseconds: 280),
     curve: Curves.easeOutCubic,
     child: RepaintBoundary(child: child),
     builder: (context, value, animatedChild) {
       if (value >= 1) return animatedChild!;
-      return Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, 16 * (1 - value)),
-          child: animatedChild,
-        ),
+      final scale = 0.96 + (0.04 * value);
+      return Transform.translate(
+        offset: Offset(0, 12 * (1 - value)),
+        child: Transform.scale(scale: scale, child: animatedChild),
       );
     },
   );

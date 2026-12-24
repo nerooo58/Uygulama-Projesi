@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/theme/premium_theme.dart';
 import 'profile_image.dart';
@@ -552,10 +553,12 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                       maxLength: 24,
                                       readOnly: locked,
                                       enableInteractiveSelection: true,
+                                      inputFormatters: const [
+                                        _StripLeadingAtFormatter(),
+                                      ],
                                       textInputAction: TextInputAction.next,
                                       decoration: InputDecoration(
                                         labelText: 'Kullanıcı Adı',
-                                        prefixText: '@',
                                         prefixIcon: const Icon(
                                           Icons.alternate_email_rounded,
                                         ),
@@ -633,10 +636,32 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                   const SizedBox(height: 10),
                                   _InlineNotice(text: _error!, isError: true),
                                 ],
-                                if (_successMessage != null) ...[
-                                  const SizedBox(height: 10),
-                                  _InlineNotice(text: _successMessage!),
-                                ],
+                                AnimatedSwitcher(
+                                  duration: const Duration(milliseconds: 200),
+                                  switchInCurve: Curves.easeOutCubic,
+                                  switchOutCurve: Curves.easeInCubic,
+                                  transitionBuilder: (child, animation) =>
+                                      ScaleTransition(
+                                        scale: Tween<double>(
+                                          begin: 0.94,
+                                          end: 1.0,
+                                        ).animate(animation),
+                                        child: child,
+                                      ),
+                                  child: _successMessage != null
+                                      ? Padding(
+                                          key: ValueKey<String>(
+                                            _successMessage!,
+                                          ),
+                                          padding: const EdgeInsets.only(
+                                            top: 10,
+                                          ),
+                                          child: _InlineNotice(
+                                            text: _successMessage!,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
                                 const SizedBox(height: 16),
                                 ListenableBuilder(
                                   listenable: _formListenable,
@@ -707,12 +732,22 @@ class _LiveProfileCardPreview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ProfileBanner(
-            key: const Key('banner-preview'),
-            background: background,
-            pattern: pattern,
-            height: 104,
+          ClipRRect(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: KeyedSubtree(
+                key: ValueKey<String>('banner-$background-$pattern'),
+                child: ProfileBanner(
+                  key: const Key('banner-preview'),
+                  background: background,
+                  pattern: pattern,
+                  height: 104,
+                ),
+              ),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
@@ -732,14 +767,26 @@ class _LiveProfileCardPreview extends StatelessWidget {
                             width: 4,
                           ),
                         ),
-                        child: ProfileAvatar(
-                          key: const Key('avatar-preview'),
-                          character: character,
-                          background: background,
-                          pattern: pattern,
-                          badge: badge,
-                          size: 72,
-                          circular: true,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          switchInCurve: Curves.easeOutBack,
+                          switchOutCurve: Curves.easeInCubic,
+                          transitionBuilder: (child, animation) =>
+                              ScaleTransition(scale: animation, child: child),
+                          child: KeyedSubtree(
+                            key: ValueKey<String>(
+                              'avatar-$character-$background-$pattern-$badge',
+                            ),
+                            child: ProfileAvatar(
+                              key: const Key('avatar-preview'),
+                              character: character,
+                              background: background,
+                              pattern: pattern,
+                              badge: badge,
+                              size: 72,
+                              circular: true,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -809,12 +856,13 @@ class _PresetAvatarGrid extends StatelessWidget {
 
     Widget buildTile(ProfilePresetAvatar preset) {
       final selected = selectedCharacter == preset.key;
-      return Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: Key('avatar-character-${preset.key}'),
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => onSelected(preset.key),
+      return EnanoPressable(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: Key('avatar-character-${preset.key}'),
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => onSelected(preset.key),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
             decoration: BoxDecoration(
@@ -878,6 +926,7 @@ class _PresetAvatarGrid extends StatelessWidget {
             ),
           ),
         ),
+        ),
       );
     }
 
@@ -937,12 +986,13 @@ class _PresetBannerGrid extends StatelessWidget {
       final selected =
           selectedBackground == banner.background &&
           selectedPattern == banner.pattern;
-      return Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: Key('banner-preset-${banner.id}'),
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => onSelected(banner),
+      return EnanoPressable(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: Key('banner-preset-${banner.id}'),
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => onSelected(banner),
           child: Container(
             decoration: BoxDecoration(
               color: selected
@@ -997,6 +1047,7 @@ class _PresetBannerGrid extends StatelessWidget {
               ],
             ),
           ),
+        ),
         ),
       );
     }
@@ -1525,6 +1576,28 @@ void _openEdit(BuildContext context, String uid) {
   Navigator.of(
     context,
   ).push(MaterialPageRoute<void>(builder: (_) => ProfileEditPage(uid: uid)));
+}
+
+class _StripLeadingAtFormatter extends TextInputFormatter {
+  const _StripLeadingAtFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final cleaned = newValue.text.replaceFirst(RegExp(r'^@+'), '');
+    if (cleaned == newValue.text) return newValue;
+    final removed = newValue.text.length - cleaned.length;
+    final nextOffset = (newValue.selection.extentOffset - removed).clamp(
+      0,
+      cleaned.length,
+    );
+    return TextEditingValue(
+      text: cleaned,
+      selection: TextSelection.collapsed(offset: nextOffset),
+    );
+  }
 }
 
 void _openSettings(

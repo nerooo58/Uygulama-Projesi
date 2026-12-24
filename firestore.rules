@@ -137,7 +137,10 @@ service cloud.firestore {
 
     match /publicProfiles/{uid} {
       allow get: if canReadPublicProfile(uid);
-      allow list: if false;
+      allow list: if verifiedUser()
+        && request.query.limit != null
+        && request.query.limit <= 10
+        && canReadPublicProfile(uid);
 
       allow create: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
@@ -263,12 +266,31 @@ service cloud.firestore {
 
       allow update: if verifiedUser()
         && request.auth.uid in resource.data.memberUids
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
         && request.resource.data.updatedAt == request.time
-        && resource.data.status == 'pending'
         && (
-          (request.auth.uid == resource.data.recipientUid && request.resource.data.status in ['accepted', 'declined'])
-          || (request.auth.uid == resource.data.requesterUid && request.resource.data.status == 'cancelled')
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && resource.data.status == 'pending'
+            && (
+              (request.auth.uid == resource.data.recipientUid && request.resource.data.status == 'accepted' && neitherBlocked(firstUid, secondUid))
+              || (request.auth.uid == resource.data.recipientUid && request.resource.data.status == 'declined')
+              || (request.auth.uid == resource.data.requesterUid && request.resource.data.status == 'cancelled')
+            )
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && resource.data.status == 'accepted'
+            && request.resource.data.status == 'removed'
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['requesterUid', 'recipientUid', 'status', 'updatedAt'])
+            && resource.data.status in ['declined', 'cancelled', 'removed']
+            && request.resource.data.status == 'pending'
+            && request.resource.data.requesterUid == request.auth.uid
+            && request.resource.data.recipientUid in resource.data.memberUids
+            && request.resource.data.recipientUid != request.auth.uid
+            && neitherBlocked(firstUid, secondUid)
+          )
         );
 
       allow delete: if false;

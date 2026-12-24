@@ -41,6 +41,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshUser() async {
+    final currentUser = _auth.currentUser;
+    if (currentUser == null || currentUser.emailVerified) return;
     try {
       await _auth.refreshCurrentUser();
     } on FirebaseAuthException {

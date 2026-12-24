@@ -12,6 +12,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
   serverTimestamp,
@@ -357,6 +358,117 @@ test('friendship request creator can cancel; only recipient can accept or declin
     memberUids: ['alice', 'bob'], requesterUid: 'alice', recipientUid: 'bob', status: 'accepted',
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   }));
+});
+
+test('public profile list requires a small limit and never exposes private profiles', async () => {
+  await seed([
+    ['publicProfiles/alice', {
+      uid: 'alice', username: 'alice_pub', displayName: 'Alice', bio: '', ...avatarFields,
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    ['privateUsers/alice', {
+      uid: 'alice', email: 'alice@example.invalid', profileVisibility: 'public',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    ['publicProfiles/cara', {
+      uid: 'cara', username: 'cara_priv', displayName: 'Cara', bio: '', ...avatarFields,
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    ['privateUsers/cara', {
+      uid: 'cara', email: 'cara@example.invalid', profileVisibility: 'private',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+  ]);
+
+  const bobDb = verified('bob').firestore();
+  await assertFails(getDocs(collection(bobDb, 'publicProfiles')));
+  await assertFails(getDocs(query(collection(bobDb, 'publicProfiles'), limit(11))));
+  const found = await assertSucceeds(getDocs(query(
+    collection(bobDb, 'publicProfiles'),
+    where('username', '==', 'alice_pub'),
+    limit(1),
+  )));
+  if (found.size !== 1 || found.docs[0].id !== 'alice') {
+    throw new Error('Expected exact public username search to return alice.');
+  }
+  await assertFails(getDocs(query(
+    collection(bobDb, 'publicProfiles'),
+    where('username', '==', 'cara_priv'),
+    limit(1),
+  )));
+});
+
+test('friendship prevents self/duplicate/blocked requests and supports remove, resend, and owner unblock', async () => {
+  await seed([
+    ['users/bob/blockedUsers/dave', { uid: 'dave', createdAt: timestamp }],
+    [friendshipPath('alice', 'bob'), {
+      memberUids: ['alice', 'bob'], requesterUid: 'alice', recipientUid: 'bob', status: 'accepted',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    [friendshipPath('alice', 'charlie'), {
+      memberUids: ['alice', 'charlie'], requesterUid: 'alice', recipientUid: 'charlie', status: 'pending',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+  ]);
+
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const charlieDb = verified('charlie').firestore();
+  const daveDb = verified('dave').firestore();
+
+  // Self-request denied.
+  await assertFails(setDoc(doc(aliceDb, 'friendships/alice/relationships/alice'), {
+    memberUids: ['alice', 'alice'], requesterUid: 'alice', recipientUid: 'alice', status: 'pending',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+
+  // Duplicate request when already pending or accepted is denied.
+  await assertFails(updateDoc(doc(charlieDb, friendshipPath('alice', 'charlie')), {
+    requesterUid: 'charlie', recipientUid: 'alice', status: 'pending', updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(aliceDb, friendshipPath('alice', 'bob')), {
+    requesterUid: 'alice', recipientUid: 'bob', status: 'pending', updatedAt: serverTimestamp(),
+  }));
+
+  // Request between blocked users is denied in both directions.
+  await assertFails(setDoc(doc(daveDb, friendshipPath('bob', 'dave')), {
+    memberUids: ['bob', 'dave'], requesterUid: 'dave', recipientUid: 'bob', status: 'pending',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(bobDb, friendshipPath('bob', 'dave')), {
+    memberUids: ['bob', 'dave'], requesterUid: 'bob', recipientUid: 'dave', status: 'pending',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+
+  // Recipient can decline; requester cannot decline or accept.
+  await assertFails(updateDoc(doc(aliceDb, friendshipPath('alice', 'charlie')), {
+    status: 'declined', updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(charlieDb, friendshipPath('alice', 'charlie')), {
+    status: 'declined', updatedAt: serverTimestamp(),
+  }));
+
+  // Re-sending after declined succeeds when unblocked.
+  await assertSucceeds(updateDoc(doc(charlieDb, friendshipPath('alice', 'charlie')), {
+    requesterUid: 'charlie', recipientUid: 'alice', status: 'pending', updatedAt: serverTimestamp(),
+  }));
+
+  // Either participant can remove an accepted friendship; outsider cannot.
+  await assertFails(updateDoc(doc(charlieDb, friendshipPath('alice', 'bob')), {
+    status: 'removed', updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(bobDb, friendshipPath('alice', 'bob')), {
+    status: 'removed', updatedAt: serverTimestamp(),
+  }));
+
+  // Re-sending after removal succeeds only if not blocked.
+  await assertSucceeds(updateDoc(doc(bobDb, friendshipPath('alice', 'bob')), {
+    requesterUid: 'bob', recipientUid: 'alice', status: 'pending', updatedAt: serverTimestamp(),
+  }));
+
+  // Only blocker can unblock (delete blockedUsers entry).
+  await assertFails(deleteDoc(doc(daveDb, 'users', 'bob', 'blockedUsers', 'dave')));
+  await assertSucceeds(deleteDoc(doc(bobDb, 'users', 'bob', 'blockedUsers', 'dave')));
 });
 
 test('friendship query contract supports own accepted list with the declared composite index', async () => {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -22,26 +23,58 @@ class MobileApp extends StatelessWidget {
   );
 }
 
+class StartupPackageMetadata {
+  const StartupPackageMetadata({
+    required this.packageName,
+    required this.version,
+    required this.versionCode,
+  });
+
+  final String packageName;
+  final String version;
+  final int versionCode;
+}
+
 class StartupPage extends StatefulWidget {
-  const StartupPage({super.key});
+  const StartupPage({
+    this.service,
+    this.packageInfoLoader,
+    this.appBuilder,
+    this.resumeCheckThrottle = const Duration(minutes: 2),
+    this.clock,
+    super.key,
+  });
+
+  final UpdateService? service;
+  final Future<StartupPackageMetadata> Function()? packageInfoLoader;
+  final Widget Function(String version)? appBuilder;
+  final Duration resumeCheckThrottle;
+  final DateTime Function()? clock;
 
   @override
   State<StartupPage> createState() => _StartupPageState();
 }
 
 class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
-  final UpdateService _service = UpdateService();
+  late final UpdateService _service;
+  late final DateTime Function() _now;
   String? _error;
   String? _currentVersion;
   int _currentVersionCode = 0;
   bool _checking = false;
+  DateTime? _lastCheckCompletedAt;
   _StartupDestination? _destination;
+  Widget? _cachedAppChild;
+  String? _cachedAppVersion;
+  bool _coldStartEntranceDone = false;
 
   @override
   void initState() {
     super.initState();
+    _service = widget.service ?? UpdateService();
+    _now = widget.clock ?? DateTime.now;
     WidgetsBinding.instance.addObserver(this);
-    _check();
+    unawaited(_check(silent: false));
   }
 
   @override
@@ -52,19 +85,45 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _check();
+    if (state != AppLifecycleState.resumed) return;
+    // Never unmount or replace an active screen on resume (e.g. closing the
+    // Android notification shade / quick settings panel). Only perform a
+    // throttled silent background check for mandatory updates.
+    if (_destination == null) return;
+    final lastCheck = _lastCheckCompletedAt;
+    if (lastCheck != null &&
+        _now().difference(lastCheck) < widget.resumeCheckThrottle) {
+      return;
+    }
+    unawaited(_check(silent: true));
   }
 
-  Future<void> _check() async {
+  Future<StartupPackageMetadata> _loadPackageMetadata() async {
+    final loader = widget.packageInfoLoader;
+    if (loader != null) return loader();
+    final package = await PackageInfo.fromPlatform();
+    return StartupPackageMetadata(
+      packageName: package.packageName,
+      version: package.version,
+      versionCode: int.tryParse(package.buildNumber) ?? 0,
+    );
+  }
+
+  Future<void> _check({required bool silent}) async {
     if (_checking) return;
-    setState(() {
+    if (!silent) {
+      setState(() {
+        _checking = true;
+        _error = null;
+        _destination = null;
+      });
+    } else {
       _checking = true;
-      _error = null;
-      _destination = null;
-    });
+    }
+
     try {
-      final package = await PackageInfo.fromPlatform();
-      final versionCode = int.tryParse(package.buildNumber) ?? 0;
+      final package = await _loadPackageMetadata();
+      final versionCode = package.versionCode;
       await _cleanupVerifiedInstall(
         packageName: package.packageName,
         versionCode: versionCode,
@@ -76,17 +135,39 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
         latestManifestVersionCode: manifest.versionCode,
       );
       if (!mounted) return;
+      _lastCheckCompletedAt = _now();
+      final hasNewer = manifest.hasNewerVersion(versionCode);
+      final mandatory = manifest.requiresMandatoryUpdate(versionCode);
+
+      if (silent) {
+        if (hasNewer && mandatory) {
+          setState(() {
+            _currentVersion = package.version;
+            _currentVersionCode = versionCode;
+            _destination = _StartupDestination.update(manifest);
+          });
+        }
+        return;
+      }
+
       setState(() {
         _currentVersion = package.version;
         _currentVersionCode = versionCode;
-        _destination = manifest.hasNewerVersion(versionCode)
+        _destination = hasNewer
             ? _StartupDestination.update(manifest)
             : _StartupDestination.home();
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (!mounted || silent) return;
+      setState(() => _error = error.toString());
     } finally {
-      if (mounted) setState(() => _checking = false);
+      if (mounted) {
+        if (!silent) {
+          setState(() => _checking = false);
+        } else {
+          _checking = false;
+        }
+      }
     }
   }
 
@@ -108,15 +189,42 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
     }
   }
 
+  Widget _resolveAppChild(String version) {
+    if (_cachedAppChild != null && _cachedAppVersion == version) {
+      return _cachedAppChild!;
+    }
+    _cachedAppVersion = version;
+    final builder = widget.appBuilder;
+    final content = builder != null
+        ? builder(version)
+        : FirebaseAuthBootstrap(version: version);
+    if (!_coldStartEntranceDone) {
+      _coldStartEntranceDone = true;
+      _cachedAppChild = _ColdStartEntrance(child: content);
+    } else {
+      _cachedAppChild = content;
+    }
+    return _cachedAppChild!;
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_checking || (_destination == null && _error == null)) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    final destination = _destination;
+    if (destination == null) {
+      if (_error != null && !_checking) {
+        return UpdateCheckFailure(
+          error: _error!,
+          onRetry: () => unawaited(_check(silent: false)),
+        );
+      }
+      return const Scaffold(
+        backgroundColor: PremiumTheme.midnight,
+        body: Center(
+          child: _ColdStartLogoMark(),
+        ),
+      );
     }
-    if (_error != null) {
-      return UpdateCheckFailure(error: _error!, onRetry: _check);
-    }
-    final destination = _destination!;
+
     final manifest = destination.manifest;
     if (manifest != null) {
       final mandatory = manifest.requiresMandatoryUpdate(_currentVersionCode);
@@ -129,7 +237,8 @@ class _StartupPageState extends State<StartupPage> with WidgetsBindingObserver {
             setState(() => _destination = _StartupDestination.home()),
       );
     }
-    return FirebaseAuthBootstrap(version: _currentVersion ?? 'bilinmiyor');
+
+    return _resolveAppChild(_currentVersion ?? 'bilinmiyor');
   }
 }
 
@@ -142,4 +251,70 @@ class _StartupDestination {
   const _StartupDestination.home() : this._();
 
   final UpdateManifest? manifest;
+}
+
+class _ColdStartLogoMark extends StatelessWidget {
+  const _ColdStartLogoMark();
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(begin: 0.84, end: 1.0),
+    duration: const Duration(milliseconds: 300),
+    curve: Curves.easeOutBack,
+    child: const EnanoLogoMark(size: 108),
+    builder: (context, scale, child) =>
+        Transform.scale(scale: scale, child: child),
+  );
+}
+
+/// Runs a single snappy cold-start scale/slide entrance once per process launch.
+/// Never replays on AppLifecycleState.resumed because the parent caches it.
+class _ColdStartEntrance extends StatefulWidget {
+  const _ColdStartEntrance({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_ColdStartEntrance> createState() => _ColdStartEntranceState();
+}
+
+class _ColdStartEntranceState extends State<_ColdStartEntrance>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+  );
+  late final Animation<double> _scale = Tween<double>(
+    begin: 0.965,
+    end: 1.0,
+  ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+  late final Animation<Offset> _slide = Tween<Offset>(
+    begin: const Offset(0, 0.02),
+    end: Offset.zero,
+  ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    child: widget.child,
+    builder: (context, child) {
+      if (_controller.isCompleted) return child!;
+      return SlideTransition(
+        position: _slide,
+        child: ScaleTransition(scale: _scale, child: child),
+      );
+    },
+  );
 }

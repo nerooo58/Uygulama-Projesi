@@ -2,14 +2,46 @@ import 'package:flutter/material.dart';
 
 import 'profile_model.dart';
 
-const _profileBackgroundGradients = <String, List<Color>>{
-  'violet': [Color(0xFF512C9B), Color(0xFFB13A88)],
-  'cyan': [Color(0xFF075A80), Color(0xFF1DB7B8)],
-  'pink': [Color(0xFF762750), Color(0xFFE44A9D)],
-  'sunset': [Color(0xFFB36A35), Color(0xFFD83D70)],
-  'ocean': [Color(0xFF073C67), Color(0xFF317CC4)],
-  'graphite': [Color(0xFF292D42), Color(0xFF596179)],
+const _profileBackgroundGradients = <String, LinearGradient>{
+  'violet': LinearGradient(
+    colors: [Color(0xFF512C9B), Color(0xFFB13A88)],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  ),
+  'cyan': LinearGradient(
+    colors: [Color(0xFF075A80), Color(0xFF1DB7B8)],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  ),
+  'pink': LinearGradient(
+    colors: [Color(0xFF762750), Color(0xFFE44A9D)],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  ),
+  'sunset': LinearGradient(
+    colors: [Color(0xFFB36A35), Color(0xFFD83D70)],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  ),
+  'ocean': LinearGradient(
+    colors: [Color(0xFF073C67), Color(0xFF317CC4)],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  ),
+  'graphite': LinearGradient(
+    colors: [Color(0xFF292D42), Color(0xFF596179)],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  ),
 };
+
+const _bannerScrimDecoration = BoxDecoration(
+  gradient: LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0x0A000000), Color(0x52000000)],
+  ),
+);
 
 class ProfileBanner extends StatelessWidget {
   const ProfileBanner({
@@ -27,21 +59,14 @@ class ProfileBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final safeBackground = _profileBackgroundGradients.containsKey(background)
-        ? background
-        : ProfileAvatarCatalog.defaultBackground;
-    final colors = _profileBackgroundGradients[safeBackground]!;
+    final gradient =
+        _profileBackgroundGradients[background] ??
+        _profileBackgroundGradients[ProfileAvatarCatalog.defaultBackground]!;
     final content = SizedBox(
       height: height,
       width: double.infinity,
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: colors,
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
+        decoration: BoxDecoration(gradient: gradient),
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -51,18 +76,7 @@ class ProfileBanner extends StatelessWidget {
                   painter: _AvatarPatternPainter(pattern: pattern),
                 ),
               ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.black.withValues(alpha: .04),
-                    Colors.black.withValues(alpha: .32),
-                  ],
-                ),
-              ),
-            ),
+            const DecoratedBox(decoration: _bannerScrimDecoration),
           ],
         ),
       ),
@@ -111,13 +125,12 @@ class ProfileAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final safeBackground = _profileBackgroundGradients.containsKey(background)
-        ? background
-        : ProfileAvatarCatalog.defaultBackground;
-    final safeCharacter = _characters.containsKey(character)
-        ? character
-        : ProfileAvatarCatalog.defaultCharacter;
-    final colors = _profileBackgroundGradients[safeBackground]!;
+    final gradient =
+        _profileBackgroundGradients[background] ??
+        _profileBackgroundGradients[ProfileAvatarCatalog.defaultBackground]!;
+    final characterIcon =
+        _characters[character] ??
+        _characters[ProfileAvatarCatalog.defaultCharacter]!;
     final badgeIcon = _badges[badge];
     final theme = Theme.of(context);
 
@@ -126,23 +139,21 @@ class ProfileAvatar extends StatelessWidget {
       child: SizedBox.square(
         dimension: size,
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: colors,
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
+          decoration: BoxDecoration(gradient: gradient),
           child: Stack(
             fit: StackFit.expand,
             children: [
               if (pattern != 'solid')
-                CustomPaint(painter: _AvatarPatternPainter(pattern: pattern)),
+                RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _AvatarPatternPainter(pattern: pattern),
+                  ),
+                ),
               Center(
                 child: Icon(
-                  _characters[safeCharacter],
+                  characterIcon,
                   size: size * .48,
-                  color: Colors.white.withValues(alpha: .94),
+                  color: const Color(0xF0FFFFFF),
                 ),
               ),
               if (badgeIcon != null)
@@ -157,9 +168,7 @@ class ProfileAvatar extends StatelessWidget {
                         alpha: .85,
                       ),
                       shape: BoxShape.circle,
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: .8),
-                      ),
+                      border: Border.all(color: const Color(0xCCFFFFFF)),
                     ),
                     child: Icon(
                       badgeIcon,
@@ -181,13 +190,17 @@ class _AvatarPatternPainter extends CustomPainter {
 
   final String pattern;
 
+  static final Paint _strokePaint = Paint()
+    ..color = const Color(0x2BFFFFFF)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.3;
+
+  static final Paint _dotPaint = Paint()
+    ..color = const Color(0x3BFFFFFF)
+    ..style = PaintingStyle.fill;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: .17)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.3;
-
     switch (pattern) {
       case 'diagonal':
         const step = 14.0;
@@ -195,23 +208,20 @@ class _AvatarPatternPainter extends CustomPainter {
           canvas.drawLine(
             Offset(x, size.height),
             Offset(x + size.height, 0),
-            paint,
+            _strokePaint,
           );
         }
       case 'dots':
         const step = 12.0;
-        final dotPaint = Paint()
-          ..color = Colors.white.withValues(alpha: .23)
-          ..style = PaintingStyle.fill;
         for (var x = step / 2; x < size.width; x += step) {
           for (var y = step / 2; y < size.height; y += step) {
-            canvas.drawCircle(Offset(x, y), 1.4, dotPaint);
+            canvas.drawCircle(Offset(x, y), 1.4, _dotPaint);
           }
         }
       case 'rings':
         final center = Offset(size.width / 2, size.height / 2);
         for (var radius = size.width * .18; radius < size.width; radius += 12) {
-          canvas.drawCircle(center, radius, paint);
+          canvas.drawCircle(center, radius, _strokePaint);
         }
       default:
         break;

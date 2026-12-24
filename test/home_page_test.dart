@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uygulama_projesi/features/friends/friends_model.dart';
 import 'package:uygulama_projesi/features/home/home_page.dart';
 import 'package:uygulama_projesi/features/profile/profile_image.dart';
 import 'package:uygulama_projesi/features/profile/profile_model.dart';
@@ -10,6 +11,7 @@ void main() {
   Widget buildHome({
     required _FakeProfileDataSource repository,
     required Future<void> Function() onSignOut,
+    _FakeFriendsDataSource? friendsRepository,
     Future<String> Function()? versionLoader,
     Size size = const Size(412, 915),
   }) => MaterialApp(
@@ -21,6 +23,7 @@ void main() {
         email: 'user@example.com',
         onSignOut: onSignOut,
         repository: repository,
+        friendsRepository: friendsRepository ?? _FakeFriendsDataSource(),
         versionLoader: versionLoader ?? () async => '1.2.3',
       ),
     ),
@@ -38,18 +41,73 @@ void main() {
 
     expect(find.text('ENANO'), findsOneWidget);
     expect(find.byKey(const Key('home-menu-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-notifications-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-notifications-badge')), findsNothing);
     expect(find.byKey(const Key('home-add-friend-button')), findsOneWidget);
     expect(find.byKey(const Key('home-create-server-button')), findsOneWidget);
     expect(find.byKey(const Key('home-settings-button')), findsOneWidget);
     expect(find.byType(BackdropFilter), findsNothing);
 
-    await tester.tap(find.byKey(const Key('home-add-friend-button')));
-    await tester.pumpAndSettle();
-    expect(find.text('Yakında'), findsOneWidget);
-
     await tester.tap(find.byKey(const Key('home-create-server-button')));
     await tester.pumpAndSettle();
     expect(find.text('Yakında'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('home-add-friend-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('friends-tab-add')), findsOneWidget);
+  });
+
+  testWidgets('notification bell badge reflects incoming count and opens NotificationsPage', (
+    tester,
+  ) async {
+    final profileRepo = _FakeProfileDataSource();
+    final friendsRepo = _FakeFriendsDataSource(incomingCount: 3);
+    addTearDown(profileRepo.dispose);
+
+    await tester.pumpWidget(
+      buildHome(
+        repository: profileRepo,
+        friendsRepository: friendsRepo,
+        onSignOut: () async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('home-notifications-badge')), findsOneWidget);
+    expect(find.text('3'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('home-notifications-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Bildirimler'), findsOneWidget);
+  });
+
+  testWidgets('narrow 360px phone top bar fits menu, ENANO, and all 3 right buttons cleanly', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final profileRepo = _FakeProfileDataSource();
+    addTearDown(profileRepo.dispose);
+
+    await tester.pumpWidget(
+      buildHome(
+        repository: profileRepo,
+        friendsRepository: _FakeFriendsDataSource(incomingCount: 1),
+        onSignOut: () async {},
+        size: const Size(360, 800),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('home-menu-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-notifications-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-add-friend-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-create-server-button')), findsOneWidget);
+    expect(find.text('ENANO'), findsOneWidget);
   });
 
   testWidgets(
@@ -242,5 +300,66 @@ class _FakeProfileDataSource implements ProfileDataSource {
     required String uid,
     required String email,
     required bool isPublic,
+  }) async {}
+}
+
+class _FakeFriendsDataSource implements FriendsDataSource {
+  _FakeFriendsDataSource({this.incomingCount = 0});
+
+  final int incomingCount;
+
+  @override
+  Future<FriendsSnapshot> loadOverview(String uid) async =>
+      const FriendsSnapshot();
+
+  @override
+  Future<int> loadIncomingCount(String uid) async => incomingCount;
+
+  @override
+  Future<FriendPerson?> searchByUsername({
+    required String currentUid,
+    required String rawTag,
+  }) async => null;
+
+  @override
+  Future<void> sendRequest({
+    required String currentUid,
+    required String targetUid,
+  }) async {}
+
+  @override
+  Future<void> acceptRequest({
+    required String currentUid,
+    required String targetUid,
+  }) async {}
+
+  @override
+  Future<void> declineRequest({
+    required String currentUid,
+    required String targetUid,
+  }) async {}
+
+  @override
+  Future<void> cancelRequest({
+    required String currentUid,
+    required String targetUid,
+  }) async {}
+
+  @override
+  Future<void> removeFriend({
+    required String currentUid,
+    required String targetUid,
+  }) async {}
+
+  @override
+  Future<void> blockUser({
+    required String currentUid,
+    required String targetUid,
+  }) async {}
+
+  @override
+  Future<void> unblockUser({
+    required String currentUid,
+    required String targetUid,
   }) async {}
 }

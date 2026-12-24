@@ -73,6 +73,11 @@ void main() {
     await tester.enterText(bio, 'Merhaba ENANO');
     await tester.pump();
 
+    final usernameField = tester.widget<TextField>(
+      find.descendant(of: username, matching: find.byType(TextField)),
+    );
+    expect(usernameField.decoration?.prefixText, isNull);
+    expect(usernameField.controller?.text, 'ada_dev');
     expect(
       find.descendant(
         of: find.byType(PremiumGlassPanel).first,
