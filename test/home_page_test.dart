@@ -131,18 +131,22 @@ void main() {
 
       await tester.tap(find.byKey(const Key('home-menu-button')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('drawer-edit-profile-button')));
+      final editProfile = find.byKey(const Key('drawer-edit-profile-button'));
+      await tester.ensureVisible(editProfile);
+      await tester.tap(editProfile);
       await tester.pumpAndSettle();
 
       expect(find.text('Profili Düzenle'), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const Key('profile-display-name')),
-        'Yeni İsim',
-      );
+      final displayName = find.byKey(const Key('profile-display-name'));
+      await tester.ensureVisible(displayName);
+      await tester.enterText(displayName, 'Yeni İsim');
+      await tester.pump();
       final save = find.byKey(const Key('profile-save'));
       await tester.ensureVisible(save);
       await tester.tap(save);
       await tester.pumpAndSettle();
+
+      expect(find.text('Değişiklikler başarıyla kaydedildi.'), findsOneWidget);
 
       await tester.pageBack();
       await tester.pumpAndSettle();

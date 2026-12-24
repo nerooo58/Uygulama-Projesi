@@ -73,7 +73,13 @@ void main() {
     await tester.enterText(bio, 'Merhaba ENANO');
     await tester.pump();
 
-    expect(find.text('@ada_dev'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(PremiumGlassPanel).first,
+        matching: find.text('@ada_dev'),
+      ),
+      findsOneWidget,
+    );
 
     final save = find.byKey(const Key('profile-save'));
     await tester.ensureVisible(save);
