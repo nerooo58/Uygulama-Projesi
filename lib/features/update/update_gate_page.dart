@@ -44,8 +44,9 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
       _apk = await widget.service.downloadAndVerify(widget.manifest);
       if (mounted) setState(() => _downloaded = true);
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(() => _message = 'İndirme/doğrulama başarısız: $error');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -82,13 +83,15 @@ class _UpdateGatePageState extends State<UpdateGatePage> {
         );
       }
     } on PlatformException catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _message = 'Android yükleyicisi açılamadı: ${error.message}',
         );
+      }
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(() => _message = 'Güncelleme kuruluma hazırlanamadı: $error');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

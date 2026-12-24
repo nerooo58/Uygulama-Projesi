@@ -45,7 +45,7 @@ void main() {
       final option = find.byKey(Key(key));
       await tester.ensureVisible(option);
       await tester.tap(option);
-      await tester.pump();
+      await tester.pumpAndSettle();
     }
 
     final avatarPreview = tester.widget<ProfileAvatar>(

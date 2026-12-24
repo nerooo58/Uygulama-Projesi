@@ -128,8 +128,8 @@ abstract final class PremiumTheme {
 class _EnanoPageTransitionsBuilder extends PageTransitionsBuilder {
   const _EnanoPageTransitionsBuilder();
 
-  static const _slideTween = Tween<Offset>(
-    begin: Offset(0.06, 0),
+  static final _slideTween = Tween<Offset>(
+    begin: const Offset(0.06, 0),
     end: Offset.zero,
   );
 
@@ -554,7 +554,7 @@ class PremiumEntrance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: 1),
+    tween: Tween<double>(begin: 0.0, end: 1.0),
     duration: const Duration(milliseconds: 280),
     curve: Curves.easeOutCubic,
     child: RepaintBoundary(child: child),
