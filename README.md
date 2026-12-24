@@ -10,15 +10,14 @@ ENANO, Flutter/Dart ile geliştirilen Android telefon/tablet uygulamasıdır. Pa
 - Firebase Storage ve Cloud Functions Flutter bağımlılığı veya uygulama içi çağrı yoktur; amaç Spark planında çalışmaktır.
 - `pubspec.yaml` sürümü **`0.1.4+5`** (`versionName=0.1.4`, `versionCode=5`).
 
-## Android test APK — GitHub Actions
+## Android sürümü ve uygulama içi güncelleme
 
-`.github/workflows/android.yml` her PR'da ve `main` push'unda Firebase Emulator, Flutter analyze/test ve debug build kontrollerini yapar. PR validation job'u imza secret'larını kullanmaz. Başarılı `main` push'undan sonra ayrı job mevcut release keystore ile **release-imzalı** `android-test-apk` Actions artifact'ini üretir ve paket kimliği, sürüm, sertifika parmak izi ve APK SHA-256 değerini doğrular.
+`v0.1.4` GitHub Release'i mevcut release imzasıyla yayımlanır. Uygulama açılışta herkese açık GitHub Pages `latest.json` manifestini kontrol eder. Manifest bu sürüm için `versionCode=5`, `minimumSupportedVersionCode=2`, herkese açık Release APK URL'si ve APK SHA-256 değerini taşır. v0.1.3 (`versionCode=4`) kullananlar uygulama içinden yeni sürümü görebilir; indirme hash ile doğrulanır ve kurulum Android'in kullanıcı onaylı paket yükleyicisinde tamamlanır.
 
-- `android-test-apk` mevcut sürümün üzerine kurulmaya yönelik test artifact'idir; aynı imza korunur ve `versionCode` 4'ten 5'e çıkar.
-- Artifact bir ZIP olarak indirilir. Android telefonda ZIP'i çıkarın; içindeki `enano-0.1.4+5-release-signed.apk` dosyasını açın ve Android sistem paket yükleyicisinin adımlarını onaylayın. Gerekirse bu indirme uygulaması için “bilinmeyen uygulamaları yükle” izni verin. Sessiz kurulum yoktur.
-- ZIP içindeki `SHA256SUMS.txt`, APK'nın SHA-256 değeridir.
-- Debug APK farklı debug anahtarıyla imzalanır ve mevcut release APK'nın üzerine yüklenemez; telefonda test için **yalnız `android-test-apk`** artifact'ini kullanın.
-- Workflow hiçbir GitHub Release oluşturmaz ve Pages `latest.json` dosyasını yayımlamaz.
+- `.github/workflows/android.yml` her PR'da ve `main` push'unda Firebase Emulator, Flutter analyze/test ve debug build kontrollerini yapar. Başarılı `main` push'undan sonra mevcut release keystore ile imzalı `android-test-apk` artifact'i üretir; paket kimliği, sürüm, imza ve APK SHA-256 değerini doğrular.
+- `android-test-apk` ZIP'i içindeki `enano-0.1.4+5-release-signed.apk` doğrudan kurulabilir; `SHA256SUMS.txt` APK hash'ini içerir. Bu Actions artifact'i tekrar test içindir, public sürüm kanalı değildir.
+- `.github/workflows/pages.yml`, yalnız root `latest.json` değiştiğinde bu manifesti GitHub Pages'e dağıtır. Uygulama güncellemesi için yeni APK'yı Release asset'ine ekleyin ve manifestteki URL/hash'i eşleştirin.
+- Debug APK farklı debug anahtarıyla imzalanır ve mevcut release APK'nın üzerine yüklenemez. Sessiz kurulum yoktur; Android gerekirse bu indirme kaynağı için “bilinmeyen uygulamaları yükle” iznini ister.
 
 Release imzalı artifact işi yalnızca `main` push'unda mevcut dört repository secret'ını kullanır: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Bu değerler GitHub **Settings → Secrets and variables → Actions** içinde tutulmalıdır; keystore/parolaları repoya, issue'lara veya sohbetlere koymayın. `release/signing-cert.sha256` mevcut release sertifikasının sabit parmak izidir. Secret'ların mevcut/erişilebilir olması repoyu yöneten kişinin kontrolündedir.
 
