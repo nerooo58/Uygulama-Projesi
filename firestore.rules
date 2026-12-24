@@ -78,9 +78,12 @@ service cloud.firestore {
     }
 
     function canReadPublicProfile(uid) {
-      return verifiedUser() && (
+      return verifiedUser() && uid is string && (
         request.auth.uid == uid
-        || get(/databases/$(database)/documents/privateUsers/$(uid)).data.profileVisibility == 'public'
+        || (
+          exists(/databases/$(database)/documents/privateUsers/$(uid))
+          && get(/databases/$(database)/documents/privateUsers/$(uid)).data.get('profileVisibility', 'private') == 'public'
+        )
       );
     }
 
@@ -139,8 +142,12 @@ service cloud.firestore {
       allow get: if canReadPublicProfile(uid);
       allow list: if verifiedUser()
         && request.query.limit != null
+        && request.query.limit is int
+        && request.query.limit > 0
         && request.query.limit <= 10
-        && canReadPublicProfile(uid);
+        && ('uid' in resource.data)
+        && resource.data.uid is string
+        && canReadPublicProfile(resource.data.uid);
 
       allow create: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
