@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
@@ -65,91 +67,105 @@ class _ProfileContents extends StatelessWidget {
   final VoidCallback onSettings;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final horizontal = constraints.maxWidth < 520 ? 16.0 : 28.0;
-      return SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 28),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border.all(color: PremiumTheme.panel, width: 5),
-                      borderRadius: BorderRadius.circular(32),
-                      boxShadow: [
-                        BoxShadow(
-                          color: PremiumTheme.cyan.withOpacity(.18),
-                          blurRadius: 24,
-                        ),
-                      ],
-                    ),
-                    child: ProfileAvatar(
-                      character: profile.avatarCharacter,
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final horizontal = constraints.maxWidth < 520 ? 16.0 : 28.0;
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 28),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: PremiumGlassPanel(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ProfileBanner(
                       background: profile.avatarBackground,
                       pattern: profile.avatarPattern,
-                      badge: profile.profileBadge,
-                      size: 112,
+                      height: 112,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(25),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                PremiumGlassPanel(
-                  padding: const EdgeInsets.all(22),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        profile.displayName.isEmpty
-                            ? 'Görünen ad ekleyin'
-                            : profile.displayName,
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        profile.username == null || profile.username!.isEmpty
-                            ? 'Kullanıcı adı eklenmedi'
-                            : '@${profile.username}',
-                        style: const TextStyle(
-                          color: PremiumTheme.cyan,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (profile.bio.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        Text(profile.bio),
-                      ],
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          FilledButton.icon(
-                            onPressed: onEdit,
-                            icon: const Icon(Icons.edit_outlined),
-                            label: const Text('Profili düzenle'),
+                          Transform.translate(
+                            offset: const Offset(0, -38),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: colorScheme.surface,
+                                  width: 4,
+                                ),
+                              ),
+                              child: ProfileAvatar(
+                                character: profile.avatarCharacter,
+                                background: profile.avatarBackground,
+                                pattern: profile.avatarPattern,
+                                badge: profile.profileBadge,
+                                size: 84,
+                                circular: true,
+                              ),
+                            ),
                           ),
-                          OutlinedButton.icon(
-                            onPressed: onSettings,
-                            icon: const Icon(Icons.settings_outlined),
-                            label: const Text('Hesap ve gizlilik'),
+                          Text(
+                            profile.displayName.isEmpty
+                                ? 'Görünen ad ekleyin'
+                                : profile.displayName,
+                            style: theme.textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            profile.username == null ||
+                                    profile.username!.isEmpty
+                                ? 'Kullanıcı adı eklenmedi'
+                                : '@${profile.username}',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: colorScheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (profile.bio.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Text(profile.bio, style: theme.textTheme.bodyLarge),
+                          ],
+                          const SizedBox(height: 18),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: onEdit,
+                                icon: const Icon(Icons.edit_outlined),
+                                label: const Text('Profili Düzenle'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: onSettings,
+                                icon: const Icon(Icons.settings_outlined),
+                                label: const Text('Hesap ve gizlilik'),
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-      );
-    },
-  );
+        );
+      },
+    );
+  }
 }
 
 class ProfileEditPage extends StatefulWidget {
@@ -168,14 +184,24 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   final _usernameController = TextEditingController();
   final _bioController = TextEditingController();
   late final ProfileDataSource _repository;
+  late final Listenable _formListenable = Listenable.merge([
+    _displayNameController,
+    _usernameController,
+    _bioController,
+  ]);
   late Future<ProfileRecord?> _initialProfile;
+  Timer? _cooldownTimer;
   ProfileRecord? _profile;
   String _avatarCharacter = ProfileAvatarCatalog.defaultCharacter;
   String _avatarBackground = ProfileAvatarCatalog.defaultBackground;
   String _avatarPattern = ProfileAvatarCatalog.defaultPattern;
   String _profileBadge = ProfileAvatarCatalog.defaultBadge;
+  final ValueNotifier<Duration> _remainingCooldown = ValueNotifier<Duration>(
+    Duration.zero,
+  );
   bool _saving = false;
   String? _error;
+  String? _successMessage;
 
   @override
   void initState() {
@@ -186,6 +212,12 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   Future<ProfileRecord?> _loadProfile() async {
     final profile = await _repository.getProfile(widget.uid);
+    if (!mounted) return profile;
+    _applyProfile(profile);
+    return profile;
+  }
+
+  void _applyProfile(ProfileRecord? profile) {
     _profile = profile;
     _displayNameController.text = profile?.displayName ?? '';
     _usernameController.text = profile?.username ?? '';
@@ -197,60 +229,150 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _avatarPattern =
         profile?.avatarPattern ?? ProfileAvatarCatalog.defaultPattern;
     _profileBadge = profile?.profileBadge ?? ProfileAvatarCatalog.defaultBadge;
-    return profile;
+    _syncCooldownTimer();
+  }
+
+  void _syncCooldownTimer() {
+    _cooldownTimer?.cancel();
+    _cooldownTimer = null;
+    final hasUsername = _profile?.username?.isNotEmpty ?? false;
+    final remaining = hasUsername
+        ? ProfileUsernamePolicy.remainingCooldown(_profile?.usernameChangedAt)
+        : Duration.zero;
+    _remainingCooldown.value = remaining;
+
+    if (remaining > Duration.zero) {
+      _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        final next = ProfileUsernamePolicy.remainingCooldown(
+          _profile?.usernameChangedAt,
+        );
+        if (next <= Duration.zero) {
+          timer.cancel();
+          _cooldownTimer = null;
+          _remainingCooldown.value = Duration.zero;
+          setState(() {});
+          return;
+        }
+        final previousLabel = ProfileUsernamePolicy.formatCooldown(
+          _remainingCooldown.value,
+        );
+        final nextLabel = ProfileUsernamePolicy.formatCooldown(next);
+        if (nextLabel != previousLabel) {
+          _remainingCooldown.value = next;
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
+    _remainingCooldown.dispose();
     _displayNameController.dispose();
     _usernameController.dispose();
     _bioController.dispose();
     super.dispose();
   }
 
+  bool get _isUsernameLocked =>
+      (_profile?.username?.isNotEmpty ?? false) &&
+      _remainingCooldown.value > Duration.zero;
+
+  void _clearSuccessOnInput() {
+    if (_successMessage != null) {
+      setState(() => _successMessage = null);
+    }
+  }
+
+  bool get _hasChanges {
+    final profile = _profile;
+    if (profile == null) return true;
+    final normalizedDraftUsername =
+        ProfileUsernamePolicy.normalize(_usernameController.text) ?? '';
+    final currentUsername = profile.username ?? '';
+    final detailsChanged =
+        _displayNameController.text.trim() != profile.displayName.trim() ||
+        _bioController.text.trim() != profile.bio.trim() ||
+        _avatarCharacter != profile.avatarCharacter ||
+        _avatarBackground != profile.avatarBackground ||
+        _avatarPattern != profile.avatarPattern ||
+        _profileBadge != profile.profileBadge;
+    final usernameChanged =
+        !_isUsernameLocked && normalizedDraftUsername != currentUsername;
+    return detailsChanged || usernameChanged;
+  }
+
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate() || _saving) return;
-    final username = ProfileUsernamePolicy.normalize(_usernameController.text);
-    if ((_profile?.username?.isNotEmpty ?? false) && username == null) {
-      setState(
-        () => _error = 'Kullanıcı adı kaldırılamaz; yeni bir adla değiştirin.',
-      );
+    if (_saving || !_hasChanges) return;
+    if (!_formKey.currentState!.validate()) return;
+
+    final effectiveUsername = _isUsernameLocked
+        ? _profile?.username
+        : ProfileUsernamePolicy.normalize(_usernameController.text);
+
+    if (!_isUsernameLocked &&
+        (_profile?.username?.isNotEmpty ?? false) &&
+        effectiveUsername == null) {
+      setState(() {
+        _error = 'Kullanıcı adı kaldırılamaz; yeni bir adla değiştirin.';
+        _successMessage = null;
+      });
       return;
     }
 
     setState(() {
       _saving = true;
       _error = null;
+      _successMessage = null;
     });
+
     try {
-      await _repository.saveProfile(
+      final result = await _repository.saveProfile(
         uid: widget.uid,
         displayName: _displayNameController.text,
         bio: _bioController.text,
-        username: username,
+        username: effectiveUsername,
         avatarCharacter: _avatarCharacter,
         avatarBackground: _avatarBackground,
         avatarPattern: _avatarPattern,
         profileBadge: _profileBadge,
       );
-      if (mounted) Navigator.of(context).pop(true);
+      if (!mounted) return;
+      setState(() {
+        _applyProfile(result.savedProfile);
+        if (result.usernameError != null) {
+          _error = result.usernameError;
+          _successMessage =
+              'Görünen ad, biyografi ve görünüm değişiklikleri kaydedildi.';
+        } else {
+          _successMessage = 'Değişiklikler başarıyla kaydedildi.';
+        }
+      });
     } catch (error) {
-      if (mounted) {
-        setState(() => _error = _friendlyError(error));
-      }
+      if (!mounted) return;
+      setState(() {
+        _error = _friendlyError(error);
+        _successMessage = null;
+      });
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   String _friendlyError(Object error) {
-    if (error is FirebaseException && error.code == 'permission-denied') {
-      final requested = ProfileUsernamePolicy.normalize(
-        _usernameController.text,
-      );
-      if (requested != _profile?.username) {
-        return 'Kullanıcı adı alınmış olabilir veya son değişiklikten bu yana 48 saat geçmemiş olabilir. Güvenlik nedeniyle profil değişikliklerinin hiçbiri kaydedilmedi.';
+    if (error is FirebaseException) {
+      if (error.code == 'permission-denied') {
+        return 'Profil değişiklikleri kaydedilemedi. Oturumunuzu ve izinlerinizi kontrol edip yeniden deneyin.';
       }
+      if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
+        return 'Ağa bağlanılamadı. İnternet bağlantınızı kontrol edip yeniden deneyin.';
+      }
+      return error.message ??
+          'Firebase işlemi tamamlanamadı. Bağlantınızı kontrol edip yeniden deneyin.';
     }
     if (error is StateError || error is ArgumentError) {
       return error
@@ -258,205 +380,657 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           .replaceFirst('Bad state: ', '')
           .replaceFirst('Invalid argument(s): ', '');
     }
-    if (error is FirebaseException) {
-      return error.message ??
-          'Firebase işlemi tamamlanamadı. Bağlantınızı kontrol edip yeniden deneyin.';
-    }
     return 'Profil kaydedilemedi. Bağlantınızı kontrol edip yeniden deneyin.';
   }
 
   @override
-  Widget build(BuildContext context) => _ProfileScaffold(
-    title: 'Profili düzenle',
-    child: FutureBuilder<ProfileRecord?>(
-      future: _initialProfile,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
-          return const _LoadingState(label: 'Profil hazırlanıyor…');
-        }
-        if (snapshot.hasError) {
-          return _ErrorState(
-            message: 'Profil bilgileri alınamadı.',
-            onRetry: () => setState(() => _initialProfile = _loadProfile()),
-          );
-        }
-        final profile = snapshot.data;
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final horizontal = constraints.maxWidth < 520 ? 16.0 : 28.0;
-            return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 30),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Center(
-                          child: Column(
-                            children: [
-                              ProfileAvatar(
-                                key: const Key('avatar-preview'),
-                                character: _avatarCharacter,
-                                background: _avatarBackground,
-                                pattern: _avatarPattern,
-                                badge: _profileBadge,
-                                size: 104,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                'Avatar galerisi',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        PremiumGlassPanel(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              ProfileAvatarPicker(
-                                character: _avatarCharacter,
-                                background: _avatarBackground,
-                                pattern: _avatarPattern,
-                                badge: _profileBadge,
-                                onCharacterChanged: (value) =>
-                                    setState(() => _avatarCharacter = value),
-                                onBackgroundChanged: (value) =>
-                                    setState(() => _avatarBackground = value),
-                                onPatternChanged: (value) =>
-                                    setState(() => _avatarPattern = value),
-                                onBadgeChanged: (value) =>
-                                    setState(() => _profileBadge = value),
-                              ),
-                              const SizedBox(height: 20),
-                              TextFormField(
-                                key: const Key('profile-display-name'),
-                                controller: _displayNameController,
-                                maxLength: 48,
-                                textInputAction: TextInputAction.next,
-                                decoration: const InputDecoration(
-                                  labelText: 'Görünen ad',
-                                  prefixIcon: Icon(Icons.badge_outlined),
-                                ),
-                                validator: (value) {
-                                  final length = value?.trim().length ?? 0;
-                                  if (length == 0) return 'Görünen ad gerekli.';
-                                  if (length > 48)
-                                    return 'En fazla 48 karakter kullanın.';
-                                  return null;
-                                },
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                key: const Key('profile-username'),
-                                controller: _usernameController,
-                                maxLength: 24,
-                                textInputAction: TextInputAction.next,
-                                decoration: const InputDecoration(
-                                  labelText: 'Kullanıcı adı',
-                                  prefixText: '@',
-                                  prefixIcon: Icon(
-                                    Icons.alternate_email_rounded,
-                                  ),
-                                  helperText:
-                                      '3-24 karakter; a-z, 0-9, nokta ve alt çizgi.',
-                                ),
-                                validator: (value) {
-                                  final username =
-                                      ProfileUsernamePolicy.normalize(value);
-                                  if (username == null &&
-                                      (_profile?.username?.isNotEmpty ??
-                                          false)) {
-                                    return 'Mevcut kullanıcı adınızı silmeyin; yeni bir ad girin.';
-                                  }
-                                  if (username != null &&
-                                      !ProfileUsernamePolicy.isValid(
-                                        username,
-                                      )) {
-                                    return '3-24 karakter kullanın; a-z, 0-9, nokta ve alt çizgi geçerlidir. Ayrılmış adlar kullanılamaz.';
-                                  }
-                                  return null;
-                                },
-                              ),
-                              if (profile?.usernameChangedAt != null) ...[
-                                const SizedBox(height: 2),
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    _cooldownText(profile!.usernameChangedAt!),
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                key: const Key('profile-bio'),
-                                controller: _bioController,
-                                minLines: 3,
-                                maxLines: 5,
-                                maxLength: 160,
-                                textInputAction: TextInputAction.newline,
-                                decoration: const InputDecoration(
-                                  labelText: 'Biyografi',
-                                  alignLabelWithHint: true,
-                                  prefixIcon: Icon(Icons.notes_rounded),
-                                ),
-                                validator: (value) => (value?.length ?? 0) > 160
-                                    ? 'En fazla 160 karakter kullanın.'
-                                    : null,
-                              ),
-                              if (_error != null) ...[
-                                const SizedBox(height: 8),
-                                _InlineNotice(text: _error!, isError: true),
-                              ],
-                              const SizedBox(height: 12),
-                              PremiumGradientButton(
-                                key: const Key('profile-save'),
-                                onPressed: _saving ? null : _save,
-                                child: _saving
-                                    ? const SizedBox(
-                                        width: 20,
-                                        height: 20,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: PremiumTheme.midnight,
-                                        ),
-                                      )
-                                    : const Text('Değişiklikleri kaydet'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return _ProfileScaffold(
+      title: 'Profili Düzenle',
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 16),
+          child: Center(
+            child: RepaintBoundary(
+              child: ShaderMask(
+                blendMode: BlendMode.srcIn,
+                shaderCallback: PremiumTheme.accentGradient.createShader,
+                child: const Text(
+                  'ENANO',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 2,
                   ),
                 ),
               ),
+            ),
+          ),
+        ),
+      ],
+      child: FutureBuilder<ProfileRecord?>(
+        future: _initialProfile,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting &&
+              !snapshot.hasData) {
+            return const _LoadingState(label: 'Profil hazırlanıyor…');
+          }
+          if (snapshot.hasError) {
+            return _ErrorState(
+              message: 'Profil bilgileri alınamadı.',
+              onRetry: () => setState(() => _initialProfile = _loadProfile()),
             );
-          },
-        );
-      },
-    ),
-  );
+          }
 
-  String _cooldownText(DateTime changedAt) {
-    const cooldown = Duration(hours: 48);
-    final availableAt = changedAt.add(cooldown);
-    final remaining = availableAt.difference(DateTime.now());
-    if (remaining.isNegative || remaining == Duration.zero) {
-      return 'Kullanıcı adı değiştirilebilir. Sunucu doğrulaması uygulanır.';
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final horizontal = constraints.maxWidth < 520 ? 16.0 : 28.0;
+              final isNarrow = constraints.maxWidth < 460;
+
+              return SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(horizontal, 12, horizontal, 32),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'KART ÖNİZLEMESİ',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.textTheme.bodyMedium?.color,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          ListenableBuilder(
+                            listenable: _formListenable,
+                            builder: (context, _) {
+                              final previewName =
+                                  _displayNameController.text.trim().isEmpty
+                                  ? 'Görünen Ad'
+                                  : _displayNameController.text.trim();
+                              final previewUsername = _isUsernameLocked
+                                  ? (_profile?.username ?? '')
+                                  : (ProfileUsernamePolicy.normalize(
+                                          _usernameController.text,
+                                        ) ??
+                                        '');
+                              final previewBio = _bioController.text.trim();
+                              return _LiveProfileCardPreview(
+                                displayName: previewName,
+                                username: previewUsername,
+                                bio: previewBio,
+                                character: _avatarCharacter,
+                                background: _avatarBackground,
+                                pattern: _avatarPattern,
+                                badge: _profileBadge,
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 18),
+                          PremiumGlassPanel(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  'Hazır Avatar Seçimi',
+                                  style: theme.textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 12),
+                                _PresetAvatarGrid(
+                                  selectedCharacter: _avatarCharacter,
+                                  background: _avatarBackground,
+                                  pattern: _avatarPattern,
+                                  compact: isNarrow,
+                                  onSelected: (value) => setState(() {
+                                    _avatarCharacter = value;
+                                    _successMessage = null;
+                                  }),
+                                ),
+                                const SizedBox(height: 20),
+                                Divider(height: 1, color: theme.dividerColor),
+                                const SizedBox(height: 20),
+                                Text(
+                                  'Hazır Banner Seçimi',
+                                  style: theme.textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 12),
+                                _PresetBannerGrid(
+                                  selectedBackground: _avatarBackground,
+                                  selectedPattern: _avatarPattern,
+                                  compact: isNarrow,
+                                  onSelected: (banner) => setState(() {
+                                    _avatarBackground = banner.background;
+                                    _avatarPattern = banner.pattern;
+                                    _successMessage = null;
+                                  }),
+                                ),
+                                const SizedBox(height: 22),
+                                Divider(height: 1, color: theme.dividerColor),
+                                const SizedBox(height: 20),
+                                TextFormField(
+                                  key: const Key('profile-display-name'),
+                                  controller: _displayNameController,
+                                  maxLength: 48,
+                                  textInputAction: TextInputAction.next,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Görünen Ad',
+                                    prefixIcon: Icon(Icons.badge_outlined),
+                                  ),
+                                  onChanged: (_) => _clearSuccessOnInput(),
+                                  validator: (value) {
+                                    final length = value?.trim().length ?? 0;
+                                    if (length == 0) {
+                                      return 'Görünen ad gerekli.';
+                                    }
+                                    if (length > 48) {
+                                      return 'En fazla 48 karakter kullanın.';
+                                    }
+                                    return null;
+                                  },
+                                ),
+                                const SizedBox(height: 12),
+                                ValueListenableBuilder<Duration>(
+                                  valueListenable: _remainingCooldown,
+                                  builder: (context, remaining, _) {
+                                    final locked =
+                                        (_profile?.username?.isNotEmpty ??
+                                            false) &&
+                                        remaining > Duration.zero;
+                                    return TextFormField(
+                                      key: const Key('profile-username'),
+                                      controller: _usernameController,
+                                      maxLength: 24,
+                                      readOnly: locked,
+                                      enableInteractiveSelection: true,
+                                      textInputAction: TextInputAction.next,
+                                      decoration: InputDecoration(
+                                        labelText: 'Kullanıcı Adı',
+                                        prefixText: '@',
+                                        prefixIcon: const Icon(
+                                          Icons.alternate_email_rounded,
+                                        ),
+                                        suffixIcon: locked
+                                            ? Icon(
+                                                Icons.lock_outline_rounded,
+                                                color: colorScheme.primary,
+                                              )
+                                            : null,
+                                        helperText: locked
+                                            ? ProfileUsernamePolicy.formatCooldown(
+                                                remaining,
+                                              )
+                                            : '3-24 karakter; a-z, 0-9, nokta ve alt çizgi.',
+                                        helperStyle: locked
+                                            ? theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    color: colorScheme.primary,
+                                                    fontWeight: FontWeight.w600,
+                                                  )
+                                            : null,
+                                        filled: true,
+                                        fillColor: locked
+                                            ? colorScheme.onSurface.withValues(
+                                                alpha: .03,
+                                              )
+                                            : null,
+                                      ),
+                                      onChanged: (_) {
+                                        if (locked) return;
+                                        _clearSuccessOnInput();
+                                      },
+                                      validator: (value) {
+                                        if (locked) return null;
+                                        final normalized =
+                                            ProfileUsernamePolicy.normalize(
+                                              value,
+                                            );
+                                        if (normalized == null &&
+                                            (_profile?.username?.isNotEmpty ??
+                                                false)) {
+                                          return 'Mevcut kullanıcı adınızı silmeyin; yeni bir ad girin.';
+                                        }
+                                        if (normalized != null &&
+                                            !ProfileUsernamePolicy.isValid(
+                                              normalized,
+                                            )) {
+                                          return '3-24 karakter kullanın; a-z, 0-9, nokta ve alt çizgi geçerlidir. Ayrılmış adlar kullanılamaz.';
+                                        }
+                                        return null;
+                                      },
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  key: const Key('profile-bio'),
+                                  controller: _bioController,
+                                  minLines: 3,
+                                  maxLines: 5,
+                                  maxLength: 160,
+                                  textInputAction: TextInputAction.newline,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Biyografi',
+                                    alignLabelWithHint: true,
+                                    prefixIcon: Icon(Icons.notes_rounded),
+                                  ),
+                                  onChanged: (_) => _clearSuccessOnInput(),
+                                  validator: (value) =>
+                                      (value?.trim().length ?? 0) > 160
+                                      ? 'En fazla 160 karakter kullanın.'
+                                      : null,
+                                ),
+                                if (_error != null) ...[
+                                  const SizedBox(height: 10),
+                                  _InlineNotice(text: _error!, isError: true),
+                                ],
+                                if (_successMessage != null) ...[
+                                  const SizedBox(height: 10),
+                                  _InlineNotice(text: _successMessage!),
+                                ],
+                                const SizedBox(height: 16),
+                                ListenableBuilder(
+                                  listenable: _formListenable,
+                                  builder: (context, _) =>
+                                      PremiumGradientButton(
+                                        key: const Key('profile-save'),
+                                        onPressed: (_saving || !_hasChanges)
+                                            ? null
+                                            : _save,
+                                        child: _saving
+                                            ? SizedBox(
+                                                width: 20,
+                                                height: 20,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                      color:
+                                                          colorScheme.onPrimary,
+                                                    ),
+                                              )
+                                            : const Text(
+                                                'Değişiklikleri Kaydet',
+                                              ),
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _LiveProfileCardPreview extends StatelessWidget {
+  const _LiveProfileCardPreview({
+    required this.displayName,
+    required this.username,
+    required this.bio,
+    required this.character,
+    required this.background,
+    required this.pattern,
+    required this.badge,
+  });
+
+  final String displayName;
+  final String username;
+  final String bio;
+  final String character;
+  final String background;
+  final String pattern;
+  final String badge;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return PremiumGlassPanel(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ProfileBanner(
+            key: const Key('banner-preview'),
+            background: background,
+            pattern: pattern,
+            height: 104,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Transform.translate(
+                      offset: const Offset(0, -28),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: colorScheme.surface,
+                            width: 4,
+                          ),
+                        ),
+                        child: ProfileAvatar(
+                          key: const Key('avatar-preview'),
+                          character: character,
+                          background: background,
+                          pattern: pattern,
+                          badge: badge,
+                          size: 72,
+                          circular: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 10, bottom: 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleLarge,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              username.isEmpty
+                                  ? 'Kullanıcı adı eklenmedi'
+                                  : '@$username',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (bio.isNotEmpty) ...[
+                  Text(bio, style: theme.textTheme.bodyLarge),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PresetAvatarGrid extends StatelessWidget {
+  const _PresetAvatarGrid({
+    required this.selectedCharacter,
+    required this.background,
+    required this.pattern,
+    required this.compact,
+    required this.onSelected,
+  });
+
+  final String selectedCharacter;
+  final String background;
+  final String pattern;
+  final bool compact;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    const items = ProfileAvatarCatalog.presetAvatars;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    Widget buildTile(ProfilePresetAvatar preset) {
+      final selected = selectedCharacter == preset.key;
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: Key('avatar-character-${preset.key}'),
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => onSelected(preset.key),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+            decoration: BoxDecoration(
+              color: selected
+                  ? colorScheme.primary.withValues(alpha: .14)
+                  : colorScheme.onSurface.withValues(alpha: .035),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected ? colorScheme.primary : theme.dividerColor,
+                width: selected ? 1.6 : 1,
+              ),
+            ),
+            child: Stack(
+              children: [
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ProfileAvatar(
+                        character: preset.key,
+                        background: background,
+                        pattern: pattern,
+                        badge: 'none',
+                        size: 52,
+                        circular: true,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        preset.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 12,
+                          color: selected
+                              ? colorScheme.onSurface
+                              : theme.textTheme.bodyMedium?.color,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (selected)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: colorScheme.primary,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: 13,
+                        color: colorScheme.onPrimary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
     }
-    final hours = remaining.inHours;
-    final minutes = remaining.inMinutes.remainder(60);
-    return 'Son değişiklikten sonra 48 saat kuralı uygulanır. Yaklaşık $hours sa $minutes dk kaldı.';
+
+    if (compact) {
+      return Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: buildTile(items[0])),
+              const SizedBox(width: 10),
+              Expanded(child: buildTile(items[1])),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(child: buildTile(items[2])),
+              const SizedBox(width: 10),
+              Expanded(child: buildTile(items[3])),
+            ],
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: 10),
+          Expanded(child: buildTile(items[i])),
+        ],
+      ],
+    );
+  }
+}
+
+class _PresetBannerGrid extends StatelessWidget {
+  const _PresetBannerGrid({
+    required this.selectedBackground,
+    required this.selectedPattern,
+    required this.compact,
+    required this.onSelected,
+  });
+
+  final String selectedBackground;
+  final String selectedPattern;
+  final bool compact;
+  final ValueChanged<ProfilePresetBanner> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    const items = ProfileAvatarCatalog.presetBanners;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    Widget buildTile(ProfilePresetBanner banner) {
+      final selected =
+          selectedBackground == banner.background &&
+          selectedPattern == banner.pattern;
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: Key('banner-preset-${banner.id}'),
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => onSelected(banner),
+          child: Container(
+            decoration: BoxDecoration(
+              color: selected
+                  ? colorScheme.primary.withValues(alpha: .14)
+                  : colorScheme.onSurface.withValues(alpha: .035),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected ? colorScheme.primary : theme.dividerColor,
+                width: selected ? 1.6 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ProfileBanner(
+                  background: banner.background,
+                  pattern: banner.pattern,
+                  height: 52,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(15),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          banner.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontSize: 12,
+                            color: selected
+                                ? colorScheme.onSurface
+                                : theme.textTheme.bodyMedium?.color,
+                          ),
+                        ),
+                      ),
+                      if (selected)
+                        Icon(
+                          Icons.check_rounded,
+                          size: 16,
+                          color: colorScheme.primary,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (compact) {
+      return Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: buildTile(items[0])),
+              const SizedBox(width: 10),
+              Expanded(child: buildTile(items[1])),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(child: buildTile(items[2])),
+              const SizedBox(width: 10),
+              Expanded(child: buildTile(items[3])),
+            ],
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: 10),
+          Expanded(child: buildTile(items[i])),
+        ],
+      ],
+    );
   }
 }
 
@@ -581,10 +1155,11 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
                                   ? null
                                   : () async {
                                       await widget.onSignOut();
-                                      if (context.mounted)
+                                      if (context.mounted) {
                                         Navigator.of(
                                           context,
                                         ).popUntil((route) => route.isFirst);
+                                      }
                                     },
                               icon: const Icon(Icons.logout_rounded),
                               label: const Text('Çıkış yap'),
@@ -806,17 +1381,22 @@ class ProfileAvatarPicker extends StatelessWidget {
 }
 
 class _ProfileScaffold extends StatelessWidget {
-  const _ProfileScaffold({required this.title, required this.child});
+  const _ProfileScaffold({
+    required this.title,
+    required this.child,
+    this.actions,
+  });
 
   final String title;
   final Widget child;
+  final List<Widget>? actions;
 
   @override
   Widget build(BuildContext context) => Theme(
     data: PremiumTheme.darkTheme,
     child: Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(title: Text(title)),
+      appBar: AppBar(title: Text(title), actions: actions),
       body: PremiumBackground(child: SafeArea(top: false, child: child)),
     ),
   );
@@ -854,9 +1434,9 @@ class _ErrorState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               Icons.cloud_off_rounded,
-              color: PremiumTheme.pink,
+              color: Theme.of(context).colorScheme.secondary,
               size: 34,
             ),
             const SizedBox(height: 12),
@@ -887,9 +1467,9 @@ class _EmptyProfileState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               Icons.person_outline_rounded,
-              color: PremiumTheme.cyan,
+              color: Theme.of(context).colorScheme.primary,
               size: 42,
             ),
             const SizedBox(height: 12),
@@ -922,25 +1502,23 @@ class _InlineNotice extends StatelessWidget {
   final bool isError;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.all(12),
-    decoration: BoxDecoration(
-      color: (isError ? PremiumTheme.pink : PremiumTheme.cyan).withOpacity(.10),
-      border: Border.all(
-        color: (isError ? PremiumTheme.pink : PremiumTheme.cyan).withOpacity(
-          .35,
-        ),
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final accent = isError ? colorScheme.error : colorScheme.primary;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: .10),
+        border: Border.all(color: accent.withValues(alpha: .35)),
+        borderRadius: BorderRadius.circular(14),
       ),
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: isError ? const Color(0xFFFFA2D8) : PremiumTheme.mutedText,
+      child: Text(
+        text,
+        style: TextStyle(color: isError ? accent : colorScheme.onSurface),
       ),
-    ),
-  );
+    );
+  }
 }
 
 void _openEdit(BuildContext context, String uid) {

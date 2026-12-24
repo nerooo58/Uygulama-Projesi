@@ -19,9 +19,9 @@ class _SignInPageState extends State<SignInPage> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+  final _obscurePassword = ValueNotifier<bool>(true);
   bool _registering = false;
   bool _busy = false;
-  bool _obscurePassword = true;
   String? _error;
   String? _message;
 
@@ -30,6 +30,7 @@ class _SignInPageState extends State<SignInPage> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
+    _obscurePassword.dispose();
     super.dispose();
   }
 
@@ -196,68 +197,70 @@ class _SignInPageState extends State<SignInPage> {
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             autofillHints: const [AutofillHints.email],
-                            decoration: InputDecoration(
+                            decoration: const InputDecoration(
                               labelText: 'E-posta',
-                              prefixIcon: const Icon(Icons.alternate_email),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
+                              prefixIcon: Icon(Icons.alternate_email),
                             ),
                             validator: _validateEmail,
                           ),
                           const SizedBox(height: 14),
-                          TextFormField(
-                            controller: _passwordController,
-                            obscureText: _obscurePassword,
-                            textInputAction: _registering
-                                ? TextInputAction.next
-                                : TextInputAction.done,
-                            autofillHints: _registering
-                                ? const [AutofillHints.newPassword]
-                                : const [AutofillHints.password],
-                            decoration: InputDecoration(
-                              labelText: 'Parola',
-                              prefixIcon: const Icon(Icons.key_rounded),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              suffixIcon: IconButton(
-                                tooltip: _obscurePassword
-                                    ? 'Parolayı göster'
-                                    : 'Parolayı gizle',
-                                onPressed: () => setState(
-                                  () => _obscurePassword = !_obscurePassword,
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _obscurePassword,
+                            builder: (context, obscure, _) => Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                TextFormField(
+                                  controller: _passwordController,
+                                  obscureText: obscure,
+                                  textInputAction: _registering
+                                      ? TextInputAction.next
+                                      : TextInputAction.done,
+                                  autofillHints: _registering
+                                      ? const [AutofillHints.newPassword]
+                                      : const [AutofillHints.password],
+                                  decoration: InputDecoration(
+                                    labelText: 'Parola',
+                                    prefixIcon: const Icon(Icons.key_rounded),
+                                    suffixIcon: IconButton(
+                                      tooltip: obscure
+                                          ? 'Parolayı göster'
+                                          : 'Parolayı gizle',
+                                      onPressed: () =>
+                                          _obscurePassword.value = !obscure,
+                                      icon: Icon(
+                                        obscure
+                                            ? Icons.visibility_rounded
+                                            : Icons.visibility_off_rounded,
+                                      ),
+                                    ),
+                                  ),
+                                  validator: _validatePassword,
+                                  onFieldSubmitted: (_) =>
+                                      _busy ? null : _submit(),
                                 ),
-                                icon: Icon(
-                                  _obscurePassword
-                                      ? Icons.visibility_rounded
-                                      : Icons.visibility_off_rounded,
-                                ),
-                              ),
+                                if (_registering) ...[
+                                  const SizedBox(height: 14),
+                                  TextFormField(
+                                    controller: _confirmPasswordController,
+                                    obscureText: obscure,
+                                    textInputAction: TextInputAction.done,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Parolayı doğrulayın',
+                                      prefixIcon: Icon(
+                                        Icons.verified_user_outlined,
+                                      ),
+                                    ),
+                                    validator: (value) =>
+                                        value != _passwordController.text
+                                        ? 'Parolalar eşleşmiyor.'
+                                        : null,
+                                    onFieldSubmitted: (_) =>
+                                        _busy ? null : _submit(),
+                                  ),
+                                ],
+                              ],
                             ),
-                            validator: _validatePassword,
-                            onFieldSubmitted: (_) => _busy ? null : _submit(),
                           ),
-                          if (_registering) ...[
-                            const SizedBox(height: 14),
-                            TextFormField(
-                              controller: _confirmPasswordController,
-                              obscureText: _obscurePassword,
-                              textInputAction: TextInputAction.done,
-                              decoration: InputDecoration(
-                                labelText: 'Parolayı doğrulayın',
-                                prefixIcon: const Icon(Icons.verified_user_outlined),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                              ),
-                              validator: (value) =>
-                                  value != _passwordController.text
-                                  ? 'Parolalar eşleşmiyor.'
-                                  : null,
-                              onFieldSubmitted: (_) => _busy ? null : _submit(),
-                            ),
-                          ],
                           if (_error != null) ...[
                             const SizedBox(height: 16),
                             _StatusMessage(text: _error!, isError: true),

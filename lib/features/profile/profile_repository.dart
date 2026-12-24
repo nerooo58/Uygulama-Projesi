@@ -17,7 +17,7 @@ class ProfileRepository implements ProfileDataSource {
 
   DocumentReference<Map<String, dynamic>> _usernameReservationReference(
     String username,
-  ) => _firestore.doc('usernameReservations/$username');
+  ) => _firestore.doc(FirestorePaths.usernameReservation(username));
 
   @override
   Stream<ProfileRecord?> watchProfile(String uid) =>
@@ -27,8 +27,89 @@ class ProfileRepository implements ProfileDataSource {
   Future<ProfileRecord?> getProfile(String uid) async =>
       ProfileRecord.fromSnapshot(await _profileReference(uid).get());
 
+  /// Updates only displayName, bio, and allowed avatar/banner catalog keys.
+  /// Never modifies username, usernameChangedAt, /usernameReservations, or
+  /// legacy avatarPath/coverPath fields.
+  Future<void> saveProfileDetails({
+    required String uid,
+    required String displayName,
+    required String bio,
+    required String avatarCharacter,
+    required String avatarBackground,
+    required String avatarPattern,
+    required String profileBadge,
+  }) async {
+    final detailsFields = ProfileSavePlan.buildDetailsFields(
+      displayName: displayName,
+      bio: bio,
+      avatarCharacter: avatarCharacter,
+      avatarBackground: avatarBackground,
+      avatarPattern: avatarPattern,
+      profileBadge: profileBadge,
+    );
+    final profileReference = _profileReference(uid);
+    final snapshot = await profileReference.get();
+    if (snapshot.exists) {
+      await profileReference.update({
+        ...detailsFields,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      await profileReference.set({
+        'uid': uid,
+        ...detailsFields,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  /// Atomically claims [newUsername] (and releases [currentUsername] if set).
+  /// Call only when the normalized username actually changed and cooldown ended.
+  Future<void> changeUsername({
+    required String uid,
+    required String? currentUsername,
+    required String newUsername,
+  }) async {
+    final cleanNew = ProfileUsernamePolicy.normalize(newUsername);
+    final cleanCurrent = ProfileUsernamePolicy.normalize(currentUsername);
+    if (cleanNew == null || !ProfileUsernamePolicy.isValid(cleanNew)) {
+      throw ArgumentError(
+        'Kullanıcı adı 3-24 karakter olmalı; ayrılmış veya geçersiz ad kullanılamaz.',
+      );
+    }
+    if (cleanCurrent != null &&
+        !ProfileUsernamePolicy.isValid(cleanCurrent)) {
+      throw StateError(
+        'Kayıtlı kullanıcı adı biçimi güvenli biçimde değiştirilemiyor.',
+      );
+    }
+    if (cleanNew == cleanCurrent) return;
+
+    final batch = _firestore.batch();
+    batch.update(_profileReference(uid), {
+      'username': cleanNew,
+      'usernameChangedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(_usernameReservationReference(cleanNew), {
+      'uid': uid,
+      'claimedAt': FieldValue.serverTimestamp(),
+      'releasedAt': null,
+      // Kept null during rollout for compatibility with existing reservations
+      // written by the earlier callable implementation.
+      'reusableAt': null,
+    });
+    if (cleanCurrent != null) {
+      batch.update(_usernameReservationReference(cleanCurrent), {
+        'releasedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
   @override
-  Future<void> saveProfile({
+  Future<ProfileSaveResult> saveProfile({
     required String uid,
     required String displayName,
     required String bio,
@@ -38,89 +119,204 @@ class ProfileRepository implements ProfileDataSource {
     required String avatarPattern,
     required String profileBadge,
   }) async {
-    final cleanName = displayName.trim();
-    final cleanBio = bio.trim();
-    final cleanUsername = ProfileUsernamePolicy.normalize(username);
-    if (cleanName.isEmpty || cleanName.length > 48) {
-      throw ArgumentError('Görünen ad 1-48 karakter arasında olmalıdır.');
-    }
-    if (cleanBio.length > 160) {
-      throw ArgumentError('Biyografi en fazla 160 karakter olabilir.');
-    }
-    if (cleanUsername != null &&
-        !ProfileUsernamePolicy.isValid(cleanUsername)) {
-      throw ArgumentError(
-        'Kullanıcı adı 3-24 karakter olmalı; ayrılmış veya geçersiz ad kullanılamaz.',
-      );
-    }
-    if (!ProfileAvatarCatalog.containsSelection(
-      character: avatarCharacter,
-      background: avatarBackground,
-      pattern: avatarPattern,
-      badge: profileBadge,
-    )) {
-      throw ArgumentError('Avatar seçimi desteklenmiyor.');
-    }
-
     final profileReference = _profileReference(uid);
     final snapshot = await profileReference.get();
     final existing = snapshot.data() ?? const <String, dynamic>{};
     final currentUsername = existing['username'] as String?;
-    if (currentUsername != null && cleanUsername == null) {
-      throw ArgumentError('Kullanıcı adı kaldırılamaz; başka bir ad seçin.');
-    }
-    if (currentUsername != null &&
-        !ProfileUsernamePolicy.isValid(currentUsername)) {
-      throw StateError(
-        'Kayıtlı kullanıcı adı biçimi güvenli biçimde değiştirilemiyor.',
+    final currentChangedAt = _dateTimeFrom(existing['usernameChangedAt']);
+
+    final plan = ProfileSavePlan.create(
+      displayName: displayName,
+      bio: bio,
+      currentUsername: currentUsername,
+      requestedUsername: username,
+      usernameChangedAt: currentChangedAt,
+      avatarCharacter: avatarCharacter,
+      avatarBackground: avatarBackground,
+      avatarPattern: avatarPattern,
+      profileBadge: profileBadge,
+    );
+
+    final details = plan.detailsFields;
+    final cleanName = details['displayName']! as String;
+    final cleanBio = details['bio']! as String;
+
+    if (!snapshot.exists) {
+      if (plan.shouldRunUsernameBatch) {
+        final nextUsername = plan.usernameDecision.normalizedUsername!;
+        final batch = _firestore.batch();
+        batch.set(profileReference, {
+          'uid': uid,
+          ...details,
+          'username': nextUsername,
+          'usernameChangedAt': FieldValue.serverTimestamp(),
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        batch.set(_usernameReservationReference(nextUsername), {
+          'uid': uid,
+          'claimedAt': FieldValue.serverTimestamp(),
+          'releasedAt': null,
+          'reusableAt': null,
+        });
+        await batch.commit();
+
+        return ProfileSaveResult(
+          profileSaved: true,
+          usernameUpdated: true,
+          savedProfile: ProfileRecord(
+            uid: uid,
+            displayName: cleanName,
+            username: nextUsername,
+            bio: cleanBio,
+            avatarCharacter: avatarCharacter,
+            avatarBackground: avatarBackground,
+            avatarPattern: avatarPattern,
+            profileBadge: profileBadge,
+            usernameChangedAt: DateTime.now(),
+          ),
+        );
+      }
+
+      if (plan.usernameDecision.action == ProfileUsernameAction.invalid) {
+        throw ArgumentError(
+          'Kullanıcı adı 3-24 karakter olmalı; ayrılmış veya geçersiz ad kullanılamaz.',
+        );
+      }
+
+      await profileReference.set({
+        'uid': uid,
+        ...details,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      return ProfileSaveResult(
+        profileSaved: true,
+        usernameUpdated: false,
+        savedProfile: ProfileRecord(
+          uid: uid,
+          displayName: cleanName,
+          bio: cleanBio,
+          avatarCharacter: avatarCharacter,
+          avatarBackground: avatarBackground,
+          avatarPattern: avatarPattern,
+          profileBadge: profileBadge,
+        ),
       );
     }
 
-    final usernameChanged =
-        cleanUsername != null && cleanUsername != currentUsername;
-    final fields = <String, Object?>{
-      'displayName': cleanName,
-      'bio': cleanBio,
-      'avatarCharacter': avatarCharacter,
-      'avatarBackground': avatarBackground,
-      'avatarPattern': avatarPattern,
-      'profileBadge': profileBadge,
+    // Existing profile: update details FIRST without touching username,
+    // usernameChangedAt, /usernameReservations, or legacy path fields.
+    await profileReference.update({
+      ...details,
       'updatedAt': FieldValue.serverTimestamp(),
-    };
-    if (cleanUsername != null) fields['username'] = cleanUsername;
-    if (usernameChanged) {
-      fields['usernameChangedAt'] = FieldValue.serverTimestamp();
-    }
+    });
 
-    final batch = _firestore.batch();
-    if (snapshot.exists) {
-      batch.update(profileReference, fields);
-    } else {
-      batch.set(profileReference, {
-        'uid': uid,
-        ...fields,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-    }
+    final baseSavedProfile = ProfileRecord(
+      uid: uid,
+      displayName: cleanName,
+      username: currentUsername,
+      bio: cleanBio,
+      avatarCharacter: avatarCharacter,
+      avatarBackground: avatarBackground,
+      avatarPattern: avatarPattern,
+      profileBadge: profileBadge,
+      usernameChangedAt: currentChangedAt,
+    );
 
-    if (usernameChanged) {
-      final reservation = _usernameReservationReference(cleanUsername);
-      batch.set(reservation, {
-        'uid': uid,
-        'claimedAt': FieldValue.serverTimestamp(),
-        'releasedAt': null,
-        // Kept null during rollout for compatibility with existing reservations
-        // written by the earlier callable implementation.
-        'reusableAt': null,
-      });
-      if (currentUsername != null) {
-        batch.update(_usernameReservationReference(currentUsername), {
-          'releasedAt': FieldValue.serverTimestamp(),
-        });
+    switch (plan.usernameDecision.action) {
+      case ProfileUsernameAction.unchanged:
+        return ProfileSaveResult(
+          profileSaved: true,
+          usernameUpdated: false,
+          savedProfile: baseSavedProfile,
+        );
+      case ProfileUsernameAction.locked:
+        final remaining =
+            plan.usernameDecision.remainingCooldown ?? Duration.zero;
+        return ProfileSaveResult(
+          profileSaved: true,
+          usernameUpdated: false,
+          savedProfile: baseSavedProfile,
+          usernameLockedRemaining: remaining,
+          usernameError:
+              'Kullanıcı adı kilitli (${ProfileUsernamePolicy.formatCooldown(remaining)}). Diğer profil bilgileriniz kaydedildi.',
+        );
+      case ProfileUsernameAction.cannotRemove:
+        return ProfileSaveResult(
+          profileSaved: true,
+          usernameUpdated: false,
+          savedProfile: baseSavedProfile,
+          usernameError:
+              'Kullanıcı adı kaldırılamaz. Diğer profil bilgileriniz kaydedildi.',
+        );
+      case ProfileUsernameAction.invalid:
+        return ProfileSaveResult(
+          profileSaved: true,
+          usernameUpdated: false,
+          savedProfile: baseSavedProfile,
+          usernameError:
+              'Kullanıcı adı geçersiz. Diğer profil bilgileriniz kaydedildi.',
+        );
+      case ProfileUsernameAction.change:
+        final nextUsername = plan.usernameDecision.normalizedUsername!;
+        try {
+          await changeUsername(
+            uid: uid,
+            currentUsername: plan.usernameDecision.previousUsername,
+            newUsername: nextUsername,
+          );
+          return ProfileSaveResult(
+            profileSaved: true,
+            usernameUpdated: true,
+            savedProfile: ProfileRecord(
+              uid: uid,
+              displayName: cleanName,
+              username: nextUsername,
+              bio: cleanBio,
+              avatarCharacter: avatarCharacter,
+              avatarBackground: avatarBackground,
+              avatarPattern: avatarPattern,
+              profileBadge: profileBadge,
+              usernameChangedAt: DateTime.now(),
+            ),
+          );
+        } catch (error) {
+          return ProfileSaveResult(
+            profileSaved: true,
+            usernameUpdated: false,
+            savedProfile: baseSavedProfile,
+            usernameError: _usernameErrorMessage(error),
+          );
+        }
+    }
+  }
+
+  String _usernameErrorMessage(Object error) {
+    if (error is FirebaseException) {
+      if (error.code == 'permission-denied') {
+        return 'Kullanıcı adı alınmış olabilir veya son değişiklikten bu yana 48 saat geçmemiş olabilir. Diğer profil bilgileriniz kaydedildi.';
       }
+      if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
+        return 'Ağ bağlantısı kurulamadı. Kullanıcı adı güncellenemedi ancak diğer profil bilgileriniz kaydedildi.';
+      }
+      return error.message ??
+          'Kullanıcı adı güncellenemedi. Diğer profil bilgileriniz kaydedildi.';
     }
+    if (error is StateError || error is ArgumentError) {
+      return error
+          .toString()
+          .replaceFirst('Bad state: ', '')
+          .replaceFirst('Invalid argument(s): ', '');
+    }
+    return 'Kullanıcı adı güncellenemedi. Diğer profil bilgileriniz kaydedildi.';
+  }
 
-    await batch.commit();
+  DateTime? _dateTimeFrom(Object? value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    return null;
   }
 
   @override

@@ -1,59 +1,66 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uygulama_projesi/core/theme/premium_theme.dart';
 import 'package:uygulama_projesi/features/profile/profile_image.dart';
 import 'package:uygulama_projesi/features/profile/profile_model.dart';
 import 'package:uygulama_projesi/features/profile/profile_pages.dart';
 
 void main() {
-  testWidgets('avatar selections and profile fields save together', (
-    tester,
-  ) async {
-    final repository = _FakeProfileDataSource();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: Center(
-              child: TextButton(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ProfileEditPage(
-                      uid: 'test-user',
-                      repository: repository,
-                    ),
-                  ),
+  Widget buildTestApp(_FakeProfileDataSource repository) => MaterialApp(
+    home: Builder(
+      builder: (context) => Scaffold(
+        body: Center(
+          child: TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => ProfileEditPage(
+                  uid: 'test-user',
+                  repository: repository,
                 ),
-                child: const Text('Profili aç'),
               ),
             ),
+            child: const Text('Profili aç'),
           ),
         ),
       ),
-    );
+    ),
+  );
+
+  testWidgets('new profile creation updates live preview and saves preset keys', (
+    tester,
+  ) async {
+    final repository = _FakeProfileDataSource();
+    await tester.pumpWidget(buildTestApp(repository));
 
     await tester.tap(find.text('Profili aç'));
     await tester.pumpAndSettle();
-    expect(find.text('Avatar galerisi'), findsOneWidget);
 
-    for (final key in [
-      'avatar-character-fox',
-      'avatar-background-ocean',
-      'avatar-pattern-dots',
-      'avatar-badge-star',
-    ]) {
+    expect(find.text('Profili Düzenle'), findsOneWidget);
+    expect(find.text('ENANO'), findsOneWidget);
+    expect(find.text('KART ÖNİZLEMESİ'), findsOneWidget);
+    expect(find.text('Hazır Avatar Seçimi'), findsOneWidget);
+    expect(find.text('Hazır Banner Seçimi'), findsOneWidget);
+
+    for (final key in ['avatar-character-fox', 'banner-preset-ocean-rings']) {
       final option = find.byKey(Key(key));
       await tester.ensureVisible(option);
       await tester.tap(option);
       await tester.pump();
     }
 
-    final preview = tester.widget<ProfileAvatar>(
+    final avatarPreview = tester.widget<ProfileAvatar>(
       find.byKey(const Key('avatar-preview')),
     );
-    expect(preview.character, 'fox');
-    expect(preview.background, 'ocean');
-    expect(preview.pattern, 'dots');
-    expect(preview.badge, 'star');
+    expect(avatarPreview.character, 'fox');
+    expect(avatarPreview.background, 'ocean');
+    expect(avatarPreview.pattern, 'rings');
+    expect(avatarPreview.badge, ProfileAvatarCatalog.defaultBadge);
+
+    final bannerPreview = tester.widget<ProfileBanner>(
+      find.byKey(const Key('banner-preview')),
+    );
+    expect(bannerPreview.background, 'ocean');
+    expect(bannerPreview.pattern, 'rings');
 
     final displayName = find.byKey(const Key('profile-display-name'));
     await tester.ensureVisible(displayName);
@@ -64,13 +71,17 @@ void main() {
     final bio = find.byKey(const Key('profile-bio'));
     await tester.ensureVisible(bio);
     await tester.enterText(bio, 'Merhaba ENANO');
+    await tester.pump();
+
+    expect(find.text('@ada_dev'), findsOneWidget);
 
     final save = find.byKey(const Key('profile-save'));
     await tester.ensureVisible(save);
     await tester.tap(save);
     await tester.pumpAndSettle();
 
-    expect(repository.saved, isNotNull);
+    expect(repository.saveCalls, 1);
+    expect(repository.lastPlan?.shouldRunUsernameBatch, isTrue);
     expect(repository.saved, {
       'uid': 'test-user',
       'displayName': 'Ada Lovelace',
@@ -78,23 +89,137 @@ void main() {
       'username': 'ada_dev',
       'avatarCharacter': 'fox',
       'avatarBackground': 'ocean',
-      'avatarPattern': 'dots',
-      'profileBadge': 'star',
+      'avatarPattern': 'rings',
+      'profileBadge': 'none',
     });
+    expect(find.text('Değişiklikler başarıyla kaydedildi.'), findsOneWidget);
+  });
+
+  testWidgets(
+    'locked username during 48h cooldown still allows saving other fields',
+    (tester) async {
+      final initialProfile = ProfileRecord(
+        uid: 'test-user',
+        displayName: 'Eski Ad',
+        username: 'ada_dev',
+        bio: 'Eski biyografi',
+        avatarCharacter: 'astronaut',
+        avatarBackground: 'violet',
+        avatarPattern: 'solid',
+        profileBadge: 'none',
+        usernameChangedAt: DateTime.now().subtract(const Duration(minutes: 2)),
+      );
+      final repository = _FakeProfileDataSource(initialProfile: initialProfile);
+      await tester.pumpWidget(buildTestApp(repository));
+
+      await tester.tap(find.text('Profili aç'));
+      await tester.pumpAndSettle();
+
+      final usernameField = tester.widget<TextField>(
+        find.descendant(
+          of: find.byKey(const Key('profile-username')),
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(usernameField.readOnly, isTrue);
+      expect(find.byIcon(Icons.lock_outline_rounded), findsOneWidget);
+      expect(
+        find.textContaining('sonra tekrar değiştirilebilir'),
+        findsOneWidget,
+      );
+
+      final initialSaveButton = tester.widget<PremiumGradientButton>(
+        find.byKey(const Key('profile-save')),
+      );
+      expect(initialSaveButton.onPressed, isNull);
+
+      final avatarOption = find.byKey(const Key('avatar-character-cat'));
+      await tester.ensureVisible(avatarOption);
+      await tester.tap(avatarOption);
+      await tester.pump();
+
+      final bannerOption = find.byKey(
+        const Key('banner-preset-cyan-diagonal'),
+      );
+      await tester.ensureVisible(bannerOption);
+      await tester.tap(bannerOption);
+      await tester.pump();
+
+      final displayName = find.byKey(const Key('profile-display-name'));
+      await tester.ensureVisible(displayName);
+      await tester.enterText(displayName, 'Yeni Ad');
+
+      final bio = find.byKey(const Key('profile-bio'));
+      await tester.ensureVisible(bio);
+      await tester.enterText(bio, 'Güncel biyografi');
+      await tester.pump();
+
+      final enabledSaveButton = tester.widget<PremiumGradientButton>(
+        find.byKey(const Key('profile-save')),
+      );
+      expect(enabledSaveButton.onPressed, isNotNull);
+
+      final save = find.byKey(const Key('profile-save'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      expect(repository.saveCalls, 1);
+      expect(repository.lastPlan?.usernameDecision.action, ProfileUsernameAction.unchanged);
+      expect(repository.lastPlan?.shouldRunUsernameBatch, isFalse);
+      expect(repository.saved, {
+        'uid': 'test-user',
+        'displayName': 'Yeni Ad',
+        'bio': 'Güncel biyografi',
+        'username': 'ada_dev',
+        'avatarCharacter': 'cat',
+        'avatarBackground': 'cyan',
+        'avatarPattern': 'diagonal',
+        'profileBadge': 'none',
+      });
+      expect(find.text('Değişiklikler başarıyla kaydedildi.'), findsOneWidget);
+
+      final postSaveButton = tester.widget<PremiumGradientButton>(
+        find.byKey(const Key('profile-save')),
+      );
+      expect(postSaveButton.onPressed, isNull);
+    },
+  );
+
+  testWidgets('edit page omits fake level badges and camera upload icons', (
+    tester,
+  ) async {
+    final repository = _FakeProfileDataSource();
+    await tester.pumpWidget(buildTestApp(repository));
+
+    await tester.tap(find.text('Profili aç'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('LVL'), findsNothing);
+    expect(find.byIcon(Icons.camera_alt), findsNothing);
+    expect(find.byIcon(Icons.camera_alt_outlined), findsNothing);
+    expect(find.byIcon(Icons.add_a_photo), findsNothing);
+    expect(find.byIcon(Icons.add_a_photo_outlined), findsNothing);
   });
 }
 
 class _FakeProfileDataSource implements ProfileDataSource {
+  _FakeProfileDataSource({ProfileRecord? initialProfile})
+    : _profile = initialProfile;
+
+  ProfileRecord? _profile;
   Map<String, Object?>? saved;
+  ProfileSavePlan? lastPlan;
+  int saveCalls = 0;
 
   @override
-  Stream<ProfileRecord?> watchProfile(String uid) => Stream.value(null);
+  Stream<ProfileRecord?> watchProfile(String uid) => Stream.value(_profile);
 
   @override
-  Future<ProfileRecord?> getProfile(String uid) async => null;
+  Future<ProfileRecord?> getProfile(String uid) async => _profile;
 
   @override
-  Future<void> saveProfile({
+  Future<ProfileSaveResult> saveProfile({
     required String uid,
     required String displayName,
     required String bio,
@@ -104,16 +229,58 @@ class _FakeProfileDataSource implements ProfileDataSource {
     required String avatarPattern,
     required String profileBadge,
   }) async {
+    saveCalls += 1;
+    final plan = ProfileSavePlan.create(
+      displayName: displayName,
+      bio: bio,
+      currentUsername: _profile?.username,
+      requestedUsername: username,
+      usernameChangedAt: _profile?.usernameChangedAt,
+      avatarCharacter: avatarCharacter,
+      avatarBackground: avatarBackground,
+      avatarPattern: avatarPattern,
+      profileBadge: profileBadge,
+    );
+    lastPlan = plan;
+
+    final cleanName = plan.detailsFields['displayName']! as String;
+    final cleanBio = plan.detailsFields['bio']! as String;
+    final updatedUsername = plan.shouldRunUsernameBatch
+        ? plan.usernameDecision.normalizedUsername
+        : _profile?.username;
+    final updatedChangedAt = plan.shouldRunUsernameBatch
+        ? DateTime.now()
+        : _profile?.usernameChangedAt;
+
     saved = {
       'uid': uid,
-      'displayName': displayName.trim(),
-      'bio': bio.trim(),
-      'username': ProfileUsernamePolicy.normalize(username),
+      'displayName': cleanName,
+      'bio': cleanBio,
+      'username': updatedUsername,
       'avatarCharacter': avatarCharacter,
       'avatarBackground': avatarBackground,
       'avatarPattern': avatarPattern,
       'profileBadge': profileBadge,
     };
+
+    final nextProfile = ProfileRecord(
+      uid: uid,
+      displayName: cleanName,
+      username: updatedUsername,
+      bio: cleanBio,
+      avatarCharacter: avatarCharacter,
+      avatarBackground: avatarBackground,
+      avatarPattern: avatarPattern,
+      profileBadge: profileBadge,
+      usernameChangedAt: updatedChangedAt,
+    );
+    _profile = nextProfile;
+
+    return ProfileSaveResult(
+      profileSaved: true,
+      usernameUpdated: plan.shouldRunUsernameBatch,
+      savedProfile: nextProfile,
+    );
   }
 
   @override

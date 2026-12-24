@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../core/theme/premium_theme.dart';
 import '../profile/profile_image.dart';
@@ -6,12 +9,14 @@ import '../profile/profile_model.dart';
 import '../profile/profile_pages.dart';
 import '../profile/profile_repository.dart';
 
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   const HomePage({
     required this.uid,
     required this.version,
     required this.email,
     required this.onSignOut,
+    this.repository,
+    this.versionLoader,
     super.key,
   });
 
@@ -19,148 +24,436 @@ class HomePage extends StatelessWidget {
   final String version;
   final String email;
   final Future<void> Function() onSignOut;
+  final ProfileDataSource? repository;
+  final Future<String> Function()? versionLoader;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  late final ProfileDataSource _repository;
+  StreamSubscription<ProfileRecord?>? _profileSubscription;
+  ProfileRecord? _profile;
+  bool _profileLoading = true;
+  bool _profileHasError = false;
+  late String _appVersion;
+
+  @override
+  void initState() {
+    super.initState();
+    _repository = widget.repository ?? ProfileRepository();
+    _appVersion = widget.version;
+    _subscribeProfile();
+    unawaited(_loadAppVersion());
+  }
+
+  @override
+  void didUpdateWidget(covariant HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid) {
+      _profile = null;
+      _profileLoading = true;
+      _profileHasError = false;
+      _subscribeProfile();
+    }
+  }
+
+  @override
+  void dispose() {
+    _profileSubscription?.cancel();
+    super.dispose();
+  }
+
+  void _subscribeProfile() {
+    _profileSubscription?.cancel();
+    _profileSubscription = _repository
+        .watchProfile(widget.uid)
+        .listen(
+          (profile) {
+            if (!mounted) return;
+            setState(() {
+              _profile = profile;
+              _profileLoading = false;
+              _profileHasError = false;
+            });
+          },
+          onError: (Object _) {
+            if (!mounted) return;
+            setState(() {
+              _profileLoading = false;
+              _profileHasError = true;
+            });
+          },
+        );
+  }
+
+  Future<void> _refreshProfile() async {
+    try {
+      final latest = await _repository.getProfile(widget.uid);
+      if (!mounted) return;
+      setState(() {
+        _profile = latest;
+        _profileLoading = false;
+        _profileHasError = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _profileLoading = false;
+        _profileHasError = true;
+      });
+    }
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final loader = widget.versionLoader;
+      final resolved = loader != null
+          ? await loader()
+          : (await PackageInfo.fromPlatform()).version;
+      final trimmed = resolved.trim();
+      if (!mounted || trimmed.isEmpty || trimmed == _appVersion) return;
+      setState(() => _appVersion = trimmed);
+    } catch (_) {
+      // Fall back to the version provided by StartupPage.
+    }
+  }
+
+  void _closeDrawerIfOpen() {
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+    }
+  }
+
+  void _showComingSoon() {
+    _closeDrawerIfOpen();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Yakında'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _openProfileEdit() async {
+    final navigator = Navigator.of(context);
+    _closeDrawerIfOpen();
+    await navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ProfileEditPage(uid: widget.uid, repository: _repository),
+      ),
+    );
+    if (!mounted) return;
+    await _refreshProfile();
+  }
+
+  void _openSettings() {
+    _closeDrawerIfOpen();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProfileSettingsPage(
+          uid: widget.uid,
+          email: widget.email,
+          onSignOut: widget.onSignOut,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _signOut() async {
+    _closeDrawerIfOpen();
+    await widget.onSignOut();
+  }
 
   @override
   Widget build(BuildContext context) {
     final isTablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+    final sidePanel = _NavigationPanel(
+      profile: _profile,
+      isLoading: _profileLoading,
+      hasError: _profileHasError,
+      version: _appVersion,
+      isDocked: isTablet,
+      onChatsPressed: _showComingSoon,
+      onAddFriendPressed: _showComingSoon,
+      onCreateServerPressed: _showComingSoon,
+      onEditProfilePressed: _openProfileEdit,
+      onSignOutPressed: _signOut,
+    );
 
     return Theme(
       data: PremiumTheme.darkTheme,
       child: Scaffold(
-        backgroundColor: Colors.transparent,
+        key: _scaffoldKey,
+        backgroundColor: PremiumTheme.midnight,
+        drawerScrimColor: const Color(0xA603040C),
         drawer: isTablet
             ? null
             : Drawer(
                 width: 304,
                 backgroundColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
                 elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
+                shadowColor: Colors.transparent,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.horizontal(
+                    right: Radius.circular(28),
+                  ),
                 ),
-                child: PremiumBackground(
-                  child: SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: _NavigationPanel(
-                        uid: uid,
-                        email: email,
-                        version: version,
-                        onSignOut: onSignOut,
-                      ),
+                child: sidePanel,
+              ),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            const RepaintBoundary(child: _HomeAmbientBackground()),
+            if (isTablet)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(width: 292, child: sidePanel),
+                  Expanded(
+                    child: _HomeWorkspace(
+                      showMenuButton: false,
+                      onMenuPressed: () {},
+                      onAddFriendPressed: _showComingSoon,
+                      onCreateServerPressed: _showComingSoon,
+                      onSettingsPressed: _openSettings,
                     ),
                   ),
-                ),
+                ],
+              )
+            else
+              _HomeWorkspace(
+                showMenuButton: true,
+                onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
+                onAddFriendPressed: _showComingSoon,
+                onCreateServerPressed: _showComingSoon,
+                onSettingsPressed: _openSettings,
               ),
-        drawerScrimColor: Colors.black.withOpacity(.62),
-        body: PremiumBackground(
-          child: SafeArea(
-            child: isTablet
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SizedBox(
-                        width: 272,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
-                          child: _NavigationPanel(
-                            uid: uid,
-                            email: email,
-                            version: version,
-                            onSignOut: onSignOut,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _ChatWorkspace(
-                          showMenuButton: false,
-                          onOpenSettings: () => _openSettings(context),
-                        ),
-                      ),
-                    ],
-                  )
-                : _ChatWorkspace(
-                    showMenuButton: true,
-                    onOpenSettings: () => _openSettings(context),
-                  ),
-          ),
+          ],
         ),
-      ),
-    );
-  }
-
-  void _openSettings(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            ProfileSettingsPage(uid: uid, email: email, onSignOut: onSignOut),
       ),
     );
   }
 }
 
-class _ChatWorkspace extends StatelessWidget {
-  const _ChatWorkspace({
-    required this.showMenuButton,
-    required this.onOpenSettings,
-  });
-
-  final bool showMenuButton;
-  final VoidCallback onOpenSettings;
+class _HomeAmbientBackground extends StatelessWidget {
+  const _HomeAmbientBackground();
 
   @override
   Widget build(BuildContext context) => Stack(
-    children: [
-      Column(
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(showMenuButton ? 12 : 4, 12, 12, 12),
-            child: PremiumEntrance(
-              child: PremiumGlassPanel(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                child: Row(
-                  children: [
-                    if (showMenuButton) ...[
-                      Builder(
-                        builder: (scaffoldContext) => _RoundIconButton(
-                          tooltip: 'Menüyü aç',
-                          icon: Icons.menu_rounded,
-                          onPressed: () =>
-                              Scaffold.of(scaffoldContext).openDrawer(),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    const _EnanoWordmark(),
-                    const Spacer(),
-                    const _RoundIconButton(
-                      tooltip: 'Arkadaş ekle',
-                      icon: Icons.person_add_alt_1_rounded,
-                    ),
-                    const SizedBox(width: 3),
-                    const _RoundIconButton(
-                      tooltip: 'Grup oluştur',
-                      icon: Icons.group_add_rounded,
-                    ),
-                  ],
+    fit: StackFit.expand,
+    children: const [
+      ColoredBox(color: Color(0xFF070916)),
+      Positioned(
+        top: -210,
+        right: -170,
+        child: _AmbientGlow(color: Color(0xFF7B217D), opacity: .72, size: 520),
+      ),
+      Positioned(
+        top: -110,
+        right: -120,
+        child: _AmbientGlow(color: Color(0xFFD63BB5), opacity: .28, size: 360),
+      ),
+      Positioned(
+        bottom: -230,
+        left: -190,
+        child: _AmbientGlow(color: Color(0xFF0B6F84), opacity: .68, size: 540),
+      ),
+      Positioned(
+        bottom: -140,
+        left: -120,
+        child: _AmbientGlow(color: PremiumTheme.cyan, opacity: .16, size: 340),
+      ),
+    ],
+  );
+}
+
+class _DrawerAmbientSurface extends StatelessWidget {
+  const _DrawerAmbientSurface({required this.child, required this.isDocked});
+
+  final Widget child;
+  final bool isDocked;
+
+  static const _drawerRadius = BorderRadius.horizontal(
+    right: Radius.circular(28),
+  );
+  static const _edgeColor = Color(0x1EFFFFFF);
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = isDocked ? BorderRadius.zero : _drawerRadius;
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: radius,
+        child: DecoratedBox(
+          decoration: isDocked
+              ? const BoxDecoration(
+                  color: Color(0xEE0B0E1D),
+                  border: Border(right: BorderSide(color: _edgeColor)),
+                )
+              : BoxDecoration(
+                  color: const Color(0xEE0B0E1D),
+                  borderRadius: radius,
+                  border: Border.all(color: _edgeColor),
                 ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              const RepaintBoundary(child: _DrawerGlows()),
+              child,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DrawerGlows extends StatelessWidget {
+  const _DrawerGlows();
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: const [
+      Positioned(
+        top: -20,
+        right: 40,
+        child: _AmbientGlow(color: Color(0xFFC23AA6), opacity: .16, size: 220),
+      ),
+      Positioned(
+        top: 10,
+        left: 90,
+        child: _AmbientGlow(color: PremiumTheme.cyan, opacity: .10, size: 200),
+      ),
+      Positioned(
+        bottom: -150,
+        left: -120,
+        child: _AmbientGlow(color: Color(0xFF0A7D8F), opacity: .50, size: 400),
+      ),
+    ],
+  );
+}
+
+class _AmbientGlow extends StatelessWidget {
+  const _AmbientGlow({
+    required this.color,
+    required this.opacity,
+    required this.size,
+  });
+
+  final Color color;
+  final double opacity;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: RadialGradient(
+          colors: [
+            color.withValues(alpha: opacity),
+            color.withValues(alpha: opacity * .40),
+            color.withValues(alpha: 0),
+          ],
+          stops: const [0, .46, 1],
+        ),
+      ),
+    ),
+  );
+}
+
+class _HomeWorkspace extends StatelessWidget {
+  const _HomeWorkspace({
+    required this.showMenuButton,
+    required this.onMenuPressed,
+    required this.onAddFriendPressed,
+    required this.onCreateServerPressed,
+    required this.onSettingsPressed,
+  });
+
+  final bool showMenuButton;
+  final VoidCallback onMenuPressed;
+  final VoidCallback onAddFriendPressed;
+  final VoidCallback onCreateServerPressed;
+  final VoidCallback onSettingsPressed;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: SizedBox(
+              height: 50,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  const _EnanoWordmark(),
+                  if (showMenuButton)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: _HomeCircleButton(
+                        key: const Key('home-menu-button'),
+                        tooltip: 'Menüyü aç',
+                        icon: Icons.menu_rounded,
+                        onPressed: onMenuPressed,
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _HomeCircleButton(
+                          key: const Key('home-add-friend-button'),
+                          tooltip: 'Arkadaş ekle',
+                          icon: Icons.person_add_alt_1_outlined,
+                          tintedTopRight: true,
+                          onPressed: onAddFriendPressed,
+                        ),
+                        const SizedBox(width: 10),
+                        _HomeCircleButton(
+                          key: const Key('home-create-server-button'),
+                          tooltip: 'Sunucu oluştur',
+                          icon: Icons.library_add_outlined,
+                          tintedTopRight: true,
+                          onPressed: onCreateServerPressed,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const Expanded(child: SizedBox.expand()),
-        ],
-      ),
-      Positioned(
-        right: 16,
-        bottom: 16,
-        child: _RoundIconButton(
-          tooltip: 'Ayarlar',
-          icon: Icons.settings_rounded,
-          size: 44,
-          onPressed: onOpenSettings,
         ),
-      ),
-    ],
+        Positioned(
+          right: 18,
+          bottom: 18,
+          child: _HomeCircleButton(
+            key: const Key('home-settings-button'),
+            tooltip: 'Ayarlar',
+            icon: Icons.settings_outlined,
+            size: 50,
+            onPressed: onSettingsPressed,
+          ),
+        ),
+      ],
+    ),
   );
 }
 
@@ -168,242 +461,183 @@ class _EnanoWordmark extends StatelessWidget {
   const _EnanoWordmark();
 
   @override
-  Widget build(BuildContext context) => ShaderMask(
-    blendMode: BlendMode.srcIn,
-    shaderCallback: PremiumTheme.accentGradient.createShader,
-    child: const Text(
-      'ENANO',
-      maxLines: 1,
-      style: TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 22,
-        fontWeight: FontWeight.w900,
-        letterSpacing: 2.8,
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: ShaderMask(
+      blendMode: BlendMode.srcIn,
+      shaderCallback: PremiumTheme.accentGradient.createShader,
+      child: const Text(
+        'ENANO',
+        maxLines: 1,
+        style: TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 1.6,
+        ),
       ),
     ),
   );
 }
 
-class _NavigationPanel extends StatelessWidget {
-  const _NavigationPanel({
-    required this.uid,
-    required this.email,
-    required this.version,
-    required this.onSignOut,
+class _HomeCircleButton extends StatelessWidget {
+  const _HomeCircleButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.size = 48,
+    this.tintedTopRight = false,
+    super.key,
   });
 
-  final String uid;
-  final String email;
-  final String version;
-  final Future<void> Function() onSignOut;
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final double size;
+  final bool tintedTopRight;
 
   @override
-  Widget build(BuildContext context) => PremiumGlassPanel(
-    padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const _PanelHeading('GEZİNTİ'),
-        const SizedBox(height: 12),
-        TextButton.icon(
-          onPressed: null,
-          icon: const Icon(Icons.chat_bubble_rounded, size: 19),
-          label: const Align(
-            alignment: Alignment.centerLeft,
-            child: Text('Sohbetler'),
-          ),
-          style: TextButton.styleFrom(
-            alignment: Alignment.centerLeft,
-            foregroundColor: PremiumTheme.cyan,
-            disabledForegroundColor: PremiumTheme.cyan,
-            backgroundColor: PremiumTheme.cyan.withOpacity(.12),
-            disabledBackgroundColor: PremiumTheme.cyan.withOpacity(.12),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(15),
-            ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        const _PanelHeading('SUNUCULAR VE GRUPLAR'),
-        const Expanded(child: SizedBox.shrink()),
-        Row(
-          children: const [
-            Expanded(
-              child: _SidebarActionTile(
-                icon: Icons.person_add_alt_1_rounded,
-                label: 'Arkadaş ekle',
-              ),
-            ),
-            SizedBox(width: 8),
-            Expanded(
-              child: _SidebarActionTile(
-                icon: Icons.add_rounded,
-                label: 'Sunucu oluştur',
-              ),
-            ),
-          ],
-        ),
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 16),
-          child: Divider(height: 1),
-        ),
-        const _PanelHeading('PROFİL'),
-        const SizedBox(height: 10),
-        _ProfileIdentity(uid: uid, onTap: () => _openProfile(context)),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: TextButton.icon(
-                onPressed: () => _openProfile(context, edit: true),
-                icon: const Icon(Icons.edit_outlined, size: 16),
-                label: const Text('Profili düzenle'),
-                style: TextButton.styleFrom(
-                  foregroundColor: PremiumTheme.mutedText,
-                  alignment: Alignment.centerLeft,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: 'Çıkış yap',
-              onPressed: onSignOut,
-              icon: const Icon(Icons.logout_rounded),
-              color: PremiumTheme.pink,
-              visualDensity: VisualDensity.compact,
-            ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        Text(
-          'Sürüm $version',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 10),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final fillColor = tintedTopRight
+        ? const Color(0x3D5E3C70)
+        : const Color(0x281B233C);
+    final borderColor = tintedTopRight
+        ? const Color(0x45FFFFFF)
+        : const Color(0x32FFFFFF);
 
-  void _openProfile(BuildContext context, {bool edit = false}) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => edit
-            ? ProfileEditPage(uid: uid)
-            : ProfileViewPage(uid: uid, email: email, onSignOut: onSignOut),
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: fillColor,
+        shape: CircleBorder(side: BorderSide(color: borderColor, width: 1.1)),
+        child: InkWell(
+          onTap: onPressed,
+          customBorder: const CircleBorder(),
+          child: SizedBox.square(
+            dimension: size,
+            child: Icon(icon, size: 22, color: PremiumTheme.cyan),
+          ),
+        ),
       ),
     );
   }
 }
 
-class _ProfileIdentity extends StatefulWidget {
-  const _ProfileIdentity({required this.uid, required this.onTap});
+class _NavigationPanel extends StatelessWidget {
+  const _NavigationPanel({
+    required this.profile,
+    required this.isLoading,
+    required this.hasError,
+    required this.version,
+    required this.isDocked,
+    required this.onChatsPressed,
+    required this.onAddFriendPressed,
+    required this.onCreateServerPressed,
+    required this.onEditProfilePressed,
+    required this.onSignOutPressed,
+  });
 
-  final String uid;
-  final VoidCallback onTap;
-
-  @override
-  State<_ProfileIdentity> createState() => _ProfileIdentityState();
-}
-
-class _ProfileIdentityState extends State<_ProfileIdentity> {
-  final ProfileRepository _repository = ProfileRepository();
-  late Stream<ProfileRecord?> _profile;
-
-  @override
-  void initState() {
-    super.initState();
-    _profile = _repository.watchProfile(widget.uid);
-  }
-
-  @override
-  void didUpdateWidget(covariant _ProfileIdentity oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.uid != widget.uid) {
-      _profile = _repository.watchProfile(widget.uid);
-    }
-  }
+  final ProfileRecord? profile;
+  final bool isLoading;
+  final bool hasError;
+  final String version;
+  final bool isDocked;
+  final VoidCallback onChatsPressed;
+  final VoidCallback onAddFriendPressed;
+  final VoidCallback onCreateServerPressed;
+  final VoidCallback onEditProfilePressed;
+  final VoidCallback onSignOutPressed;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: widget.onTap,
-    borderRadius: BorderRadius.circular(16),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          StreamBuilder<ProfileRecord?>(
-            stream: _profile,
-            builder: (context, snapshot) => ProfileAvatar(
-              character:
-                  snapshot.data?.avatarCharacter ??
-                  ProfileAvatarCatalog.defaultCharacter,
-              background:
-                  snapshot.data?.avatarBackground ??
-                  ProfileAvatarCatalog.defaultBackground,
-              pattern:
-                  snapshot.data?.avatarPattern ??
-                  ProfileAvatarCatalog.defaultPattern,
-              badge:
-                  snapshot.data?.profileBadge ??
-                  ProfileAvatarCatalog.defaultBadge,
-              size: 42,
-            ),
-          ),
-          const SizedBox(width: 11),
-          Expanded(
-            child: StreamBuilder<ProfileRecord?>(
-              stream: _profile,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Text(
-                    'Profil yüklenemedi',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  );
-                }
-                final profile = snapshot.data;
-                final displayName = profile?.displayName.trim() ?? '';
-                final subtitle =
-                    profile?.username == null || profile!.username!.isEmpty
-                    ? (profile == null
-                          ? 'Profili oluştur'
-                          : 'Kullanıcı adı ekle')
-                    : '@${profile.username}';
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      displayName.isEmpty ? 'Profilini oluştur' : displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: const Color(0xFFF4F5FF),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+  Widget build(BuildContext context) => _DrawerAmbientSurface(
+    isDocked: isDocked,
+    child: SafeArea(
+      child: CustomScrollView(
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 22, 18, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const _PanelHeading('GEZİNTİ'),
+                  const SizedBox(height: 12),
+                  _ChatsNavButton(
+                    key: const Key('drawer-chats-button'),
+                    onPressed: onChatsPressed,
+                  ),
+                  const SizedBox(height: 28),
+                  const _PanelHeading('SUNUCULAR VE GRUPLAR'),
+                  const Expanded(child: _EmptyServersState()),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _DrawerActionButton(
+                          key: const Key('drawer-add-friend-button'),
+                          icon: Icons.person_add_alt_1_outlined,
+                          iconColor: PremiumTheme.cyan,
+                          label: 'Arkadaş ekle',
+                          onPressed: onAddFriendPressed,
+                        ),
                       ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _DrawerActionButton(
+                          key: const Key('drawer-create-server-button'),
+                          icon: Icons.add_box_outlined,
+                          iconColor: PremiumTheme.pink,
+                          label: 'Sunucu oluştur',
+                          onPressed: onCreateServerPressed,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
+                  Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: Colors.white.withValues(alpha: .10),
+                  ),
+                  const SizedBox(height: 22),
+                  const _PanelHeading('PROFİL'),
+                  const SizedBox(height: 14),
+                  _ProfileIdentityTile(
+                    key: const Key('drawer-profile-tile'),
+                    profile: profile,
+                    isLoading: isLoading,
+                    hasError: hasError,
+                    onTap: onEditProfilePressed,
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _EditProfileButton(
+                          key: const Key('drawer-edit-profile-button'),
+                          onPressed: onEditProfilePressed,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      _SignOutSquareButton(
+                        key: const Key('drawer-sign-out-button'),
+                        onPressed: onSignOutPressed,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    'Sürüm $version',
+                    key: const Key('drawer-version-text'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: PremiumTheme.mutedText.withValues(alpha: .85),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      snapshot.connectionState == ConnectionState.waiting &&
-                              profile == null
-                          ? 'Yükleniyor…'
-                          : subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodySmall?.copyWith(fontSize: 10),
-                    ),
-                  ],
-                );
-              },
+                  ),
+                ],
+              ),
             ),
-          ),
-          const Icon(
-            Icons.chevron_right_rounded,
-            size: 18,
-            color: PremiumTheme.mutedText,
           ),
         ],
       ),
@@ -411,36 +645,291 @@ class _ProfileIdentityState extends State<_ProfileIdentity> {
   );
 }
 
-class _SidebarActionTile extends StatelessWidget {
-  const _SidebarActionTile({required this.icon, required this.label});
+class _ChatsNavButton extends StatelessWidget {
+  const _ChatsNavButton({required this.onPressed, super.key});
 
-  final IconData icon;
-  final String label;
+  final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => OutlinedButton(
-    onPressed: null,
-    style: OutlinedButton.styleFrom(
-      foregroundColor: PremiumTheme.mutedText,
-      disabledForegroundColor: PremiumTheme.mutedText,
-      side: BorderSide(color: Colors.white.withOpacity(.14)),
-      minimumSize: const Size.fromHeight(68),
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-    ),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: PremiumTheme.cyan, size: 19),
-        const SizedBox(height: 5),
-        Text(
-          label,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 10, height: 1.15),
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(14),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x2055E6E0),
+          blurRadius: 16,
+          offset: Offset(0, 4),
         ),
       ],
+    ),
+    child: Material(
+      color: const Color(0xA620253A),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: Color(0x36FFFFFF), width: 1.1),
+      ),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(14),
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          child: Row(
+            children: [
+              Icon(
+                Icons.chat_bubble_outline_rounded,
+                size: 21,
+                color: PremiumTheme.cyan,
+              ),
+              SizedBox(width: 12),
+              Flexible(
+                child: Text(
+                  'Sohbetler',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(0xFFF4F5FF),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _EmptyServersState extends StatelessWidget {
+  const _EmptyServersState();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 12),
+    child: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.groups_outlined,
+            size: 46,
+            color: PremiumTheme.mutedText.withValues(alpha: .55),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Henüz sunucu veya grup yok',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: PremiumTheme.mutedText.withValues(alpha: .85),
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _DrawerActionButton extends StatelessWidget {
+  const _DrawerActionButton({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.onPressed,
+    super.key,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: const Color(0x16FFFFFF),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: const BorderSide(color: Color(0x28FFFFFF)),
+    ),
+    child: InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 17, color: iconColor),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFFF4F5FF),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _ProfileIdentityTile extends StatelessWidget {
+  const _ProfileIdentityTile({
+    required this.profile,
+    required this.isLoading,
+    required this.hasError,
+    required this.onTap,
+    super.key,
+  });
+
+  final ProfileRecord? profile;
+  final bool isLoading;
+  final bool hasError;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final displayName = profile?.displayName.trim() ?? '';
+    final username = profile?.username?.trim() ?? '';
+    final title = hasError
+        ? 'Profil yüklenemedi'
+        : (displayName.isEmpty ? 'Profilini oluştur' : displayName);
+    final subtitle = hasError
+        ? 'Tekrar denemek için dokunun'
+        : (isLoading && profile == null
+              ? 'Yükleniyor…'
+              : (username.isEmpty ? 'Kullanıcı adı ekle' : '@$username'));
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            ProfileAvatar(
+              key: const Key('drawer-profile-avatar'),
+              character:
+                  profile?.avatarCharacter ??
+                  ProfileAvatarCatalog.defaultCharacter,
+              background:
+                  profile?.avatarBackground ??
+                  ProfileAvatarCatalog.defaultBackground,
+              pattern:
+                  profile?.avatarPattern ?? ProfileAvatarCatalog.defaultPattern,
+              badge: profile?.profileBadge ?? ProfileAvatarCatalog.defaultBadge,
+              size: 46,
+              circular: true,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: const Color(0xFFF4F5FF),
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: PremiumTheme.mutedText,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EditProfileButton extends StatelessWidget {
+  const _EditProfileButton({required this.onPressed, super.key});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: const Color(0x16FFFFFF),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: const BorderSide(color: Color(0x2CFFFFFF)),
+    ),
+    child: InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(12),
+      child: const SizedBox(
+        height: 46,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.edit_outlined, size: 17, color: PremiumTheme.mutedText),
+            SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Profili düzenle',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Color(0xFFF4F5FF),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _SignOutSquareButton extends StatelessWidget {
+  const _SignOutSquareButton({required this.onPressed, super.key});
+
+  final VoidCallback onPressed;
+
+  static const _dangerColor = Color(0xFFFF4F7A);
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: 'Çıkış yap',
+    child: Material(
+      color: const Color(0x1AFF4F7A),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0x45FF4F7A)),
+      ),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(12),
+        child: const SizedBox.square(
+          dimension: 46,
+          child: Icon(Icons.logout_rounded, size: 20, color: _dangerColor),
+        ),
+      ),
     ),
   );
 }
@@ -453,43 +942,13 @@ class _PanelHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     label,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
     style: Theme.of(context).textTheme.labelSmall?.copyWith(
       color: PremiumTheme.mutedText,
-      fontSize: 10,
+      fontSize: 12,
       fontWeight: FontWeight.w700,
-      letterSpacing: 1.25,
-    ),
-  );
-}
-
-class _RoundIconButton extends StatelessWidget {
-  const _RoundIconButton({
-    required this.tooltip,
-    required this.icon,
-    this.onPressed,
-    this.size = 42,
-  });
-
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback? onPressed;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    icon: Icon(icon, size: 19),
-    style: IconButton.styleFrom(
-      foregroundColor: PremiumTheme.cyan,
-      disabledForegroundColor: PremiumTheme.cyan.withOpacity(.76),
-      backgroundColor: Colors.white.withOpacity(.055),
-      minimumSize: Size(size, size),
-      maximumSize: Size(size, size),
-      padding: EdgeInsets.zero,
-      shape: CircleBorder(
-        side: BorderSide(color: Colors.white.withOpacity(.13)),
-      ),
+      letterSpacing: 1.1,
     ),
   );
 }

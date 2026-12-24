@@ -119,7 +119,7 @@ abstract final class PremiumTheme {
   }
 }
 
-/// Full-bleed atmospheric gradient with softly blurred neon light blooms.
+/// Full-bleed atmospheric gradient with softly diffused neon light blooms.
 class PremiumBackground extends StatelessWidget {
   const PremiumBackground({required this.child, super.key});
 
@@ -129,58 +129,87 @@ class PremiumBackground extends StatelessWidget {
   Widget build(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
-      const DecoratedBox(
+      const RepaintBoundary(child: _PremiumBackdrop()),
+      child,
+    ],
+  );
+}
+
+class _PremiumBackdrop extends StatelessWidget {
+  const _PremiumBackdrop();
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: const [
+      DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xFF11152F), PremiumTheme.midnight, Color(0xFF111027)],
+            colors: [
+              Color(0xFF11152F),
+              PremiumTheme.midnight,
+              Color(0xFF111027),
+            ],
             stops: [0, .52, 1],
           ),
         ),
       ),
       Positioned(
-        top: -145,
-        right: -100,
-        child: _GlowOrb(color: PremiumTheme.pink.withOpacity(.30), size: 320),
+        top: -305,
+        right: -260,
+        child: _GlowOrb(color: PremiumTheme.pink, opacity: .28, size: 640),
       ),
       Positioned(
-        bottom: -165,
-        left: -130,
-        child: _GlowOrb(color: PremiumTheme.cyan.withOpacity(.25), size: 350),
+        bottom: -325,
+        left: -290,
+        child: _GlowOrb(color: PremiumTheme.cyan, opacity: .24, size: 670),
       ),
       Positioned(
-        top: 270,
-        left: 150,
-        child: _GlowOrb(color: const Color(0xFF875CFF).withOpacity(.15), size: 220),
+        top: 110,
+        left: -10,
+        child: _GlowOrb(color: Color(0xFF875CFF), opacity: .14, size: 540),
       ),
       DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Colors.black.withOpacity(.04), Colors.black.withOpacity(.20)],
+            colors: [Color(0x0A000000), Color(0x33000000)],
           ),
         ),
       ),
-      child,
     ],
   );
 }
 
 class _GlowOrb extends StatelessWidget {
-  const _GlowOrb({required this.color, required this.size});
+  const _GlowOrb({
+    required this.color,
+    required this.opacity,
+    required this.size,
+  });
 
   final Color color;
+  final double opacity;
   final double size;
 
   @override
-  Widget build(BuildContext context) => ImageFiltered(
-    imageFilter: ImageFilter.blur(sigmaX: 65, sigmaY: 65),
-    child: Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: RadialGradient(
+          colors: [
+            color.withValues(alpha: opacity),
+            color.withValues(alpha: opacity * .42),
+            color.withValues(alpha: 0),
+          ],
+          stops: const [0, .44, 1],
+        ),
+      ),
     ),
   );
 }
@@ -196,26 +225,36 @@ class PremiumGlassPanel extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
 
+  static final ImageFilter _blurFilter = ImageFilter.blur(
+    sigmaX: 10,
+    sigmaY: 10,
+  );
+  static const BorderRadius _borderRadius = BorderRadius.all(
+    Radius.circular(26),
+  );
+
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(26),
-    child: BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-      child: Container(
-        padding: padding,
-        decoration: BoxDecoration(
-          color: PremiumTheme.panel.withOpacity(.76),
-          borderRadius: BorderRadius.circular(26),
-          border: Border.all(color: Colors.white.withOpacity(.13)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(.22),
-              blurRadius: 30,
-              offset: const Offset(0, 14),
-            ),
-          ],
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: ClipRRect(
+      borderRadius: _borderRadius,
+      child: BackdropFilter(
+        filter: _blurFilter,
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: PremiumTheme.panel.withValues(alpha: .80),
+            borderRadius: _borderRadius,
+            border: Border.all(color: Colors.white.withValues(alpha: .13)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x33000000),
+                blurRadius: 24,
+                offset: Offset(0, 12),
+              ),
+            ],
+          ),
+          child: child,
         ),
-        child: child,
       ),
     ),
   );
@@ -298,9 +337,8 @@ class PremiumGradientButton extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Opacity(
-    opacity: onPressed == null ? .52 : 1,
-    child: Material(
+  Widget build(BuildContext context) {
+    final button = Material(
       color: Colors.transparent,
       child: Ink(
         decoration: BoxDecoration(
@@ -310,7 +348,7 @@ class PremiumGradientButton extends StatelessWidget {
               ? const []
               : [
                   BoxShadow(
-                    color: PremiumTheme.pink.withOpacity(.20),
+                    color: PremiumTheme.pink.withValues(alpha: .20),
                     blurRadius: 22,
                     offset: const Offset(0, 8),
                   ),
@@ -323,7 +361,10 @@ class PremiumGradientButton extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: 54),
             child: Center(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 14,
+                ),
                 child: DefaultTextStyle.merge(
                   style: const TextStyle(
                     color: PremiumTheme.midnight,
@@ -339,8 +380,12 @@ class PremiumGradientButton extends StatelessWidget {
           ),
         ),
       ),
-    ),
-  );
+    );
+    if (onPressed == null) {
+      return Opacity(opacity: .52, child: button);
+    }
+    return button;
+  }
 }
 
 /// Subtle one-shot reveal without allocating or disposing an animation controller.
@@ -354,13 +399,16 @@ class PremiumEntrance extends StatelessWidget {
     tween: Tween(begin: 0, end: 1),
     duration: const Duration(milliseconds: 520),
     curve: Curves.easeOutCubic,
-    child: child,
-    builder: (context, value, animatedChild) => Opacity(
-      opacity: value,
-      child: Transform.translate(
-        offset: Offset(0, 16 * (1 - value)),
-        child: animatedChild,
-      ),
-    ),
+    child: RepaintBoundary(child: child),
+    builder: (context, value, animatedChild) {
+      if (value >= 1) return animatedChild!;
+      return Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, 16 * (1 - value)),
+          child: animatedChild,
+        ),
+      );
+    },
   );
 }
