@@ -1,35 +1,48 @@
-# ENANO — React Web Uygulaması
+# ENANO — Android uygulaması
 
-ENANO, `uygulama_projesi` Flutter/Android uygulamasından React + TypeScript + Vite + Tailwind CSS'e taşınmış web uygulamasıdır. Mevcut Firebase Authentication, e-posta doğrulaması ve Profil Sistemi V1 veri modeli/güvenlik sözleşmesi korunmuştur.
+ENANO, Flutter/Dart ile geliştirilen Android telefon/tablet uygulamasıdır. Paket kimliği **`com.nerooo58.mobileapp`** ve mevcut release imzası sabittir. Mevcut Firebase Authentication, e-posta doğrulaması ve açılıştaki güncelleme altyapısı korunur.
 
-## Taşınan özellikler
+## Bu sürüm
 
-- **Kimlik doğrulama ve erişim kapısı**: E-posta/parola ile giriş ve kayıt, e-posta doğrulaması zorunluluğu (`signIn` / `verifyEmail` / `application`), parola sıfırlama e-postası, sekme odağında oturum yenileme ve Türkçe hata mesajları.
-- **Ana çalışma alanı**: Geniş ekranlarda sabit yan menü, dar ekranlarda açılır çekmece, `ENANO` üst çubuğu, canlı profil özeti ve ayarlar kısayolu.
-- **Profil Sistemi V1**:
-  - Hazır avatar galerisi: 6 karakter, 6 arka plan rengi, 4 desen ve 6 profil simgesi (SVG/CSS olarak çizilir; dosya/fotoğraf yükleme yoktur).
-  - Profil görüntüleme ve düzenleme: görünen ad (1–48 karakter), normalize edilen kullanıcı adı (3–24 karakter, ayrılmış ad denetimi, 48 saat değişiklik bekleme bildirimi) ve biyografi (0–160 karakter).
-  - Firestore `/publicProfiles/{uid}` ve `/usernameReservations/{normalizedUsername}` belgeleri için atomik `writeBatch` kaydı ve eski rezervasyonun `releasedAt` ile bırakılması.
-  - Hesap ve gizlilik ayarları: `/privateUsers/{uid}` üzerinde profil görünürlüğü (`private` / `public`) anahtarı, Firebase UID ve e-posta gösterimi, oturum kapatma.
-- **Sözleşmeler ve modeller**: `FirestorePaths` kanonik yol yardımcıları ve `UpdateManifest` şema doğrulama mantığı.
+- Profil görüntüleme/düzenleme: görünen ad, kullanıcı adı, biyografi ve hazır avatar galerisi.
+- Fotoğraf/kapak yükleme yoktur. Avatar karakteri, renk, desen ve simge allow-list anahtarları Firestore'da saklanır.
+- Benzersiz kullanıcı adı ve 48 saat değişiklik/yeniden kullanım beklemesi Firestore Security Rules ile sunucu zamanına göre korunur.
+- Firebase Storage ve Cloud Functions Flutter bağımlılığı veya uygulama içi çağrı yoktur; amaç Spark planında çalışmaktır.
+- `pubspec.yaml` sürümü **`0.1.4+5`** (`versionName=0.1.4`, `versionCode=5`).
 
-## Platform sınırları ve ertelenen öğeler
+## Android sürümü ve uygulama içi güncelleme
 
-- **Android uygulama içi APK güncelleme akışı**: `UpdateService` dosya indirme/SHA-256 doğrulama ve `MethodChannel` tabanlı Android paket yükleyicisi web tarayıcısında çalışmadığı için başlangıç engelleyicisi olarak çalıştırılmaz; sürüm manifest doğrulama modeli `src/core/update/updateManifest.ts` içinde korunmuştur.
-- **Arkadaş ekle / Grup oluştur / Sunucu oluştur**: Orijinal Flutter sürümündeki gibi devre dışı arayüz öğeleridir; yeni sohbet/sunucu özelliği eklenmemiştir.
-- **Firebase Web yapılandırması**: `src/lib/firebase.ts`, isteğe bağlı `VITE_FIREBASE_*` ortam değişkenlerini okur ve tanımlanmadığında repodan gelen `uygulamaproje` istemci kimliklerine geri döner. Web üzerinde kimlik doğrulama kullanmak için Firebase Console'da e-posta/parola sağlayıcısının ve yetkili alan adının etkinleştirilmiş olması gerekir.
+`v0.1.4` GitHub Release'i mevcut release imzasıyla yayımlanır. Uygulama açılışta herkese açık GitHub Pages `latest.json` manifestini kontrol eder. Manifest bu sürüm için `versionCode=5`, `minimumSupportedVersionCode=2`, herkese açık Release APK URL'si ve APK SHA-256 değerini taşır. v0.1.3 (`versionCode=4`) kullananlar uygulama içinden yeni sürümü görebilir; indirme hash ile doğrulanır ve kurulum Android'in kullanıcı onaylı paket yükleyicisinde tamamlanır.
 
-## Geliştirme ve doğrulama
+- `.github/workflows/android.yml` her PR'da ve `main` push'unda Firebase Emulator, Flutter analyze/test ve debug build kontrollerini yapar. Başarılı `main` push'undan sonra mevcut release keystore ile imzalı `android-test-apk` artifact'i üretir; paket kimliği, sürüm, imza ve APK SHA-256 değerini doğrular.
+- `android-test-apk` ZIP'i içindeki `enano-0.1.4+5-release-signed.apk` doğrudan kurulabilir; `SHA256SUMS.txt` APK hash'ini içerir. Bu Actions artifact'i tekrar test içindir, public sürüm kanalı değildir.
+- `.github/workflows/pages.yml`, yalnız root `latest.json` değiştiğinde bu manifesti GitHub Pages'e dağıtır. Uygulama güncellemesi için yeni APK'yı Release asset'ine ekleyin ve manifestteki URL/hash'i eşleştirin.
+- Debug APK farklı debug anahtarıyla imzalanır ve mevcut release APK'nın üzerine yüklenemez. Sessiz kurulum yoktur; Android gerekirse bu indirme kaynağı için “bilinmeyen uygulamaları yükle” iznini ister.
+
+Release imzalı artifact işi yalnızca `main` push'unda mevcut dört repository secret'ını kullanır: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Bu değerler GitHub **Settings → Secrets and variables → Actions** içinde tutulmalıdır; keystore/parolaları repoya, issue'lara veya sohbetlere koymayın. `release/signing-cert.sha256` mevcut release sertifikasının sabit parmak izidir. Secret'ların mevcut/erişilebilir olması repoyu yöneten kişinin kontrolündedir.
+
+## Firebase ve profil güvenliği
+
+Firestore veri şeması `docs/firestore-data-model.md`, profil davranışı `docs/profile-system-v1.md`, istemci yolları `lib/core/firestore/firestore_paths.dart` içinde belgelenmiştir. Kullanıcı profili `/publicProfiles/{uid}` altındadır; e-posta `/privateUsers/{uid}` içinde kalır. Username profile + `/usernameReservations/{username}` eşleşmesi aynı batch'te yapılır ve Rules tarafından `getAfter()` ile doğrulanır. Public/private profil okuma sınırları ve avatar allow-list'i `firestore.rules` içindedir.
+
+### Bu görev sonrası Firebase Console'da gereken işlem
+
+Üretim kuralları yayımlanmadı. Uygulamayı bu profil akışıyla kullanmadan önce yetkili proje sahibi Firebase Console veya Firebase CLI üzerinden **doğru Firebase projesine güncellenmiş `firestore.rules` dosyasını yayımlamalıdır**. Mevcut Authentication e-posta/parola ve doğrulama ayarları korunur. Bu değişiklik için yeni Firestore index gerekmez. Storage bucket, üretim Cloud Functions, kullanıcı verisi, eski profil dokümanları ve Storage nesneleri bu görevde silinmedi/değiştirilmedi.
+
+## Yerel doğrulama
+
+Node.js 24+ ve Flutter 3.50.4/Dart 3.14.4 ile:
 
 ```sh
-npm install
-npm run dev
-npm run lint
-npm run build
+npm ci --ignore-scripts
+npx firebase emulators:exec --project demo-mobileapp --only auth,firestore "npm test"
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
 ```
 
-Mevcut Firestore güvenlik kuralları testleri (`test/firebase_rules.test.mjs`) korunmuştur:
+Android APK derlemesi GitHub Actions Ubuntu runner'ında yapılır. `demo-mobileapp` yalnız yerel/CI Emulator proje kimliğidir; testler üretim projesine bağlanmaz ve sahte kayıtları üretim verisine yazmaz.
 
-```sh
-npm run test:emulators
-```
+## Önemli test sınırı
+
+Actions imza/paket/sürüm doğrulaması Android'in gerçek telefon/tabletinde kurulum testi yerine geçmez. Artifact indirildikten sonra gerçek cihazda mevcut uygulamanın üzerine kurulum, giriş ve profil düzenleme/avatar seçme ayrıca doğrulanmalıdır. Bu görev ortamında cihaz testi yapılamaz.
