@@ -431,7 +431,11 @@ void main() {
     await tester.tap(signOutBtn);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings-sign-out-confirm')));
-    await tester.pumpAndSettle();
+    // Bounded pumps: after confirm the page runs popUntil, whose
+    // animations keep pumpAndSettle from settling within its timeout.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(signOutCalls, 1);
   });
 }
