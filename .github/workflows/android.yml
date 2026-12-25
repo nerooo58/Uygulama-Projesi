@@ -126,7 +126,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --build-name "$EXPECTED_VERSION_NAME" --build-number "$EXPECTED_VERSION_CODE"
+        run: flutter build apk --release --build-name "$EXPECTED_VERSION_NAME" --build-number "$EXPECTED_VERSION_CODE" --dart-define=CLOUDINARY_CLOUD_NAME="${{ secrets.CLOUDINARY_CLOUD_NAME }}" --dart-define=CLOUDINARY_UPLOAD_PRESET="${{ secrets.CLOUDINARY_UPLOAD_PRESET }}" --dart-define=ONESIGNAL_APP_ID="${{ secrets.ONESIGNAL_APP_ID }}" --dart-define=NOTIFY_WEBHOOK_URL="${{ secrets.NOTIFY_WEBHOOK_URL }}"
       - name: Verify package ID, version, release signature, and checksum
         id: verify
         shell: bash
@@ -149,7 +149,18 @@ jobs:
           mkdir -p test-apk
           cp "$apk" "test-apk/${apk_filename}"
           (cd test-apk && sha256sum "${apk_filename}" > SHA256SUMS.txt)
+          apk_sha256="$(cut -d ' ' -f 1 test-apk/SHA256SUMS.txt)"
           cat test-apk/SHA256SUMS.txt
+          {
+            echo "## Enano Signed Release APK"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| **versionName** | \`${EXPECTED_VERSION_NAME}\` |"
+            echo "| **versionCode** | \`${EXPECTED_VERSION_CODE}\` |"
+            echo "| **SHA-256** | \`${apk_sha256}\` |"
+            echo "| **APK** | \`${apk_filename}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload release-signed test APK artifact
         id: upload
         uses: actions/upload-artifact@v4

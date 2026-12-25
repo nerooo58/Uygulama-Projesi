@@ -10,9 +10,13 @@ abstract final class FirestorePaths {
   static const presence = 'presence';
   static const groups = 'groups';
   static const servers = 'servers';
+  static const serverInvites = 'serverInvites';
   static const reports = 'reports';
   static const users = 'users';
+  static const calls = 'calls';
+  static const photoQuota = 'photoQuota';
 
+  static String photoQuotaDoc(String uid) => '$photoQuota/$uid';
   static String publicProfile(String uid) => '$publicProfiles/$uid';
   static String privateUser(String uid) => '$privateUsers/$uid';
   static String presenceDoc(String uid) => '$presence/$uid';
@@ -56,6 +60,24 @@ abstract final class FirestorePaths {
       '${server(serverId)}/roles/$roleId';
   static String serverChannel(String serverId, String channelId) =>
       '${server(serverId)}/channels/$channelId';
+  static String serverChannelVoiceParticipants(
+    String serverId,
+    String channelId,
+  ) => '${serverChannel(serverId, channelId)}/voiceParticipants';
+  static String serverChannelVoiceParticipant(
+    String serverId,
+    String channelId,
+    String uid,
+  ) => '${serverChannelVoiceParticipants(serverId, channelId)}/$uid';
+  static String serverChannelVoiceSignals(
+    String serverId,
+    String channelId,
+  ) => '${serverChannel(serverId, channelId)}/voiceSignals';
+  static String serverChannelVoiceSignal(
+    String serverId,
+    String channelId,
+    String signalId,
+  ) => '${serverChannelVoiceSignals(serverId, channelId)}/$signalId';
   static String serverMessage(
     String serverId,
     String channelId,
@@ -63,12 +85,19 @@ abstract final class FirestorePaths {
   ) => '${serverChannel(serverId, channelId)}/messages/$messageId';
   static String serverInvite(String serverId, String inviteId) =>
       '${server(serverId)}/invites/$inviteId';
+  static String publicServerInvite(String code) => '$serverInvites/$code';
+  static String userServerQuota(String uid) => '$users/$uid/serverQuota/summary';
 
   static String blockedUser(String ownerUid, String blockedUid) =>
       '$users/$ownerUid/blockedUsers/$blockedUid';
   static String notificationToken(String uid, String tokenId) =>
       '$users/$uid/notificationTokens/$tokenId';
   static String report(String reportId) => '$reports/$reportId';
+  static String callDoc(String callId) => '$calls/$callId';
+  static String callCallerCandidates(String callId) =>
+      '${callDoc(callId)}/callerCandidates';
+  static String callCalleeCandidates(String callId) =>
+      '${callDoc(callId)}/calleeCandidates';
 
   /// Sorts two distinct, non-empty Firebase UIDs for a canonical pair path.
   /// Security Rules enforce the same ordering on the first/second UID segments,

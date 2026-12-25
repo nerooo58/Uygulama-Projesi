@@ -1,25 +1,179 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'core/notifications/push_notification_service.dart';
 import 'core/theme/premium_theme.dart';
 import 'core/update/update_manifest.dart';
 import 'core/update/update_service.dart';
 import 'features/auth/firebase_auth_bootstrap.dart';
+import 'features/calls/call_controller.dart';
+import 'features/calls/call_overlay.dart';
+import 'features/profile/app_settings_store.dart';
 import 'features/update/update_gate_page.dart';
+import 'features/voice/voice_room_controller.dart';
+import 'features/voice/voice_room_overlay.dart';
 
-class MobileApp extends StatelessWidget {
-  const MobileApp({super.key});
+class MobileApp extends StatefulWidget {
+  const MobileApp({
+    this.callController,
+    this.voiceRoomController,
+    super.key,
+  });
+
+  final CallController? callController;
+  final VoiceRoomController? voiceRoomController;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Uygulama Projesi',
-    theme: PremiumTheme.darkTheme,
-    darkTheme: PremiumTheme.darkTheme,
-    themeMode: ThemeMode.dark,
-    home: const StartupPage(),
+  State<MobileApp> createState() => _MobileAppState();
+}
+
+class _MobileAppState extends State<MobileApp> with WidgetsBindingObserver {
+  late final CallController _callController;
+  late final VoiceRoomController _voiceRoomController;
+  late final bool _ownsCallController;
+  late final bool _ownsVoiceController;
+  StreamSubscription<User?>? _authSub;
+  Timer? _firebaseWaitTimer;
+  int _firebaseWaitTicks = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsCallController = widget.callController == null;
+    _ownsVoiceController = widget.voiceRoomController == null;
+    _callController =
+        widget.callController ??
+        CallController(
+          hasExternalActiveVoice: () => _voiceRoomController.isInRoom,
+        );
+    _voiceRoomController =
+        widget.voiceRoomController ??
+        VoiceRoomController(
+          hasExternalActiveCall: () => _callController.hasCall,
+        );
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(AppSettingsStore.shared.load());
+    AppSettingsStore.shared.addListener(_handleSettingsChanged);
+    _tryAttachAuthListener();
+  }
+
+  void _handleSettingsChanged() {
+    if (!mounted) return;
+    unawaited(
+      PushNotificationService.shared.setEnabled(
+        AppSettingsStore.shared.inAppNotificationsEnabled,
+      ),
+    );
+  }
+
+  void _tryAttachAuthListener() {
+    if (_authSub != null) {
+      return;
+    }
+    if (Firebase.apps.isEmpty) {
+      _firebaseWaitTimer ??= Timer.periodic(
+        const Duration(milliseconds: 250),
+        (timer) {
+          _firebaseWaitTicks += 1;
+          if (!mounted || Firebase.apps.isNotEmpty || _firebaseWaitTicks >= 240) {
+            timer.cancel();
+            _firebaseWaitTimer = null;
+            if (mounted && Firebase.apps.isNotEmpty) {
+              _subscribeAuth();
+            }
+          }
+        },
+      );
+      return;
+    }
+    _subscribeAuth();
+  }
+
+  void _subscribeAuth() {
+    if (_authSub != null || Firebase.apps.isEmpty) {
+      return;
+    }
+    try {
+      final auth = FirebaseAuth.instance;
+      _handleAuthUser(auth.currentUser);
+      _authSub = auth.authStateChanges().listen(
+        _handleAuthUser,
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Keep app startup resilient if FirebaseAuth is unavailable in tests.
+    }
+  }
+
+  void _handleAuthUser(User? user) {
+    if (!mounted) {
+      return;
+    }
+    if (user != null && user.emailVerified) {
+      _callController.bindUser(user.uid);
+      _voiceRoomController.bindUser(user.uid);
+      unawaited(PushNotificationService.shared.initialize());
+      unawaited(PushNotificationService.shared.login(user.uid));
+      unawaited(
+        PushNotificationService.shared.setEnabled(
+          AppSettingsStore.shared.inAppNotificationsEnabled,
+        ),
+      );
+    } else {
+      unawaited(_callController.unbindUser());
+      unawaited(_voiceRoomController.unbindUser());
+      unawaited(PushNotificationService.shared.logout());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _callController.handleLifecycleState(state);
+    _voiceRoomController.handleLifecycleState(state);
+  }
+
+  @override
+  void dispose() {
+    AppSettingsStore.shared.removeListener(_handleSettingsChanged);
+    _firebaseWaitTimer?.cancel();
+    _firebaseWaitTimer = null;
+    unawaited(_authSub?.cancel());
+    _authSub = null;
+    WidgetsBinding.instance.removeObserver(this);
+    if (_ownsCallController) {
+      _callController.dispose();
+    }
+    if (_ownsVoiceController) {
+      _voiceRoomController.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => CallScope(
+    controller: _callController,
+    child: VoiceRoomScope(
+      controller: _voiceRoomController,
+      child: MaterialApp(
+        title: 'Enano',
+        theme: PremiumTheme.darkTheme,
+        darkTheme: PremiumTheme.darkTheme,
+        themeMode: ThemeMode.dark,
+        builder: (context, child) => CallOverlayHost(
+          controller: _callController,
+          child: VoiceRoomOverlayHost(
+            controller: _voiceRoomController,
+            child: child ?? const SizedBox.shrink(),
+          ),
+        ),
+        home: const StartupPage(),
+      ),
+    ),
   );
 }
 

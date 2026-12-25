@@ -65,5 +65,40 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, screenShareChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startMediaProjectionService" -> {
+                        try {
+                            val intent = Intent(this, MediaProjectionService::class.java)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(intent)
+                            } else {
+                                startService(intent)
+                            }
+                            result.success(true)
+                        } catch (_: SecurityException) {
+                            result.success(false)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "stopMediaProjectionService" -> {
+                        try {
+                            val intent = Intent(this, MediaProjectionService::class.java)
+                            stopService(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    companion object {
+        private const val screenShareChannelName = "com.nerooo58.mobileapp/screen_share"
     }
 }

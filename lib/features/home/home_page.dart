@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../core/theme/premium_theme.dart';
+import '../calls/call_controller.dart';
 import '../chat/chat_model.dart';
 import '../chat/chat_page.dart';
 import '../chat/chat_repository.dart';
@@ -13,10 +14,17 @@ import '../chat/presence_model.dart';
 import '../friends/friends_model.dart';
 import '../friends/friends_pages.dart';
 import '../friends/friends_repository.dart';
+import '../profile/app_settings_store.dart';
 import '../profile/profile_image.dart';
 import '../profile/profile_model.dart';
 import '../profile/profile_pages.dart';
 import '../profile/profile_repository.dart';
+import '../servers/server_model.dart';
+import '../servers/server_page.dart';
+import '../servers/server_repository.dart';
+import '../servers/server_sheets.dart';
+import '../servers/server_widgets.dart';
+import '../voice/voice_room_controller.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -28,6 +36,7 @@ class HomePage extends StatefulWidget {
     this.friendsRepository,
     this.chatRepository,
     this.presenceRepository,
+    this.serverRepository,
     this.versionLoader,
     this.nowProvider,
     super.key,
@@ -41,6 +50,7 @@ class HomePage extends StatefulWidget {
   final FriendsDataSource? friendsRepository;
   final ChatDataSource? chatRepository;
   final PresenceDataSource? presenceRepository;
+  final ServerDataSource? serverRepository;
   final Future<String> Function()? versionLoader;
   final DateTime Function()? nowProvider;
 
@@ -54,10 +64,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final FriendsDataSource _friendsRepository;
   late final ChatDataSource _chatRepository;
   late final PresenceDataSource _presenceRepository;
+  late final ServerDataSource _serverRepository;
   late final PresenceHeartbeatController _presenceHeartbeat;
+  late final AppSettingsStore _settingsStore;
 
   StreamSubscription<ProfileRecord?>? _profileSubscription;
   StreamSubscription<List<ChatThreadPreview>>? _threadsSubscription;
+  StreamSubscription<List<ServerRecord>>? _serversSubscription;
 
   ProfileRecord? _profile;
   bool _profileLoading = true;
@@ -68,7 +81,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _threadsLoading = true;
   String? _threadsError;
 
+  List<ServerRecord> _servers = const <ServerRecord>[];
+
   late String _appVersion;
+  bool _lastShowOnlineStatus = true;
 
   @override
   void initState() {
@@ -78,15 +94,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _friendsRepository = widget.friendsRepository ?? FriendsRepository();
     _chatRepository = widget.chatRepository ?? ChatRepository();
     _presenceRepository = widget.presenceRepository ?? PresenceRepository();
+    _serverRepository = widget.serverRepository ?? ServerRepository();
+    _settingsStore = AppSettingsStore.shared;
+    _lastShowOnlineStatus = _settingsStore.showOnlineStatus;
+    _settingsStore.addListener(_handleAppSettingsChanged);
     _presenceHeartbeat = PresenceHeartbeatController(
       repository: _presenceRepository,
+      isOnlineVisibilityEnabled: () => _settingsStore.showOnlineStatus,
     );
     _appVersion = widget.version;
     _subscribeProfile();
     _subscribeThreads();
-    _presenceHeartbeat.start(widget.uid);
+    _subscribeServers();
+    if (_settingsStore.isLoaded) {
+      _presenceHeartbeat.start(widget.uid);
+    } else {
+      unawaited(_startPresenceAfterSettingsLoad());
+    }
     unawaited(_loadIncomingRequestCount());
     unawaited(_loadAppVersion());
+  }
+
+  Future<void> _startPresenceAfterSettingsLoad() async {
+    await _settingsStore.load();
+    if (!mounted) return;
+    _lastShowOnlineStatus = _settingsStore.showOnlineStatus;
+    _presenceHeartbeat.start(widget.uid);
+  }
+
+  void _handleAppSettingsChanged() {
+    final nextOnline = _settingsStore.showOnlineStatus;
+    if (nextOnline == _lastShowOnlineStatus) return;
+    _lastShowOnlineStatus = nextOnline;
+    _presenceHeartbeat.setOnlineVisibility(nextOnline);
   }
 
   @override
@@ -105,8 +145,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _threads = const <ChatThreadPreview>[];
       _threadsLoading = true;
       _threadsError = null;
+      _servers = const <ServerRecord>[];
       _subscribeProfile();
       _subscribeThreads();
+      _subscribeServers();
       _presenceHeartbeat.start(widget.uid);
       unawaited(_loadIncomingRequestCount());
     }
@@ -115,10 +157,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _settingsStore.removeListener(_handleAppSettingsChanged);
     _profileSubscription?.cancel();
     _threadsSubscription?.cancel();
+    _serversSubscription?.cancel();
     _presenceHeartbeat.dispose();
     super.dispose();
+  }
+
+  void _subscribeServers() {
+    _serversSubscription?.cancel();
+    _serversSubscription = _serverRepository
+        .watchUserServers(widget.uid)
+        .listen(
+          (servers) {
+            if (!mounted) return;
+            setState(() => _servers = servers);
+          },
+          onError: (_) {},
+        );
   }
 
   void _subscribeThreads() {
@@ -228,18 +285,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  void _showComingSoon() {
+  Future<void> _openCreateServer() async {
     _closeDrawerIfOpen();
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('Yakında'),
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 2),
+    final created = await showCreateServerSheet(
+      context: context,
+      ownerUid: widget.uid,
+      repository: _serverRepository,
+    );
+    if (!mounted || created == null) return;
+    _openServerWorkspace(created);
+  }
+
+  Future<void> _openJoinServer() async {
+    _closeDrawerIfOpen();
+    final joined = await showJoinServerSheet(
+      context: context,
+      currentUid: widget.uid,
+      repository: _serverRepository,
+    );
+    if (!mounted || joined == null) return;
+    _openServerWorkspace(joined);
+  }
+
+  void _openServerWorkspace(ServerRecord server) {
+    _closeDrawerIfOpen();
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ServerWorkspacePage(
+            currentUid: widget.uid,
+            initialServer: server,
+            currentProfile: _profile,
+            serverRepository: _serverRepository,
+            nowProvider: widget.nowProvider,
+          ),
         ),
-      );
+      ),
+    );
   }
 
   Future<void> _openProfileEdit() async {
@@ -352,6 +434,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           uid: widget.uid,
           email: widget.email,
           onSignOut: _signOut,
+          profileRepository: _repository,
+          friendsRepository: _friendsRepository,
+          settingsStore: _settingsStore,
         ),
       ),
     );
@@ -359,11 +444,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _signOut() async {
     _closeDrawerIfOpen();
+    final callController = CallScope.maybeOf(context);
+    final voiceController = VoiceRoomScope.maybeOf(context);
     await _presenceHeartbeat.stopAndGoOffline();
+    if (callController != null) {
+      await callController.unbindUser();
+    }
+    if (voiceController != null) {
+      await voiceController.unbindUser();
+    }
     _friendsRepository.clearCache();
     FriendsRepository.clearSharedCache();
     _chatRepository.clearCache();
     ChatRepository.clearSharedCache();
+    _serverRepository.clearCache();
+    ServerRepository.clearSharedCache();
     await widget.onSignOut();
   }
 
@@ -372,13 +467,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final isTablet = MediaQuery.sizeOf(context).shortestSide >= 600;
     final sidePanel = _NavigationPanel(
       profile: _profile,
+      servers: _servers,
       isLoading: _profileLoading,
       hasError: _profileHasError,
       version: _appVersion,
       isDocked: isTablet,
       onChatsPressed: _closeDrawerIfOpen,
       onAddFriendPressed: () => unawaited(_openFriends()),
-      onCreateServerPressed: _showComingSoon,
+      onCreateServerPressed: () => unawaited(_openCreateServer()),
+      onJoinServerPressed: () => unawaited(_openJoinServer()),
+      onOpenServerPressed: _openServerWorkspace,
       onEditProfilePressed: _openProfileEdit,
       onSignOutPressed: _signOut,
     );
@@ -428,7 +526,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       onNotificationsPressed: () =>
                           unawaited(_openNotifications()),
                       onAddFriendPressed: () => unawaited(_openFriends()),
-                      onCreateServerPressed: _showComingSoon,
+                      onCreateServerPressed: () => unawaited(_openCreateServer()),
                       onSettingsPressed: _openSettings,
                       onOpenThread: (preview) => _openChatWithPeer(preview.peer),
                       onRefreshThreads: _refreshThreads,
@@ -450,7 +548,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onNewChatPressed: _openNewChatPicker,
                 onNotificationsPressed: () => unawaited(_openNotifications()),
                 onAddFriendPressed: () => unawaited(_openFriends()),
-                onCreateServerPressed: _showComingSoon,
+                onCreateServerPressed: () => unawaited(_openCreateServer()),
                 onSettingsPressed: _openSettings,
                 onOpenThread: (preview) => _openChatWithPeer(preview.peer),
                 onRefreshThreads: _refreshThreads,
@@ -1258,6 +1356,7 @@ class _HomeCircleButton extends StatelessWidget {
 class _NavigationPanel extends StatelessWidget {
   const _NavigationPanel({
     required this.profile,
+    required this.servers,
     required this.isLoading,
     required this.hasError,
     required this.version,
@@ -1265,11 +1364,14 @@ class _NavigationPanel extends StatelessWidget {
     required this.onChatsPressed,
     required this.onAddFriendPressed,
     required this.onCreateServerPressed,
+    required this.onJoinServerPressed,
+    required this.onOpenServerPressed,
     required this.onEditProfilePressed,
     required this.onSignOutPressed,
   });
 
   final ProfileRecord? profile;
+  final List<ServerRecord> servers;
   final bool isLoading;
   final bool hasError;
   final String version;
@@ -1277,6 +1379,8 @@ class _NavigationPanel extends StatelessWidget {
   final VoidCallback onChatsPressed;
   final VoidCallback onAddFriendPressed;
   final VoidCallback onCreateServerPressed;
+  final VoidCallback onJoinServerPressed;
+  final ValueChanged<ServerRecord> onOpenServerPressed;
   final VoidCallback onEditProfilePressed;
   final VoidCallback onSignOutPressed;
 
@@ -1299,10 +1403,92 @@ class _NavigationPanel extends StatelessWidget {
                     key: const Key('drawer-chats-button'),
                     onPressed: onChatsPressed,
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 24),
                   const _PanelHeading('SUNUCULAR VE GRUPLAR'),
-                  const Expanded(child: _EmptyServersState()),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
+                  if (servers.isEmpty)
+                    const Expanded(child: _EmptyServersState())
+                  else
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final server in servers)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Material(
+                                color: const Color(0xA6191E36),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  side: const BorderSide(
+                                    color: Color(0x28FFFFFF),
+                                  ),
+                                ),
+                                child: InkWell(
+                                  key: Key('drawer-server-${server.id}'),
+                                  onTap: () => onOpenServerPressed(server),
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 9,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        ServerIconBadge(
+                                          iconKey: server.iconKey,
+                                          colorKey: server.colorKey,
+                                          size: 36,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                server.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Color(0xFFF4F5FF),
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              Text(
+                                                '${server.memberCount} üye',
+                                                style: const TextStyle(
+                                                  color: PremiumTheme.mutedText,
+                                                  fontSize: 11,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.chevron_right_rounded,
+                                          size: 18,
+                                          color: PremiumTheme.mutedText,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  _DrawerActionButton(
+                    key: const Key('drawer-join-server-button'),
+                    icon: Icons.link_rounded,
+                    iconColor: PremiumTheme.cyan,
+                    label: 'Davet Kodu ile Katıl',
+                    onPressed: onJoinServerPressed,
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
@@ -1565,6 +1751,7 @@ class _ProfileIdentityTile extends StatelessWidget {
               pattern:
                   profile?.avatarPattern ?? ProfileAvatarCatalog.defaultPattern,
               badge: profile?.profileBadge ?? ProfileAvatarCatalog.defaultBadge,
+              photoUrl: profile?.photoUrl,
               size: 46,
               circular: true,
             ),

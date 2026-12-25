@@ -1607,6 +1607,7 @@ class _PersonRow extends StatelessWidget {
               background: profile.avatarBackground,
               pattern: profile.avatarPattern,
               badge: profile.profileBadge,
+              photoUrl: profile.photoUrl,
               size: 46,
               circular: true,
             ),

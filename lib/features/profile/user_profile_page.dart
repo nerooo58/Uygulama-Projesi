@@ -466,6 +466,7 @@ class _UserProfilePageState extends State<UserProfilePage> {
           ProfileBanner(
             background: _profile.avatarBackground,
             pattern: _profile.avatarPattern,
+            bannerUrl: _profile.bannerUrl,
             height: 118,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
           ),

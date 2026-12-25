@@ -17,6 +17,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -850,19 +851,190 @@ test('server membership and role permissions gate channels, messages, roles, and
   await assertSucceeds(deleteDoc(doc(aliceDb, 'servers', 's1', 'roles', 'unused')));
 });
 
-test('server creation requires an atomic owner membership', async () => {
+test('server creation requires an atomic owner membership and serverQuota slot', async () => {
   const database = verified('alice').firestore();
   const batch = writeBatch(database);
   batch.set(doc(database, 'servers', 'new-server'), {
-    ownerUid: 'alice', name: 'Emulator server', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    ownerUid: 'alice',
+    name: 'Emulator server',
+    iconKey: 'controller',
+    colorKey: 'cyan',
+    memberCount: 1,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
   batch.set(doc(database, 'servers', 'new-server', 'members', 'alice'), {
     uid: 'alice', roleId: 'owner', joinedAt: serverTimestamp(),
+  });
+  batch.set(doc(database, 'users', 'alice', 'serverQuota', 'summary'), {
+    uid: 'alice',
+    createdServerIds: ['new-server'],
+    updatedAt: serverTimestamp(),
   });
   await assertSucceeds(batch.commit());
   await assertFails(setDoc(doc(verified('bob').firestore(), 'servers', 'orphan-server'), {
     ownerUid: 'bob', name: 'No member', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   }));
+});
+
+test('server quota caps created servers at 3 per user and enforces 24h public invite join/revoke', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const future24h = Timestamp.fromDate(new Date(Date.now() + 23 * 60 * 60 * 1000));
+  const future48h = Timestamp.fromDate(new Date(Date.now() + 48 * 60 * 60 * 1000));
+  const pastTime = Timestamp.fromDate(new Date(Date.now() - 60 * 1000));
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'users', 'alice', 'serverQuota', 'summary'), {
+      uid: 'alice',
+      createdServerIds: ['srv-1', 'srv-2', 'srv-3'],
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-1'), {
+      ownerUid: 'alice', name: 'Gece Takımı', iconKey: 'controller', colorKey: 'cyan', memberCount: 1,
+      createdAt: timestamp, updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-1', 'members', 'alice'), {
+      uid: 'alice', roleId: 'owner', joinedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-1', 'roles', 'member'), {
+      name: 'Üye', colorKey: 'cyan', priority: 1, permissions: ['viewChannels', 'sendMessages'],
+      createdByUid: 'alice', createdAt: timestamp, updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-1', 'roles', 'mod'), {
+      name: 'Mod', colorKey: 'violet', priority: 10, permissions: ['viewChannels', 'sendMessages', 'pinMessages', 'manageServer'],
+      createdByUid: 'alice', createdAt: timestamp, updatedAt: timestamp,
+    });
+  });
+
+  // 4th server creation must be rejected.
+  const overflowBatch = writeBatch(aliceDb);
+  overflowBatch.set(doc(aliceDb, 'servers', 'srv-4'), {
+    ownerUid: 'alice', name: 'Fourth', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  overflowBatch.set(doc(aliceDb, 'servers', 'srv-4', 'members', 'alice'), {
+    uid: 'alice', roleId: 'owner', joinedAt: serverTimestamp(),
+  });
+  overflowBatch.set(doc(aliceDb, 'users', 'alice', 'serverQuota', 'summary'), {
+    uid: 'alice', createdServerIds: ['srv-1', 'srv-2', 'srv-3', 'srv-4'], updatedAt: serverTimestamp(),
+  });
+  await assertFails(overflowBatch.commit());
+
+  // Listing serverInvites or serverQuota is forbidden.
+  await assertFails(getDocs(collection(bobDb, 'serverInvites')));
+  await assertFails(getDocs(collection(aliceDb, 'users', 'alice', 'serverQuota')));
+
+  // Invite longer than 25h is rejected.
+  await assertFails(setDoc(doc(aliceDb, 'serverInvites', 'LONG9999'), {
+    code: 'LONG9999', serverId: 'srv-1', inviteId: 'inv-long', serverName: 'Gece Takımı',
+    roleId: 'member', createdByUid: 'alice', expiresAt: future48h, revoked: false, createdAt: serverTimestamp(),
+  }));
+
+  // Valid 24h invite allows non-member single-doc get and atomic join.
+  await assertSucceeds(setDoc(doc(aliceDb, 'serverInvites', 'JOIN2026'), {
+    code: 'JOIN2026', serverId: 'srv-1', inviteId: 'inv-1', serverName: 'Gece Takımı',
+    iconKey: 'controller', colorKey: 'cyan', memberCount: 1,
+    roleId: 'member', createdByUid: 'alice', expiresAt: future24h, revoked: false, createdAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(doc(bobDb, 'serverInvites', 'JOIN2026')));
+
+  const joinBatch = writeBatch(bobDb);
+  joinBatch.set(doc(bobDb, 'servers', 'srv-1', 'members', 'bob'), {
+    uid: 'bob', roleId: 'member', inviteCode: 'JOIN2026', joinedAt: serverTimestamp(),
+  });
+  joinBatch.update(doc(bobDb, 'servers', 'srv-1'), {
+    memberCount: 2, updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(joinBatch.commit());
+
+  // Expired or revoked invite cannot be used by cara.
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'serverInvites', 'EXP2026'), {
+      code: 'EXP2026', serverId: 'srv-1', inviteId: 'inv-exp', serverName: 'Gece Takımı',
+      roleId: 'member', createdByUid: 'alice', expiresAt: pastTime, revoked: false, createdAt: timestamp,
+    });
+  });
+  const caraDb = verified('cara').firestore();
+  await assertFails(setDoc(doc(caraDb, 'servers', 'srv-1', 'members', 'cara'), {
+    uid: 'cara', roleId: 'member', inviteCode: 'EXP2026', joinedAt: serverTimestamp(),
+  }));
+
+  // Read-only channel denies posting by regular member, allows owner.
+  await assertSucceeds(setDoc(doc(aliceDb, 'servers', 'srv-1', 'channels', 'duyuru'), {
+    name: 'duyuru', type: 'text', order: 1, accessMode: 'readonly', allowedRoleIds: [],
+    slowmodeSeconds: 15, retentionSeconds: 3600,
+    createdByUid: 'alice', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(bobDb, 'servers', 'srv-1', 'channels', 'duyuru', 'messages', 'm1'), {
+    senderUid: 'bob', text: 'Forbidden post', createdAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(aliceDb, 'servers', 'srv-1', 'channels', 'duyuru', 'messages', 'm1'), {
+    senderUid: 'alice', text: 'Allowed announcement', createdAt: serverTimestamp(),
+  }));
+
+  // Expired channel message can be cleaned up by another member.
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'servers', 'srv-1', 'channels', 'duyuru', 'messages', 'expired-m'), {
+      senderUid: 'alice', text: 'Old', createdAt: timestamp, expiresAt: pastTime, pinned: false,
+    });
+  });
+  await assertSucceeds(deleteDoc(doc(bobDb, 'servers', 'srv-1', 'channels', 'duyuru', 'messages', 'expired-m')));
+
+  // Atomic ownership transfer when owner leaves.
+  const transferBatch = writeBatch(aliceDb);
+  transferBatch.update(doc(aliceDb, 'servers', 'srv-1', 'members', 'bob'), {
+    roleId: 'owner',
+  });
+  transferBatch.delete(doc(aliceDb, 'servers', 'srv-1', 'members', 'alice'));
+  transferBatch.update(doc(aliceDb, 'servers', 'srv-1'), {
+    ownerUid: 'bob', memberCount: 1, updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(transferBatch.commit());
+});
+
+test('DM supports retention, slowmode, pinning, and expired message cleanup', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const futureExpiry = Timestamp.fromDate(new Date(Date.now() + 3600 * 1000));
+  const pastExpiry = Timestamp.fromDate(new Date(Date.now() - 60 * 1000));
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'friendships', 'alice', 'relationships', 'bob'), {
+      memberUids: ['alice', 'bob'], requesterUid: 'alice', recipientUid: 'bob',
+      status: 'accepted', createdAt: timestamp, updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'directConversations', 'alice', 'threads', 'bob'), {
+      memberUids: ['alice', 'bob'], createdByUid: 'alice',
+      createdAt: timestamp, updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'old-exp'), {
+      senderUid: 'alice', text: 'Expired DM', createdAt: timestamp, expiresAt: pastExpiry, pinned: false,
+    });
+  });
+
+  // Update slowmode + retention with valid values; reject invalid slowmode.
+  await assertSucceeds(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob'), {
+    slowmodeSeconds: 15, retentionSeconds: 86400, updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob'), {
+    slowmodeSeconds: 7, retentionSeconds: 86400, updatedAt: serverTimestamp(),
+  }));
+
+  // Send message with future expiresAt and pin it.
+  await assertSucceeds(setDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'dm-1'), {
+    senderUid: 'alice', text: 'Pinned note', createdAt: serverTimestamp(), expiresAt: futureExpiry, pinned: false,
+  }));
+  await assertSucceeds(updateDoc(doc(bobDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'dm-1'), {
+    pinned: true,
+  }));
+  await assertSucceeds(updateDoc(doc(bobDb, 'directConversations', 'alice', 'threads', 'bob'), {
+    pinnedMessageId: 'dm-1', pinnedMessageText: 'Pinned note', pinnedByUid: 'bob', pinnedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+
+  // Expired DM can be deleted by the other participant.
+  await assertSucceeds(deleteDoc(doc(bobDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'old-exp')));
 });
 
 test('notification tokens are private to the owning verified UID', async () => {
@@ -899,6 +1071,539 @@ test('reports can be created and read only by their verified reporter, then are 
   }));
   await assertFails(setDoc(doc(aliceDb, 'reports', 'self-report'), {
     reporterUid: 'alice', subjectUid: 'alice', category: 'other', details: 'invalid',
+    createdAt: serverTimestamp(),
+  }));
+});
+
+test('calls enforce friends-only unblocked creation, participant access, lifecycle transitions, and ICE candidate scoping', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const malloryDb = verified('mallory').firestore();
+
+  // Seed accepted friendship between alice and bob; mallory is not a friend.
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'friendships', 'alice', 'relationships', 'bob'), {
+      memberUids: ['alice', 'bob'],
+      requesterUid: 'alice',
+      receiverUid: 'bob',
+      status: 'accepted',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'friendships', 'alice', 'relationships', 'cara'), {
+      memberUids: ['alice', 'cara'],
+      requesterUid: 'alice',
+      receiverUid: 'cara',
+      status: 'accepted',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'users', 'cara', 'blockedUsers', 'alice'), {
+      uid: 'alice',
+      createdAt: timestamp,
+    });
+  });
+
+  // Reading non-existent call doc must not fail with permission-denied.
+  await assertSucceeds(getDoc(doc(aliceDb, 'calls', 'does-not-exist')));
+
+  // Non-friends and blocked pairs cannot create calls.
+  await assertFails(setDoc(doc(aliceDb, 'calls', 'bad-nonfriend'), {
+    memberUids: ['alice', 'mallory'],
+    callerUid: 'alice',
+    calleeUid: 'mallory',
+    callType: 'audio',
+    status: 'ringing',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, 'calls', 'bad-blocked'), {
+    memberUids: ['alice', 'cara'],
+    callerUid: 'alice',
+    calleeUid: 'cara',
+    callType: 'audio',
+    status: 'ringing',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Unsorted memberUids or non-ringing initial status are denied.
+  await assertFails(setDoc(doc(aliceDb, 'calls', 'bad-unsorted'), {
+    memberUids: ['bob', 'alice'],
+    callerUid: 'alice',
+    calleeUid: 'bob',
+    callType: 'video',
+    status: 'ringing',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, 'calls', 'bad-status'), {
+    memberUids: ['alice', 'bob'],
+    callerUid: 'alice',
+    calleeUid: 'bob',
+    callType: 'audio',
+    status: 'accepted',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Valid ringing call with offer succeeds for accepted unblocked friends.
+  const callRefAlice = doc(aliceDb, 'calls', 'call-1');
+  await assertSucceeds(setDoc(callRefAlice, {
+    memberUids: ['alice', 'bob'],
+    callerUid: 'alice',
+    calleeUid: 'bob',
+    callType: 'video',
+    status: 'ringing',
+    offer: { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' },
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Outsider cannot read or list calls; participants can list their own calls.
+  await assertFails(getDoc(doc(malloryDb, 'calls', 'call-1')));
+  await assertSucceeds(getDocs(query(collection(bobDb, 'calls'), where('memberUids', 'array-contains', 'bob'), where('status', '==', 'ringing'))));
+  await assertFails(getDocs(query(collection(malloryDb, 'calls'), where('memberUids', 'array-contains', 'alice'))));
+
+  // Caller cannot accept own call.
+  await assertFails(updateDoc(callRefAlice, {
+    status: 'accepted',
+    updatedAt: serverTimestamp(),
+  }));
+
+  // ICE candidates are owner-write, participant-read, outsider-denied.
+  await assertSucceeds(setDoc(doc(aliceDb, 'calls', 'call-1', 'callerCandidates', 'c1'), {
+    senderUid: 'alice',
+    memberUids: ['alice', 'bob'],
+    candidate: 'candidate:1 1 UDP 2122252543 192.0.2.1 54400 typ host',
+    sdpMid: '0',
+    sdpMLineIndex: 0,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(bobDb, 'calls', 'call-1', 'callerCandidates', 'c2'), {
+    senderUid: 'bob',
+    memberUids: ['alice', 'bob'],
+    candidate: 'candidate:forged',
+    createdAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDocs(query(collection(bobDb, 'calls', 'call-1', 'callerCandidates'), where('memberUids', 'array-contains', 'bob'))));
+  await assertFails(getDocs(query(collection(malloryDb, 'calls', 'call-1', 'callerCandidates'), where('memberUids', 'array-contains', 'alice'))));
+
+  // Callee accepts call with answer SDP and adds callee candidate.
+  await assertSucceeds(updateDoc(doc(bobDb, 'calls', 'call-1'), {
+    status: 'accepted',
+    answer: { type: 'answer', sdp: 'v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\n' },
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(bobDb, 'calls', 'call-1', 'calleeCandidates', 'cc1'), {
+    senderUid: 'bob',
+    memberUids: ['alice', 'bob'],
+    candidate: 'candidate:2 1 UDP 2122252543 192.0.2.2 54401 typ host',
+    sdpMid: '0',
+    sdpMLineIndex: 0,
+    createdAt: serverTimestamp(),
+  }));
+
+  // Participant ends call; terminal state cannot revert.
+  await assertSucceeds(updateDoc(callRefAlice, {
+    status: 'ended',
+    endedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(bobDb, 'calls', 'call-1'), {
+    status: 'accepted',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(deleteDoc(callRefAlice));
+});
+
+test('voice rooms enforce server membership, channel role gating, own participant writes, and endpoint-scoped signals', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const caraDb = verified('cara').firestore();
+  const malloryDb = verified('mallory').firestore();
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'servers', 'srv-voice'), {
+      ownerUid: 'alice',
+      name: 'Ses Sunucusu',
+      iconKey: 'controller',
+      colorKey: 'cyan',
+      memberCount: 3,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'roles', 'member'), {
+      name: 'Üye',
+      colorKey: 'cyan',
+      priority: 1,
+      permissions: ['viewChannels', 'sendMessages'],
+      createdByUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'roles', 'vip'), {
+      name: 'VIP',
+      colorKey: 'violet',
+      priority: 10,
+      permissions: ['viewChannels', 'sendMessages'],
+      createdByUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'members', 'alice'), {
+      uid: 'alice',
+      roleId: 'owner',
+      joinedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'members', 'bob'), {
+      uid: 'bob',
+      roleId: 'vip',
+      joinedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'members', 'cara'), {
+      uid: 'cara',
+      roleId: 'member',
+      joinedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'channels', 'voice-open'), {
+      name: 'Takım Odası 1',
+      type: 'voice',
+      order: 1,
+      accessMode: 'everyone',
+      allowedRoleIds: [],
+      createdByUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'channels', 'voice-vip'), {
+      name: 'VIP Oda',
+      type: 'voice',
+      order: 2,
+      accessMode: 'roles',
+      allowedRoleIds: ['vip'],
+      createdByUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-voice', 'channels', 'text-only'), {
+      name: 'genel',
+      type: 'text',
+      order: 0,
+      accessMode: 'everyone',
+      allowedRoleIds: [],
+      createdByUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+  });
+
+  // Reading non-existent participant or signal doc must not throw permission-denied for verified member.
+  await assertSucceeds(getDoc(doc(aliceDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants', 'nobody')));
+  await assertSucceeds(getDoc(doc(aliceDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals', 'no-sig')));
+
+  // Outsider cannot list voiceParticipants or write to a text channel as voice.
+  await assertFails(getDocs(collection(malloryDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants')));
+  await assertFails(setDoc(doc(aliceDb, 'servers', 'srv-voice', 'channels', 'text-only', 'voiceParticipants', 'alice'), {
+    uid: 'alice',
+    displayName: 'Alice',
+    avatarKey: 'astronaut|cyan|none|none',
+    isMuted: false,
+    isDeafened: false,
+    isVideoOn: false,
+    isScreenSharing: false,
+    isSpeaking: false,
+    joinedAt: serverTimestamp(),
+    lastSeenAt: serverTimestamp(),
+  }));
+
+  // Role-gated voice channel rejects cara (member) and allows bob (vip).
+  await assertFails(setDoc(doc(caraDb, 'servers', 'srv-voice', 'channels', 'voice-vip', 'voiceParticipants', 'cara'), {
+    uid: 'cara',
+    displayName: 'Cara',
+    avatarKey: 'astronaut|cyan|none|none',
+    isMuted: false,
+    isDeafened: false,
+    isVideoOn: false,
+    isScreenSharing: false,
+    isSpeaking: false,
+    joinedAt: serverTimestamp(),
+    lastSeenAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-vip', 'voiceParticipants', 'bob'), {
+    uid: 'bob',
+    displayName: 'Bob',
+    avatarKey: 'astronaut|cyan|none|none',
+    isMuted: false,
+    isDeafened: false,
+    isVideoOn: false,
+    isScreenSharing: false,
+    isSpeaking: false,
+    joinedAt: serverTimestamp(),
+    lastSeenAt: serverTimestamp(),
+  }));
+
+  // Alice and Bob join open voice channel; Bob cannot forge Alice's participant doc.
+  await assertSucceeds(setDoc(doc(aliceDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants', 'alice'), {
+    uid: 'alice',
+    displayName: 'Alice',
+    avatarKey: 'astronaut|cyan|none|none',
+    isMuted: false,
+    isDeafened: false,
+    isVideoOn: false,
+    isScreenSharing: false,
+    isSpeaking: false,
+    joinedAt: serverTimestamp(),
+    lastSeenAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants', 'bob'), {
+    uid: 'bob',
+    displayName: 'Bob',
+    avatarKey: 'astronaut|cyan|none|none',
+    isMuted: false,
+    isDeafened: false,
+    isVideoOn: false,
+    isScreenSharing: false,
+    isSpeaking: false,
+    joinedAt: serverTimestamp(),
+    lastSeenAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants', 'alice'), {
+    uid: 'alice',
+    displayName: 'Forged',
+    isMuted: true,
+    isDeafened: false,
+    isVideoOn: false,
+    isScreenSharing: false,
+    isSpeaking: false,
+    joinedAt: serverTimestamp(),
+    lastSeenAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDocs(collection(caraDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants')));
+
+  // Participant can update mute/heartbeat; non-matching joinedAt is denied.
+  await assertSucceeds(updateDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants', 'bob'), {
+    isMuted: true,
+    isDeafened: true,
+    lastSeenAt: serverTimestamp(),
+  }));
+
+  // Signaling: Alice -> Bob offer succeeds only because both are participants; self-signal or non-participant target fails.
+  const sigRef = doc(aliceDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals', 'sig-1');
+  await assertSucceeds(setDoc(sigRef, {
+    fromUid: 'alice',
+    toUid: 'bob',
+    type: 'offer',
+    payload: { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' },
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals', 'sig-not-in-room'), {
+    fromUid: 'alice',
+    toUid: 'cara',
+    type: 'offer',
+    payload: { type: 'offer', sdp: 'v=0\r\nfake' },
+    createdAt: serverTimestamp(),
+  }));
+
+  // Third member (Cara) and outsider (Mallory) cannot read or list Alice<->Bob signals.
+  await assertFails(getDoc(doc(caraDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals', 'sig-1')));
+  await assertFails(getDocs(collection(caraDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals')));
+  await assertFails(getDocs(query(collection(malloryDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals'), where('toUid', '==', 'bob'))));
+
+  // Bob can read/list his incoming signals, cannot update, can delete after consuming.
+  await assertSucceeds(getDocs(query(collection(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals'), where('toUid', '==', 'bob'))));
+  await assertFails(updateDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals', 'sig-1'), {
+    type: 'answer',
+  }));
+  await assertSucceeds(deleteDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceSignals', 'sig-1')));
+  await assertSucceeds(deleteDoc(doc(bobDb, 'servers', 'srv-voice', 'channels', 'voice-open', 'voiceParticipants', 'bob')));
+});
+
+test('photoQuota enforces daily 15 limit, day rollover reset, and self-only access', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const aliceQuota = doc(aliceDb, 'photoQuota', 'alice');
+
+  // Empty doc get succeeds for owner and fails for others.
+  await assertSucceeds(getDoc(aliceQuota));
+  await assertFails(getDoc(doc(bobDb, 'photoQuota', 'alice')));
+  await assertFails(getDocs(collection(aliceDb, 'photoQuota')));
+
+  // Cannot start at count 2 or invalid dateKey.
+  await assertFails(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: '2026-12-25',
+    count: 2,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: 'today',
+    count: 1,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // First photo starts count at 1, second increments to 2.
+  await assertSucceeds(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: '2026-12-25',
+    count: 1,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: '2026-12-25',
+    count: 2,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Skipping count is rejected.
+  await assertFails(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: '2026-12-25',
+    count: 4,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // At 15/15 on the same day, 16th is rejected; new day resets to 1.
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'photoQuota', 'alice'), {
+      uid: 'alice',
+      dateKey: '2026-12-25',
+      count: 15,
+      updatedAt: timestamp,
+    });
+  });
+  await assertFails(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: '2026-12-25',
+    count: 16,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(aliceQuota, {
+    uid: 'alice',
+    dateKey: '2026-12-26',
+    count: 1,
+    updatedAt: serverTimestamp(),
+  }));
+});
+
+test('DM, channel messages, and publicProfiles validate Cloudinary URLs and 24h image expiry', async () => {
+  const aliceDb = verified('alice').firestore();
+  const validCloudinary = 'https://res.cloudinary.com/demo/image/upload/v1/enano/chat_24h/photo.jpg';
+  const validExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const tooLongExpiresAt = new Date(Date.now() + 30 * 60 * 60 * 1000);
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'friendships', 'alice', 'relationships', 'bob'), {
+      memberUids: ['alice', 'bob'],
+      requesterUid: 'alice',
+      receiverUid: 'bob',
+      status: 'accepted',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'directConversations', 'alice', 'threads', 'bob'), {
+      memberUids: ['alice', 'bob'],
+      lastMessageText: '',
+      lastMessageSenderUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-photo'), {
+      ownerUid: 'alice',
+      name: 'Foto Sunucusu',
+      iconKey: 'controller',
+      colorKey: 'cyan',
+      memberCount: 1,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-photo', 'members', 'alice'), {
+      uid: 'alice',
+      roleId: 'owner',
+      joinedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'servers', 'srv-photo', 'channels', 'general'), {
+      name: 'genel',
+      type: 'text',
+      order: 0,
+      accessMode: 'everyone',
+      allowedRoleIds: [],
+      createdByUid: 'alice',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+  });
+
+  // publicProfiles accepts Cloudinary photoUrl/bannerUrl and rejects non-Cloudinary URLs.
+  const aliceProfile = doc(aliceDb, 'publicProfiles', 'alice');
+  await assertSucceeds(setDoc(aliceProfile, {
+    uid: 'alice',
+    displayName: 'Alice',
+    bio: '',
+    avatarCharacter: 'astronaut',
+    avatarBackground: 'violet',
+    avatarPattern: 'solid',
+    profileBadge: 'none',
+    photoUrl: validCloudinary,
+    bannerUrl: validCloudinary,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(aliceProfile, {
+    photoUrl: 'https://evil.example.com/pic.jpg',
+    updatedAt: serverTimestamp(),
+  }));
+
+  // DM photo message without caption succeeds with valid Cloudinary URL and 24h expiry.
+  await assertSucceeds(setDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'img-ok'), {
+    senderUid: 'alice',
+    text: '',
+    imageUrl: validCloudinary,
+    imageExpiresAt: validExpiresAt,
+    pinned: false,
+    createdAt: serverTimestamp(),
+  }));
+
+  // DM photo message rejects non-Cloudinary URL or >25h expiry or missing imageUrl with empty text.
+  await assertFails(setDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'img-bad-host'), {
+    senderUid: 'alice',
+    text: '',
+    imageUrl: 'https://example.com/photo.jpg',
+    imageExpiresAt: validExpiresAt,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'img-bad-exp'), {
+    senderUid: 'alice',
+    text: '',
+    imageUrl: validCloudinary,
+    imageExpiresAt: tooLongExpiresAt,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'empty-no-img'), {
+    senderUid: 'alice',
+    text: '',
+    createdAt: serverTimestamp(),
+  }));
+
+  // Server channel photo message follows the same strict validation.
+  await assertSucceeds(setDoc(doc(aliceDb, 'servers', 'srv-photo', 'channels', 'general', 'messages', 'ch-img-ok'), {
+    senderUid: 'alice',
+    text: 'Fotoğraf',
+    imageUrl: validCloudinary,
+    imageExpiresAt: validExpiresAt,
+    pinned: false,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, 'servers', 'srv-photo', 'channels', 'general', 'messages', 'ch-img-bad'), {
+    senderUid: 'alice',
+    text: '',
+    imageUrl: 'https://example.com/bad.jpg',
+    imageExpiresAt: validExpiresAt,
     createdAt: serverTimestamp(),
   }));
 });

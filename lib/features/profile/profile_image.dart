@@ -47,6 +47,7 @@ class ProfileBanner extends StatelessWidget {
   const ProfileBanner({
     required this.background,
     required this.pattern,
+    this.bannerUrl,
     this.height = 112,
     this.borderRadius,
     super.key,
@@ -54,6 +55,7 @@ class ProfileBanner extends StatelessWidget {
 
   final String background;
   final String pattern;
+  final String? bannerUrl;
   final double height;
   final BorderRadius? borderRadius;
 
@@ -62,6 +64,7 @@ class ProfileBanner extends StatelessWidget {
     final gradient =
         _profileBackgroundGradients[background] ??
         _profileBackgroundGradients[ProfileAvatarCatalog.defaultBackground]!;
+    final resolvedBannerUrl = bannerUrl?.trim();
     final content = SizedBox(
       height: height,
       width: double.infinity,
@@ -75,6 +78,12 @@ class ProfileBanner extends StatelessWidget {
                 child: CustomPaint(
                   painter: _AvatarPatternPainter(pattern: pattern),
                 ),
+              ),
+            if (resolvedBannerUrl != null && resolvedBannerUrl.isNotEmpty)
+              Image.network(
+                resolvedBannerUrl,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
               ),
             const DecoratedBox(decoration: _bannerScrimDecoration),
           ],
@@ -95,6 +104,7 @@ class ProfileAvatar extends StatelessWidget {
     required this.pattern,
     required this.badge,
     required this.size,
+    this.photoUrl,
     this.circular = false,
     super.key,
   });
@@ -104,6 +114,7 @@ class ProfileAvatar extends StatelessWidget {
   final String pattern;
   final String badge;
   final double size;
+  final String? photoUrl;
   final bool circular;
 
   static const _characters = <String, IconData>{
@@ -133,6 +144,7 @@ class ProfileAvatar extends StatelessWidget {
         _characters[ProfileAvatarCatalog.defaultCharacter]!;
     final badgeIcon = _badges[badge];
     final theme = Theme.of(context);
+    final resolvedPhotoUrl = photoUrl?.trim();
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(circular ? size / 2 : size * .32),
@@ -156,6 +168,12 @@ class ProfileAvatar extends StatelessWidget {
                   color: const Color(0xF0FFFFFF),
                 ),
               ),
+              if (resolvedPhotoUrl != null && resolvedPhotoUrl.isNotEmpty)
+                Image.network(
+                  resolvedPhotoUrl,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
               if (badgeIcon != null)
                 Positioned(
                   right: size * .06,

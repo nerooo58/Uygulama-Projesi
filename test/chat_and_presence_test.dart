@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uygulama_projesi/features/calls/call_controller.dart';
+import 'package:uygulama_projesi/features/calls/call_model.dart';
 import 'package:uygulama_projesi/features/chat/chat_model.dart';
 import 'package:uygulama_projesi/features/chat/chat_page.dart';
 import 'package:uygulama_projesi/features/chat/chat_widgets.dart';
@@ -147,7 +149,10 @@ void main() {
 
     expect(find.text('Çevrimiçi'), findsOneWidget);
     expect(find.byKey(const Key('chat-empty-state')), findsOneWidget);
+    expect(find.byKey(const Key('chat-back-button')), findsOneWidget);
+    expect(find.byKey(const Key('chat-attach-button')), findsOneWidget);
     expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(Opacity), findsNothing);
 
     // Peer typing shows live subtitle and active dots.
     chatRepo.emitTyping(
@@ -189,6 +194,66 @@ void main() {
     expect(find.byKey(const Key('message-action-copy')), findsOneWidget);
     expect(find.byKey(const Key('message-action-edit')), findsOneWidget);
     expect(find.byKey(const Key('message-action-delete')), findsOneWidget);
+  });
+
+  testWidgets('MessageBubble and ChatPage render real single/double receipt ticks without fake state', (
+    tester,
+  ) async {
+    final sentAt = DateTime(2026, 5, 10, 14, 28);
+    final peerMsgAt = DateTime(2026, 5, 10, 14, 27);
+    final readController = StreamController<DateTime?>.broadcast();
+    final chatRepo = _FakeChatRepository(
+      initialMessages: [
+        ChatMessageRecord(
+          id: 'm-mine',
+          senderUid: 'alice',
+          text: 'Hazır mısın?',
+          createdAt: sentAt,
+        ),
+        ChatMessageRecord(
+          id: 'm-peer',
+          senderUid: 'bob',
+          text: 'Selam!',
+          createdAt: peerMsgAt,
+        ),
+      ],
+    );
+    final presenceRepo = _FakePresenceRepository();
+    addTearDown(readController.close);
+    addTearDown(chatRepo.dispose);
+    addTearDown(presenceRepo.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(
+          currentUid: 'alice',
+          peer: bob,
+          chatRepository: chatRepo,
+          presenceRepository: presenceRepo,
+          peerLastReadAtStream: readController.stream,
+          nowProvider: () => baseNow,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Unread outgoing message -> single grey tick, incoming -> no ticks.
+    expect(find.byKey(const Key('msg-sent-receipt-m-mine')), findsOneWidget);
+    expect(find.byKey(const Key('msg-read-receipt-m-mine')), findsNothing);
+    expect(find.byKey(const Key('msg-sent-receipt-m-peer')), findsNothing);
+    expect(find.byKey(const Key('msg-read-receipt-m-peer')), findsNothing);
+
+    // Peer read timestamp BEFORE message createdAt must stay single tick.
+    readController.add(sentAt.subtract(const Duration(seconds: 5)));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('msg-sent-receipt-m-mine')), findsOneWidget);
+    expect(find.byKey(const Key('msg-read-receipt-m-mine')), findsNothing);
+
+    // Peer read timestamp >= message createdAt upgrades to cyan double tick.
+    readController.add(sentAt);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('msg-sent-receipt-m-mine')), findsNothing);
+    expect(find.byKey(const Key('msg-read-receipt-m-mine')), findsOneWidget);
   });
 
   testWidgets('NewChatFriendPickerSheet lists only accepted friends and shows empty state', (
@@ -237,7 +302,7 @@ void main() {
     expect(find.byKey(const Key('new-chat-select-bob')), findsOneWidget);
   });
 
-  testWidgets('ChatPage AppBar fits 360px, call buttons show upcoming notice, and header opens UserProfilePage', (
+  testWidgets('ChatPage AppBar fits 360px, call buttons start audio/video calls, and header opens UserProfilePage', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 800);
@@ -258,8 +323,17 @@ void main() {
         FriendPerson(profile: bob, state: FriendRelationshipState.friends),
       ],
     );
+    final callSignaling = _ChatTestCallSignaling();
+    final callController = CallController(
+      signaling: callSignaling,
+      permissions: const _ChatTestCallPermissions(),
+      mediaEngineFactory: _ChatTestCallEngine.new,
+      clock: () => baseNow,
+    )..bindUser('alice');
     addTearDown(chatRepo.dispose);
     addTearDown(presenceRepo.dispose);
+    addTearDown(callController.dispose);
+    addTearDown(callSignaling.dispose);
 
     const longNamePeer = ProfileRecord(
       uid: 'bob',
@@ -268,13 +342,98 @@ void main() {
     );
 
     await tester.pumpWidget(
+      CallScope(
+        controller: callController,
+        child: MaterialApp(
+          home: ChatPage(
+            currentUid: 'alice',
+            peer: longNamePeer,
+            chatRepository: chatRepo,
+            presenceRepository: presenceRepo,
+            friendsRepository: friendsRepo,
+            nowProvider: () => baseNow,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('chat-back-button')), findsOneWidget);
+    expect(find.byKey(const Key('chat-voice-call-button')), findsOneWidget);
+    expect(find.byKey(const Key('chat-video-call-button')), findsOneWidget);
+    expect(find.byKey(const Key('chat-attach-button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('chat-attach-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('photo-composer-sheet')), findsOneWidget);
+    Navigator.of(
+      tester.element(find.byKey(const Key('photo-composer-sheet'))),
+    ).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('chat-voice-call-button')));
+    await tester.pumpAndSettle();
+    expect(callSignaling.createdTypes, [CallType.audio]);
+    expect(callController.phase, CallPhase.outgoing);
+    await callController.endCall();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('chat-video-call-button')));
+    await tester.pumpAndSettle();
+    expect(callSignaling.createdTypes, [CallType.audio, CallType.video]);
+    expect(callController.phase, CallPhase.outgoing);
+    await callController.endCall();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('chat-peer-profile-button')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(UserProfilePage), findsOneWidget);
+    expect(find.byKey(const Key('profile-report-button')), findsOneWidget);
+  });
+
+  testWidgets('ChatPage tablet layout aligns profile next to back button and fits without overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final chatRepo = _FakeChatRepository(
+      initialMessages: [
+        ChatMessageRecord(
+          id: 'm1',
+          senderUid: 'bob',
+          text: 'Bu akşam maça giriyor muyuz?',
+          createdAt: baseNow.subtract(const Duration(minutes: 4)),
+        ),
+        ChatMessageRecord(
+          id: 'm2',
+          senderUid: 'alice',
+          text: 'Evet, 15 dakikaya hazırım.',
+          createdAt: baseNow.subtract(const Duration(minutes: 3)),
+        ),
+      ],
+    );
+    final presenceRepo = _FakePresenceRepository(
+      initial: PresenceRecord(
+        uid: 'bob',
+        isOnline: true,
+        lastSeenAt: baseNow.subtract(const Duration(seconds: 20)),
+      ),
+    );
+    addTearDown(chatRepo.dispose);
+    addTearDown(presenceRepo.dispose);
+
+    await tester.pumpWidget(
       MaterialApp(
         home: ChatPage(
           currentUid: 'alice',
-          peer: longNamePeer,
+          peer: bob,
           chatRepository: chatRepo,
           presenceRepository: presenceRepo,
-          friendsRepository: friendsRepo,
           nowProvider: () => baseNow,
         ),
       ),
@@ -282,28 +441,84 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.byKey(const Key('chat-voice-call-button')), findsOneWidget);
-    expect(find.byKey(const Key('chat-video-call-button')), findsOneWidget);
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(Opacity), findsNothing);
 
-    await tester.tap(find.byKey(const Key('chat-voice-call-button')));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Sesli arama bir sonraki güncellemede aktif olacak.'),
-      findsOneWidget,
+    final backRect = tester.getRect(find.byKey(const Key('chat-back-button')));
+    final profileRect = tester.getRect(
+      find.byKey(const Key('chat-peer-profile-button')),
+    );
+    final voiceRect = tester.getRect(
+      find.byKey(const Key('chat-voice-call-button')),
     );
 
-    await tester.tap(find.byKey(const Key('chat-video-call-button')));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Görüntülü arama bir sonraki güncellemede aktif olacak.'),
-      findsOneWidget,
-    );
+    // On tablet, profile header sits immediately beside back button (left-aligned).
+    expect(profileRect.left - backRect.right, lessThan(40));
+    expect(voiceRect.left - profileRect.right, greaterThan(200));
 
-    await tester.tap(find.byKey(const Key('chat-peer-profile-button')));
+    // Composer pill stays centered with generous horizontal margins (maxWidth: 860).
+    final inputRect = tester.getRect(
+      find.byKey(const Key('chat-message-input')),
+    );
+    expect(inputRect.width, lessThan(860));
+  });
+
+  testWidgets('ChatPage supports DM retention/slowmode settings, pinning banner, and hides expired messages', (tester) async {
+    final baseNow = DateTime(2026, 6, 1, 12, 0);
+    final chatRepo = _FakeChatRepository(
+      initialMessages: [
+        ChatMessageRecord(
+          id: 'expired-dm',
+          senderUid: 'bob',
+          text: 'Süresi dolmuş DM',
+          createdAt: baseNow.subtract(const Duration(hours: 2)),
+          expiresAt: baseNow.subtract(const Duration(minutes: 5)),
+        ),
+        ChatMessageRecord(
+          id: 'active-dm',
+          senderUid: 'bob',
+          text: 'Kalıcı test mesajı',
+          createdAt: baseNow.subtract(const Duration(minutes: 1)),
+        ),
+      ],
+    );
+    final presenceRepo = _FakePresenceRepository();
+    addTearDown(chatRepo.dispose);
+    addTearDown(presenceRepo.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(
+          currentUid: 'alice',
+          peer: const ProfileRecord(uid: 'bob', displayName: 'Bob'),
+          chatRepository: chatRepo,
+          presenceRepository: presenceRepo,
+          nowProvider: () => baseNow,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.byType(UserProfilePage), findsOneWidget);
-    expect(find.byKey(const Key('profile-report-button')), findsOneWidget);
+
+    expect(find.text('Kalıcı test mesajı'), findsOneWidget);
+    expect(find.text('Süresi dolmuş DM'), findsNothing);
+
+    // Open DM settings sheet and save 24h retention + 15s slowmode.
+    await tester.tap(find.byKey(const Key('chat-settings-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('dm-retention-86400')));
+    await tester.tap(find.byKey(const Key('dm-slowmode-15')));
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    expect(chatRepo.lastRetentionSeconds, 86400);
+    expect(chatRepo.lastSlowmodeSeconds, 15);
+
+    // Long-press active message and pin it -> pinned banner appears.
+    await tester.longPress(find.text('Kalıcı test mesajı'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('message-action-pin')));
+    await tester.pumpAndSettle();
+    expect(chatRepo.lastPinnedMessageId, 'active-dm');
+    expect(find.byKey(const Key('chat-pinned-banner')), findsOneWidget);
   });
 }
 
@@ -329,10 +544,15 @@ class _FakePresenceRepository implements PresenceDataSource {
 }
 
 class _FakeChatRepository implements ChatDataSource {
+  _FakeChatRepository({List<ChatMessageRecord>? initialMessages})
+    : _messages = List<ChatMessageRecord>.of(
+        initialMessages ?? const <ChatMessageRecord>[],
+      );
+
   final _messagesController =
       StreamController<List<ChatMessageRecord>>.broadcast();
   final _typingController = StreamController<ChatTypingRecord?>.broadcast();
-  final List<ChatMessageRecord> _messages = <ChatMessageRecord>[];
+  final List<ChatMessageRecord> _messages;
   final List<String> sentTexts = <String>[];
   Completer<void>? nextSendCompleter;
 
@@ -391,6 +611,9 @@ class _FakeChatRepository implements ChatDataSource {
     required String currentUid,
     required String peerUid,
     required String text,
+    int retentionSeconds = 0,
+    String? imageUrl,
+    DateTime? imageExpiresAt,
   }) async {
     sentTexts.add(text);
     final pending = nextSendCompleter;
@@ -404,6 +627,8 @@ class _FakeChatRepository implements ChatDataSource {
         id: 'm-${_messages.length + 1}',
         senderUid: currentUid,
         text: text,
+        imageUrl: imageUrl,
+        imageExpiresAt: imageExpiresAt,
         createdAt: DateTime(2026, 5, 10, 14, 30),
       ),
     );
@@ -430,6 +655,36 @@ class _FakeChatRepository implements ChatDataSource {
     required String currentUid,
     required String peerUid,
   }) async {}
+
+  int lastSlowmodeSeconds = 0;
+  int lastRetentionSeconds = 0;
+  String? lastPinnedMessageId;
+
+  @override
+  Future<void> updateThreadSettings({
+    required String currentUid,
+    required String peerUid,
+    required int slowmodeSeconds,
+    required int retentionSeconds,
+  }) async {
+    lastSlowmodeSeconds = slowmodeSeconds;
+    lastRetentionSeconds = retentionSeconds;
+  }
+
+  @override
+  Future<void> togglePinMessage({
+    required String currentUid,
+    required String peerUid,
+    ChatMessageRecord? message,
+  }) async {
+    lastPinnedMessageId = message?.id;
+  }
+
+  @override
+  Future<int> purgeExpiredMessages({
+    required String currentUid,
+    required String peerUid,
+  }) async => 0;
 
   @override
   Stream<ChatTypingRecord?> watchTyping({
@@ -509,4 +764,163 @@ class _FakeFriendsPickerSource implements FriendsDataSource {
     required String currentUid,
     required String targetUid,
   }) async {}
+}
+
+class _ChatTestCallPermissions implements CallPermissionService {
+  const _ChatTestCallPermissions();
+
+  @override
+  Future<CallPermissionResult> ensureMicrophone() async =>
+      const CallPermissionResult.ok();
+
+  @override
+  Future<CallPermissionResult> ensureCamera() async =>
+      const CallPermissionResult.ok();
+}
+
+class _ChatTestCallSignaling implements CallSignalingDataSource {
+  final List<CallType> createdTypes = <CallType>[];
+  final _incomingController = StreamController<List<CallRecord>>.broadcast();
+  final _callController = StreamController<CallRecord?>.broadcast();
+  final _iceController =
+      StreamController<List<CallIceCandidateData>>.broadcast();
+
+  Future<void> dispose() async {
+    await _incomingController.close();
+    await _callController.close();
+    await _iceController.close();
+  }
+
+  @override
+  Stream<List<CallRecord>> watchIncomingCalls(String uid) =>
+      _incomingController.stream;
+
+  @override
+  Stream<CallRecord?> watchCall(String callId) => _callController.stream;
+
+  @override
+  Future<CallRecord> createCall({
+    required String callerUid,
+    required String calleeUid,
+    required CallType callType,
+    required CallSessionDescription offer,
+  }) async {
+    createdTypes.add(callType);
+    final members = <String>[callerUid, calleeUid]..sort();
+    return CallRecord(
+      id: 'call-${createdTypes.length}',
+      memberUids: members,
+      callerUid: callerUid,
+      calleeUid: calleeUid,
+      callType: callType,
+      status: CallStatus.ringing,
+      offer: offer,
+    );
+  }
+
+  @override
+  Future<void> updateStatus({
+    required String callId,
+    required CallStatus status,
+    CallSessionDescription? answer,
+  }) async {}
+
+  @override
+  Future<void> updateOffer({
+    required String callId,
+    required CallSessionDescription offer,
+  }) async {}
+
+  @override
+  Future<void> addIceCandidate({
+    required String callId,
+    required List<String> memberUids,
+    required String senderUid,
+    required bool isCaller,
+    required CallIceCandidateData candidate,
+  }) async {}
+
+  @override
+  Stream<List<CallIceCandidateData>> watchIceCandidates({
+    required String callId,
+    required String currentUid,
+    required bool fromCaller,
+  }) => _iceController.stream;
+
+  @override
+  Future<ProfileRecord> loadProfile(String uid) async =>
+      ProfileRecord(uid: uid, displayName: 'Bob');
+}
+
+class _ChatTestCallEngine implements CallMediaEngine {
+  @override
+  bool get hasLocalVideo => false;
+
+  @override
+  bool get hasRemoteVideo => false;
+
+  @override
+  ValueChanged<CallIceCandidateData>? onLocalIceCandidate;
+
+  @override
+  ValueChanged<CallConnectionQuality>? onConnectionQualityChanged;
+
+  @override
+  VoidCallback? onConnected;
+
+  @override
+  VoidCallback? onRemoteMediaChanged;
+
+  @override
+  VoidCallback? onDisconnected;
+
+  @override
+  Future<void> initialize({required bool enableVideo}) async {}
+
+  @override
+  Future<CallSessionDescription> createOffer() async =>
+      const CallSessionDescription(type: 'offer', sdp: 'v=0\r\nfake-offer');
+
+  @override
+  Future<CallSessionDescription> acceptOfferAndCreateAnswer(
+    CallSessionDescription offer,
+  ) async =>
+      const CallSessionDescription(type: 'answer', sdp: 'v=0\r\nfake-answer');
+
+  @override
+  Future<void> applyRemoteAnswer(CallSessionDescription answer) async {}
+
+  @override
+  Future<void> addRemoteIceCandidate(CallIceCandidateData candidate) async {}
+
+  @override
+  Future<void> setMicrophoneMuted(bool muted) async {}
+
+  @override
+  Future<void> setSpeakerphoneOn(bool speakerOn) async {}
+
+  @override
+  Future<bool> setCameraEnabled(bool enabled) async => enabled;
+
+  @override
+  Future<void> switchCamera() async {}
+
+  @override
+  Future<void> startScreenShare() async {}
+
+  @override
+  Future<void> stopScreenShare() async {}
+
+  @override
+  Future<CallConnectionQuality> sampleConnectionQuality() async =>
+      CallConnectionQuality.good;
+
+  @override
+  Widget? buildLocalVideoView({bool mirror = true}) => null;
+
+  @override
+  Widget? buildRemoteVideoView() => null;
+
+  @override
+  Future<void> dispose() async {}
 }

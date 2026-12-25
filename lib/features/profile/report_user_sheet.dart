@@ -89,6 +89,51 @@ class ReportOperationException implements Exception {
   String toString() => diagnosticMessage;
 }
 
+class SubmittedReportRecord {
+  const SubmittedReportRecord({
+    required this.id,
+    required this.subjectUid,
+    required this.category,
+    required this.details,
+    this.createdAt,
+  });
+
+  final String id;
+  final String subjectUid;
+  final String category;
+  final String details;
+  final DateTime? createdAt;
+
+  String get categoryLabel => switch (category) {
+    'harassment' => 'Taciz / Hakaret',
+    'spam' => 'Spam / Dolandırıcılık',
+    'inappropriate' => 'Uygunsuz Profil',
+    'other' => 'Diğer',
+    _ => 'Rapor',
+  };
+
+  static SubmittedReportRecord fromSnapshot(
+    DocumentSnapshot<Map<String, dynamic>> snapshot,
+  ) => fromData(snapshot.id, snapshot.data() ?? const <String, dynamic>{});
+
+  static SubmittedReportRecord fromData(
+    String id,
+    Map<String, dynamic> data,
+  ) => SubmittedReportRecord(
+    id: id,
+    subjectUid: data['subjectUid'] as String? ?? '',
+    category: data['category'] as String? ?? 'other',
+    details: data['details'] as String? ?? '',
+    createdAt: _dateTimeFrom(data['createdAt']),
+  );
+
+  static DateTime? _dateTimeFrom(Object? value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    return null;
+  }
+}
+
 abstract interface class ReportDataSource {
   Future<void> submitReport({
     required String reporterUid,
@@ -98,7 +143,11 @@ abstract interface class ReportDataSource {
   });
 }
 
-class ReportRepository implements ReportDataSource {
+abstract interface class SubmittedReportsDataSource {
+  Future<List<SubmittedReportRecord>> loadSubmittedReports(String reporterUid);
+}
+
+class ReportRepository implements ReportDataSource, SubmittedReportsDataSource {
   ReportRepository({FirebaseFirestore? firestore})
     : _firestore = firestore ?? FirebaseFirestore.instance;
 
@@ -148,6 +197,46 @@ class ReportRepository implements ReportDataSource {
     }
   }
 
+  @override
+  Future<List<SubmittedReportRecord>> loadSubmittedReports(
+    String reporterUid,
+  ) async {
+    if (reporterUid.isEmpty) {
+      throw const ReportOperationException(
+        'Rapor geçmişi yüklenemedi. Kullanıcı bilgisi eksik.',
+        code: 'invalid-argument',
+      );
+    }
+
+    try {
+      final snapshot = await _firestore
+          .collection(FirestorePaths.reports)
+          .where('reporterUid', isEqualTo: reporterUid)
+          .limit(50)
+          .get();
+
+      final records = snapshot.docs
+          .map(SubmittedReportRecord.fromSnapshot)
+          .toList(growable: false);
+      records.sort((a, b) {
+        final left = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final right = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return right.compareTo(left);
+      });
+      return records;
+    } on FirebaseException catch (error) {
+      throw ReportOperationException(
+        _mapReportsReadError(error.code),
+        code: error.code,
+      );
+    } catch (error) {
+      throw ReportOperationException(
+        'Gönderdiğiniz raporlar alınamadı. Lütfen tekrar deneyin.',
+        code: error.runtimeType.toString(),
+      );
+    }
+  }
+
   static String _mapFirestoreError(String code) => switch (code) {
     'permission-denied' =>
       'Rapor gönderme izni reddedildi. Oturumunuzu ve e-posta doğrulamanızı kontrol edin.',
@@ -157,6 +246,17 @@ class ReportRepository implements ReportDataSource {
     'resource-exhausted' =>
       'Çok fazla işlem yapıldı. Lütfen biraz bekleyip tekrar deneyin.',
     _ => 'Rapor gönderilemedi. Lütfen tekrar deneyin.',
+  };
+
+  static String _mapReportsReadError(String code) => switch (code) {
+    'permission-denied' =>
+      'Rapor geçmişi okuma izni reddedildi. Oturumunuzu ve e-posta doğrulamanızı kontrol edin.',
+    'unauthenticated' => 'Raporlarınızı görmek için tekrar giriş yapın.',
+    'unavailable' => 'Bağlantı kurulamadı. Lütfen tekrar deneyin.',
+    'deadline-exceeded' => 'İstek zaman aşımına uğradı. Lütfen tekrar deneyin.',
+    'resource-exhausted' =>
+      'Çok fazla işlem yapıldı. Lütfen biraz bekleyip tekrar deneyin.',
+    _ => 'Gönderdiğiniz raporlar alınamadı. Lütfen tekrar deneyin.',
   };
 }
 

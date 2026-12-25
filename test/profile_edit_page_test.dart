@@ -239,6 +239,10 @@ class _FakeProfileDataSource implements ProfileDataSource {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   }) async {
     saveCalls += 1;
     final plan = ProfileSavePlan.create(
@@ -251,6 +255,10 @@ class _FakeProfileDataSource implements ProfileDataSource {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: photoUrl,
+      bannerUrl: bannerUrl,
+      clearPhotoUrl: clearPhotoUrl,
+      clearBannerUrl: clearBannerUrl,
     );
     lastPlan = plan;
 
@@ -262,6 +270,12 @@ class _FakeProfileDataSource implements ProfileDataSource {
     final updatedChangedAt = plan.shouldRunUsernameBatch
         ? DateTime.now()
         : _profile?.usernameChangedAt;
+    final resolvedPhotoUrl = clearPhotoUrl
+        ? null
+        : (photoUrl ?? _profile?.photoUrl);
+    final resolvedBannerUrl = clearBannerUrl
+        ? null
+        : (bannerUrl ?? _profile?.bannerUrl);
 
     saved = {
       'uid': uid,
@@ -272,6 +286,8 @@ class _FakeProfileDataSource implements ProfileDataSource {
       'avatarBackground': avatarBackground,
       'avatarPattern': avatarPattern,
       'profileBadge': profileBadge,
+      if (clearPhotoUrl || photoUrl != null) 'photoUrl': resolvedPhotoUrl,
+      if (clearBannerUrl || bannerUrl != null) 'bannerUrl': resolvedBannerUrl,
     };
 
     final nextProfile = ProfileRecord(
@@ -283,6 +299,8 @@ class _FakeProfileDataSource implements ProfileDataSource {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: resolvedPhotoUrl,
+      bannerUrl: resolvedBannerUrl,
       usernameChangedAt: updatedChangedAt,
     );
     _profile = nextProfile;

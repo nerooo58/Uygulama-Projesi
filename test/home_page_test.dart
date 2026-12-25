@@ -8,6 +8,7 @@ import 'package:uygulama_projesi/features/friends/friends_model.dart';
 import 'package:uygulama_projesi/features/home/home_page.dart';
 import 'package:uygulama_projesi/features/profile/profile_image.dart';
 import 'package:uygulama_projesi/features/profile/profile_model.dart';
+import 'package:uygulama_projesi/features/servers/server_model.dart';
 
 void main() {
   Widget buildHome({
@@ -16,6 +17,7 @@ void main() {
     _FakeFriendsDataSource? friendsRepository,
     _FakeChatDataSource? chatRepository,
     _FakePresenceDataSource? presenceRepository,
+    _FakeServerDataSource? serverRepository,
     Future<String> Function()? versionLoader,
     DateTime Function()? nowProvider,
     Size size = const Size(412, 915),
@@ -31,6 +33,7 @@ void main() {
         friendsRepository: friendsRepository ?? _FakeFriendsDataSource(),
         chatRepository: chatRepository ?? _FakeChatDataSource(),
         presenceRepository: presenceRepository ?? _FakePresenceDataSource(),
+        serverRepository: serverRepository ?? _FakeServerDataSource(),
         versionLoader: versionLoader ?? () async => '1.2.3',
         nowProvider: nowProvider,
       ),
@@ -61,7 +64,9 @@ void main() {
 
     await tester.tap(find.byKey(const Key('home-create-server-button')));
     await tester.pumpAndSettle();
-    expect(find.text('Yakında'), findsOneWidget);
+    expect(find.byKey(const Key('create-server-name-input')), findsOneWidget);
+    Navigator.of(tester.element(find.byKey(const Key('create-server-name-input')))).pop();
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('home-add-friend-button')));
     await tester.pumpAndSettle();
@@ -354,6 +359,10 @@ class _FakeProfileDataSource implements ProfileDataSource {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   }) async {
     final nextProfile = ProfileRecord(
       uid: uid,
@@ -364,6 +373,8 @@ class _FakeProfileDataSource implements ProfileDataSource {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: clearPhotoUrl ? null : (photoUrl ?? _profile?.photoUrl),
+      bannerUrl: clearBannerUrl ? null : (bannerUrl ?? _profile?.bannerUrl),
       usernameChangedAt: _profile?.usernameChangedAt,
     );
     _profile = nextProfile;
@@ -565,6 +576,9 @@ class _FakeChatDataSource implements ChatDataSource {
     required String currentUid,
     required String peerUid,
     required String text,
+    int retentionSeconds = 0,
+    String? imageUrl,
+    DateTime? imageExpiresAt,
   }) async {}
 
   @override
@@ -589,6 +603,27 @@ class _FakeChatDataSource implements ChatDataSource {
   }) async {}
 
   @override
+  Future<void> updateThreadSettings({
+    required String currentUid,
+    required String peerUid,
+    required int slowmodeSeconds,
+    required int retentionSeconds,
+  }) async {}
+
+  @override
+  Future<void> togglePinMessage({
+    required String currentUid,
+    required String peerUid,
+    ChatMessageRecord? message,
+  }) async {}
+
+  @override
+  Future<int> purgeExpiredMessages({
+    required String currentUid,
+    required String peerUid,
+  }) async => 0;
+
+  @override
   Stream<ChatTypingRecord?> watchTyping({
     required String currentUid,
     required String peerUid,
@@ -600,4 +635,252 @@ class _FakeChatDataSource implements ChatDataSource {
     required String peerUid,
     required bool isTyping,
   }) async {}
+}
+
+class _FakeServerDataSource implements ServerDataSource {
+  @override
+  void clearCache() {}
+
+  @override
+  Stream<List<ServerRecord>> watchUserServers(String uid) =>
+      Stream<List<ServerRecord>>.value(const <ServerRecord>[]);
+
+  @override
+  Stream<ServerRecord?> watchServer(String serverId) =>
+      Stream<ServerRecord?>.value(null);
+
+  @override
+  Stream<List<ServerRoleRecord>> watchRoles(String serverId) =>
+      Stream<List<ServerRoleRecord>>.value(const <ServerRoleRecord>[]);
+
+  @override
+  Stream<List<ServerMemberRecord>> watchMembers(String serverId) =>
+      Stream<List<ServerMemberRecord>>.value(const <ServerMemberRecord>[]);
+
+  @override
+  Stream<List<ServerChannelRecord>> watchChannels(String serverId) =>
+      Stream<List<ServerChannelRecord>>.value(const <ServerChannelRecord>[]);
+
+  @override
+  Stream<List<ServerChannelMessageRecord>> watchChannelMessages({
+    required String serverId,
+    required String channelId,
+    int limit = ServerLimits.liveMessageLimit,
+  }) => Stream<List<ServerChannelMessageRecord>>.value(
+    const <ServerChannelMessageRecord>[],
+  );
+
+  @override
+  Stream<List<ServerInviteRecord>> watchInvites(String serverId) =>
+      Stream<List<ServerInviteRecord>>.value(const <ServerInviteRecord>[]);
+
+  @override
+  Future<List<String>> getCreatedServerIds(String uid) async => const <String>[];
+
+  @override
+  Future<ServerRecord> createServer({
+    required String ownerUid,
+    required String name,
+    required String iconKey,
+    required String colorKey,
+    String? description,
+  }) async => ServerRecord(
+    id: 'srv-new',
+    ownerUid: ownerUid,
+    name: name,
+    iconKey: iconKey,
+    colorKey: colorKey,
+    memberCount: 1,
+  );
+
+  @override
+  Future<void> updateServer({
+    required String serverId,
+    required String name,
+    required String iconKey,
+    required String colorKey,
+    String? description,
+  }) async {}
+
+  @override
+  Future<void> createChannel({
+    required String serverId,
+    required String createdByUid,
+    required String name,
+    required ServerChannelType type,
+    required int order,
+    String topic = '',
+    ChannelAccessMode accessMode = ChannelAccessMode.everyone,
+    List<String> allowedRoleIds = const <String>[],
+    int slowmodeSeconds = 0,
+    int retentionSeconds = 0,
+  }) async {}
+
+  @override
+  Future<void> updateChannel({
+    required String serverId,
+    required ServerChannelRecord channel,
+    required String name,
+    required String topic,
+    required ServerChannelType type,
+    required int order,
+    required ChannelAccessMode accessMode,
+    required List<String> allowedRoleIds,
+    required int slowmodeSeconds,
+    required int retentionSeconds,
+  }) async {}
+
+  @override
+  Future<void> reorderChannels({
+    required String serverId,
+    required ServerChannelRecord first,
+    required ServerChannelRecord second,
+  }) async {}
+
+  @override
+  Future<void> deleteChannel({
+    required String serverId,
+    required String channelId,
+  }) async {}
+
+  @override
+  Future<void> sendChannelMessage({
+    required String serverId,
+    required String channelId,
+    required String senderUid,
+    required String text,
+    int retentionSeconds = 0,
+    String? imageUrl,
+    DateTime? imageExpiresAt,
+  }) async {}
+
+  @override
+  Future<void> editChannelMessage({
+    required String serverId,
+    required String channelId,
+    required String messageId,
+    required String text,
+  }) async {}
+
+  @override
+  Future<void> deleteChannelMessage({
+    required String serverId,
+    required String channelId,
+    required String messageId,
+  }) async {}
+
+  @override
+  Future<void> togglePinChannelMessage({
+    required String serverId,
+    required String channelId,
+    required String actorUid,
+    ServerChannelMessageRecord? message,
+  }) async {}
+
+  @override
+  Future<int> purgeExpiredChannelMessages({
+    required String serverId,
+    required String channelId,
+  }) async => 0;
+
+  @override
+  Future<ServerRoleRecord> createRole({
+    required String serverId,
+    required String createdByUid,
+    required String name,
+    required String colorKey,
+    required int priority,
+    required List<String> permissions,
+  }) async => ServerRoleRecord(
+    id: 'r-new',
+    name: name,
+    colorKey: colorKey,
+    priority: priority,
+    permissions: permissions,
+  );
+
+  @override
+  Future<void> updateRole({
+    required String serverId,
+    required ServerRoleRecord role,
+    required String name,
+    required String colorKey,
+    required int priority,
+    required List<String> permissions,
+  }) async {}
+
+  @override
+  Future<void> deleteRole({
+    required String serverId,
+    required String roleId,
+  }) async {}
+
+  @override
+  Future<void> assignMemberRole({
+    required String serverId,
+    required String memberUid,
+    required String roleId,
+  }) async {}
+
+  @override
+  Future<void> kickMember({
+    required String serverId,
+    required String memberUid,
+    required int currentMemberCount,
+  }) async {}
+
+  @override
+  Future<ServerInviteRecord> createInvite({
+    required ServerRecord server,
+    required String createdByUid,
+    String roleId = ServerLimits.defaultMemberRoleId,
+  }) async => ServerInviteRecord(
+    id: 'inv-1',
+    code: 'TESTCODE',
+    codeHash: 'hash',
+    createdByUid: createdByUid,
+    roleId: roleId,
+    expiresAt: DateTime.now().add(const Duration(hours: 24)),
+  );
+
+  @override
+  Future<void> revokeInvite({
+    required String serverId,
+    required ServerInviteRecord invite,
+  }) async {}
+
+  @override
+  Future<PublicServerInvitePreview> previewInvite(String rawInput) async =>
+      PublicServerInvitePreview(
+        code: 'TESTCODE',
+        serverId: 'srv-1',
+        inviteId: 'inv-1',
+        serverName: 'Test',
+        iconKey: 'controller',
+        colorKey: 'cyan',
+        memberCount: 1,
+        roleId: ServerLimits.defaultMemberRoleId,
+        expiresAt: DateTime.now().add(const Duration(hours: 24)),
+      );
+
+  @override
+  Future<ServerRecord> joinByInvite({
+    required String uid,
+    required PublicServerInvitePreview preview,
+  }) async => ServerRecord(
+    id: preview.serverId,
+    ownerUid: 'owner',
+    name: preview.serverName,
+    iconKey: preview.iconKey,
+    colorKey: preview.colorKey,
+    memberCount: preview.memberCount + 1,
+  );
+
+  @override
+  Future<bool> leaveServer({
+    required ServerRecord server,
+    required String currentUid,
+    required List<ServerMemberRecord> members,
+    required List<ServerRoleRecord> roles,
+  }) async => false;
 }

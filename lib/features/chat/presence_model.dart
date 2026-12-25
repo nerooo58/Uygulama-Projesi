@@ -149,26 +149,51 @@ class PresenceHeartbeatController {
   PresenceHeartbeatController({
     required this.repository,
     this.interval = PresenceEvaluator.heartbeatInterval,
-  });
+    bool Function()? isOnlineVisibilityEnabled,
+  }) : _isOnlineVisibilityEnabled = isOnlineVisibilityEnabled;
 
   final PresenceDataSource repository;
   final Duration interval;
+  final bool Function()? _isOnlineVisibilityEnabled;
 
   Timer? _timer;
   String? _activeUid;
   bool _stopped = false;
+
+  bool get _onlineAllowed => _isOnlineVisibilityEnabled?.call() ?? true;
 
   void start(String uid) {
     if (uid.isEmpty) return;
     _activeUid = uid;
     _stopped = false;
     _timer?.cancel();
+    _timer = null;
+    if (!_onlineAllowed) {
+      return;
+    }
     unawaited(_safeSetOnline(uid));
     _timer = Timer.periodic(interval, (_) {
       final current = _activeUid;
       if (_stopped || current == null || current.isEmpty) return;
+      if (!_onlineAllowed) {
+        _timer?.cancel();
+        _timer = null;
+        return;
+      }
       unawaited(_safeSetOnline(current));
     });
+  }
+
+  void setOnlineVisibility(bool enabled) {
+    final uid = _activeUid;
+    if (_stopped || uid == null || uid.isEmpty) return;
+    if (!enabled) {
+      _timer?.cancel();
+      _timer = null;
+      unawaited(_safeSetOffline(uid));
+      return;
+    }
+    start(uid);
   }
 
   void handleLifecycleState(AppLifecycleState state) {

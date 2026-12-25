@@ -401,6 +401,10 @@ class _FakeProfileRepo implements ProfileDataSource {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   }) async => ProfileSaveResult(
     profileSaved: true,
     usernameUpdated: false,
@@ -478,6 +482,9 @@ class _FakeChatRepo implements ChatDataSource {
     required String currentUid,
     required String peerUid,
     required String text,
+    int retentionSeconds = 0,
+    String? imageUrl,
+    DateTime? imageExpiresAt,
   }) async {}
 
   @override
@@ -500,6 +507,27 @@ class _FakeChatRepo implements ChatDataSource {
     required String currentUid,
     required String peerUid,
   }) async {}
+
+  @override
+  Future<void> updateThreadSettings({
+    required String currentUid,
+    required String peerUid,
+    required int slowmodeSeconds,
+    required int retentionSeconds,
+  }) async {}
+
+  @override
+  Future<void> togglePinMessage({
+    required String currentUid,
+    required String peerUid,
+    ChatMessageRecord? message,
+  }) async {}
+
+  @override
+  Future<int> purgeExpiredMessages({
+    required String currentUid,
+    required String peerUid,
+  }) async => 0;
 
   @override
   Stream<ChatTypingRecord?> watchTyping({

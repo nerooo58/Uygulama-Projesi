@@ -1,0 +1,205 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../../core/firestore/firestore_paths.dart';
+import '../../core/notifications/push_notification_service.dart';
+import '../profile/profile_model.dart';
+import 'call_model.dart';
+
+class CallSignalingRepository implements CallSignalingDataSource {
+  CallSignalingRepository({FirebaseFirestore? firestore})
+    : _firestore = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _firestore;
+
+  DocumentReference<Map<String, dynamic>> _callRef(String callId) =>
+      _firestore.doc(FirestorePaths.callDoc(callId));
+
+  CollectionReference<Map<String, dynamic>> _candidatesCol(
+    String callId, {
+    required bool isCaller,
+  }) => _firestore.collection(
+    isCaller
+        ? FirestorePaths.callCallerCandidates(callId)
+        : FirestorePaths.callCalleeCandidates(callId),
+  );
+
+  @override
+  Stream<List<CallRecord>> watchIncomingCalls(String uid) {
+    if (uid.isEmpty) {
+      return Stream<List<CallRecord>>.value(const <CallRecord>[]);
+    }
+    return _firestore
+        .collection(FirestorePaths.calls)
+        .where('memberUids', arrayContains: uid)
+        .where('status', isEqualTo: CallStatus.ringing.wireValue)
+        .orderBy('updatedAt', descending: true)
+        .limit(10)
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs
+              .map(_safeParseCall)
+              .whereType<CallRecord>()
+              .where((call) => call.calleeUid == uid)
+              .toList(growable: false),
+        );
+  }
+
+  @override
+  Stream<CallRecord?> watchCall(String callId) =>
+      _callRef(callId).snapshots().map(_safeParseCall);
+
+  @override
+  Future<CallRecord> createCall({
+    required String callerUid,
+    required String calleeUid,
+    required CallType callType,
+    required CallSessionDescription offer,
+  }) async {
+    try {
+      final pair = FirestorePaths.canonicalPairUids(callerUid, calleeUid);
+      final ref = _firestore.collection(FirestorePaths.calls).doc();
+      await ref.set(<String, Object?>{
+        'memberUids': pair,
+        'callerUid': callerUid,
+        'calleeUid': calleeUid,
+        'callType': callType.wireValue,
+        'status': CallStatus.ringing.wireValue,
+        'offer': offer.toMap(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      unawaited(
+        PushDispatchService.dispatch(
+          recipientUid: calleeUid,
+          type: 'call',
+          title: 'Gelen Arama',
+          body: 'ENANO üzerinden aranıyorsunuz.',
+        ),
+      );
+      final created = await ref.get();
+      final parsed = _safeParseCall(created);
+      if (parsed != null) {
+        return parsed;
+      }
+      return CallRecord(
+        id: ref.id,
+        memberUids: pair,
+        callerUid: callerUid,
+        calleeUid: calleeUid,
+        callType: callType,
+        status: CallStatus.ringing,
+        offer: offer,
+      );
+    } on FirebaseException catch (error) {
+      throw CallOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> updateStatus({
+    required String callId,
+    required CallStatus status,
+    CallSessionDescription? answer,
+  }) async {
+    try {
+      final payload = <String, Object?>{
+        'status': status.wireValue,
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (answer != null) 'answer': answer.toMap(),
+        if (status.isTerminal) 'endedAt': FieldValue.serverTimestamp(),
+      };
+      await _callRef(callId).update(payload);
+    } on FirebaseException catch (error) {
+      throw CallOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> updateOffer({
+    required String callId,
+    required CallSessionDescription offer,
+  }) async {
+    try {
+      await _callRef(callId).update(<String, Object?>{
+        'offer': offer.toMap(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      throw CallOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> addIceCandidate({
+    required String callId,
+    required List<String> memberUids,
+    required String senderUid,
+    required bool isCaller,
+    required CallIceCandidateData candidate,
+  }) async {
+    try {
+      await _candidatesCol(callId, isCaller: isCaller).add(<String, Object?>{
+        'senderUid': senderUid,
+        'memberUids': memberUids,
+        'candidate': candidate.candidate,
+        if (candidate.sdpMid != null) 'sdpMid': candidate.sdpMid,
+        if (candidate.sdpMLineIndex != null)
+          'sdpMLineIndex': candidate.sdpMLineIndex,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException {
+      // Candidate trickle errors are non-fatal; keep call session responsive.
+    }
+  }
+
+  @override
+  Stream<List<CallIceCandidateData>> watchIceCandidates({
+    required String callId,
+    required String currentUid,
+    required bool fromCaller,
+  }) => _candidatesCol(callId, isCaller: fromCaller)
+      .where('memberUids', arrayContains: currentUid)
+      .snapshots()
+      .map(
+        (snapshot) => snapshot.docs
+            .map((doc) => CallIceCandidateData.fromMap(doc.data()))
+            .whereType<CallIceCandidateData>()
+            .toList(growable: false),
+      );
+
+  @override
+  Future<ProfileRecord> loadProfile(String uid) async {
+    try {
+      final snap = await _firestore.doc(FirestorePaths.publicProfile(uid)).get();
+      final parsed = ProfileRecord.fromSnapshot(snap);
+      if (parsed != null) {
+        return parsed;
+      }
+    } catch (_) {
+      // Fall back to neutral label if profile read fails.
+    }
+    return ProfileRecord(uid: uid, displayName: 'Kullanıcı');
+  }
+
+  CallRecord? _safeParseCall(DocumentSnapshot<Map<String, dynamic>> snap) {
+    try {
+      return CallRecord.fromSnapshot(snap);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _friendlyError(FirebaseException error) {
+    final base = switch (error.code) {
+      'permission-denied' =>
+        'Arama başlatılamadı. Yalnızca engellenmemiş arkadaşlarınızla arama yapabilirsiniz.',
+      'failed-precondition' =>
+        'Sunucu dizini veya işlem ön koşulu henüz hazır değil.',
+      'not-found' => 'Arama kaydı bulunamadı veya sonlandırıldı.',
+      'unavailable' ||
+      'deadline-exceeded' => 'Bağlantı sorunu oluştu. Lütfen tekrar deneyin.',
+      _ => 'Arama işlemi tamamlanamadı. Lütfen tekrar deneyin.',
+    };
+    return '$base (Kod: ${error.code})';
+  }
+}

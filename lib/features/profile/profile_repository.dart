@@ -38,6 +38,10 @@ class ProfileRepository implements ProfileDataSource {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   }) async {
     final detailsFields = ProfileSavePlan.buildDetailsFields(
       displayName: displayName,
@@ -46,6 +50,10 @@ class ProfileRepository implements ProfileDataSource {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: photoUrl,
+      bannerUrl: bannerUrl,
+      clearPhotoUrl: clearPhotoUrl,
+      clearBannerUrl: clearBannerUrl,
     );
     final profileReference = _profileReference(uid);
     final snapshot = await profileReference.get();
@@ -124,6 +132,10 @@ class ProfileRepository implements ProfileDataSource {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   }) async {
     final profileReference = _profileReference(uid);
     final snapshot = await profileReference.get();
@@ -141,11 +153,25 @@ class ProfileRepository implements ProfileDataSource {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: photoUrl,
+      bannerUrl: bannerUrl,
+      clearPhotoUrl: clearPhotoUrl,
+      clearBannerUrl: clearBannerUrl,
     );
 
     final details = plan.detailsFields;
     final cleanName = details['displayName']! as String;
     final cleanBio = details['bio']! as String;
+    final existingPhotoUrl = _optionalString(existing['photoUrl']);
+    final existingBannerUrl = _optionalString(existing['bannerUrl']);
+    final requestedPhotoUrl = _optionalString(photoUrl);
+    final requestedBannerUrl = _optionalString(bannerUrl);
+    final resolvedPhotoUrl = clearPhotoUrl
+        ? null
+        : (requestedPhotoUrl ?? existingPhotoUrl);
+    final resolvedBannerUrl = clearBannerUrl
+        ? null
+        : (requestedBannerUrl ?? existingBannerUrl);
 
     if (!snapshot.exists) {
       if (plan.shouldRunUsernameBatch) {
@@ -181,6 +207,8 @@ class ProfileRepository implements ProfileDataSource {
             avatarBackground: avatarBackground,
             avatarPattern: avatarPattern,
             profileBadge: profileBadge,
+            photoUrl: resolvedPhotoUrl,
+            bannerUrl: resolvedBannerUrl,
             usernameChangedAt: DateTime.now(),
           ),
         );
@@ -212,6 +240,8 @@ class ProfileRepository implements ProfileDataSource {
           avatarBackground: avatarBackground,
           avatarPattern: avatarPattern,
           profileBadge: profileBadge,
+          photoUrl: resolvedPhotoUrl,
+          bannerUrl: resolvedBannerUrl,
         ),
       );
     }
@@ -236,6 +266,8 @@ class ProfileRepository implements ProfileDataSource {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: resolvedPhotoUrl,
+      bannerUrl: resolvedBannerUrl,
       usernameChangedAt: currentChangedAt,
     );
 
@@ -293,6 +325,8 @@ class ProfileRepository implements ProfileDataSource {
               avatarBackground: avatarBackground,
               avatarPattern: avatarPattern,
               profileBadge: profileBadge,
+              photoUrl: resolvedPhotoUrl,
+              bannerUrl: resolvedBannerUrl,
               usernameChangedAt: DateTime.now(),
             ),
           );
@@ -305,6 +339,12 @@ class ProfileRepository implements ProfileDataSource {
           );
         }
     }
+  }
+
+  String? _optionalString(Object? value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   String _usernameErrorMessage(Object error) {

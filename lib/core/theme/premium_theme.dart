@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../features/profile/app_settings_store.dart';
+
 /// Reusable colors and Material theme for the premium dark visual system.
 abstract final class PremiumTheme {
   static const Color midnight = Color(0xFF090B1B);
@@ -191,7 +193,7 @@ class _EnanoPressableState extends State<EnanoPressable> {
     onPointerDown: widget.enabled
         ? (_) {
             _setPressed(true);
-            if (widget.enableHaptic) {
+            if (widget.enableHaptic && AppSettingsStore.shared.hapticEnabled) {
               HapticFeedback.lightImpact();
             }
           }

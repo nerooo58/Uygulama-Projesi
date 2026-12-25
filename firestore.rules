@@ -22,6 +22,48 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLength);
     }
 
+    function validCloudinaryUrl(value) {
+      return value is string
+        && value.size() > 27
+        && value.size() <= 512
+        && value.matches('^https://res[.]cloudinary[.]com/.+$');
+    }
+
+    function validOptionalCloudinaryUrl(data, field) {
+      return !(field in data) || data[field] == null || validCloudinaryUrl(data[field]);
+    }
+
+    function validChatPhotoAttachment(data) {
+      return (!('imageUrl' in data) && !('imageExpiresAt' in data))
+        || (
+          'imageUrl' in data
+          && 'imageExpiresAt' in data
+          && data.imageUrl == null
+          && data.imageExpiresAt == null
+        )
+        || (
+          'imageUrl' in data
+          && 'imageExpiresAt' in data
+          && validCloudinaryUrl(data.imageUrl)
+          && data.imageExpiresAt is timestamp
+          && data.imageExpiresAt > request.time
+          && data.imageExpiresAt <= request.time + duration.value(25, 'h')
+        );
+    }
+
+    function validMessageContent(data) {
+      return validChatPhotoAttachment(data)
+        && (
+          validText(data.text, 4000)
+          || (
+            'imageUrl' in data
+            && data.imageUrl != null
+            && data.text is string
+            && data.text.size() == 0
+          )
+        );
+    }
+
     function validUsername(username) {
       return username is string
         && username.matches('^[a-z0-9][a-z0-9._]{1,22}[a-z0-9]$')
@@ -146,6 +188,70 @@ service cloud.firestore {
       );
     }
 
+    function validSlowmodeSeconds(value) {
+      return value is int && value in [0, 5, 15, 30, 60];
+    }
+
+    function validRetentionSeconds(value) {
+      return value is int && value in [0, 3600, 86400, 604800, 2592000];
+    }
+
+    function validOptionalServerVisuals(data) {
+      return (!('iconKey' in data) || data.iconKey in ['controller', 'rocket', 'sword', 'crown', 'shield', 'atom'])
+        && (!('colorKey' in data) || data.colorKey in ['cyan', 'violet', 'pink', 'emerald', 'amber', 'ocean'])
+        && (!('memberCount' in data) || (data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 10000));
+    }
+
+    function validPinnedFields(data) {
+      return (!('pinnedMessageId' in data) || data.pinnedMessageId == null || validText(data.pinnedMessageId, 128))
+        && (!('pinnedMessageText' in data) || data.pinnedMessageText == null || (data.pinnedMessageText is string && data.pinnedMessageText.size() <= 400))
+        && (!('pinnedByUid' in data) || data.pinnedByUid == null || validText(data.pinnedByUid, 128))
+        && (!('pinnedAt' in data) || data.pinnedAt == null || data.pinnedAt == request.time);
+    }
+
+    function validChannelSettings(data) {
+      return (!('topic' in data) || (data.topic is string && data.topic.size() <= 160))
+        && (!('type' in data) || data.type in ['text', 'voice'])
+        && (!('order' in data) || (data.order is int && data.order >= 0 && data.order <= 100))
+        && (!('accessMode' in data) || data.accessMode in ['everyone', 'readonly', 'roles'])
+        && (!('allowedRoleIds' in data) || (data.allowedRoleIds is list && data.allowedRoleIds.size() <= 50))
+        && (!('slowmodeSeconds' in data) || validSlowmodeSeconds(data.slowmodeSeconds))
+        && (!('retentionSeconds' in data) || validRetentionSeconds(data.retentionSeconds))
+        && validPinnedFields(data);
+    }
+
+    function validServerQuotaAfter(uid, serverId) {
+      let quotaPath = /databases/$(database)/documents/users/$(uid)/serverQuota/summary;
+      return existsAfter(quotaPath)
+        && getAfter(quotaPath).data.uid == uid
+        && getAfter(quotaPath).data.createdServerIds is list
+        && getAfter(quotaPath).data.createdServerIds.size() >= 1
+        && getAfter(quotaPath).data.createdServerIds.size() <= 3
+        && getAfter(quotaPath).data.createdServerIds.toSet().size() == getAfter(quotaPath).data.createdServerIds.size()
+        && serverId in getAfter(quotaPath).data.createdServerIds
+        && (
+          !exists(quotaPath)
+          || (!(serverId in get(quotaPath).data.createdServerIds)
+            && getAfter(quotaPath).data.createdServerIds.size() == get(quotaPath).data.createdServerIds.size() + 1)
+        );
+    }
+
+    function validPublicInviteJoin(serverId, memberUid, roleId, inviteCode) {
+      let invitePath = /databases/$(database)/documents/serverInvites/$(inviteCode);
+      return inviteCode is string
+        && inviteCode.size() >= 4
+        && inviteCode.size() <= 16
+        && memberUid == request.auth.uid
+        && exists(invitePath)
+        && get(invitePath).data.serverId == serverId
+        && get(invitePath).data.revoked == false
+        && get(invitePath).data.expiresAt is timestamp
+        && get(invitePath).data.expiresAt > request.time
+        && roleId != 'owner'
+        && roleId == get(invitePath).data.roleId
+        && exists(/databases/$(database)/documents/servers/$(serverId)/roles/$(roleId));
+    }
+
     function userIsBlocked(uid, otherUid) {
       return exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(otherUid));
     }
@@ -201,27 +307,31 @@ service cloud.firestore {
 
       allow create: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'photoUrl', 'bannerUrl', 'createdAt', 'updatedAt'])
         && request.resource.data.uid == uid
         && validText(request.resource.data.displayName, 48)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && validOptionalText(request.resource.data, 'bio', 160)
         && validAvatarSelection(request.resource.data)
+        && validOptionalCloudinaryUrl(request.resource.data, 'photoUrl')
+        && validOptionalCloudinaryUrl(request.resource.data, 'bannerUrl')
         && validPublicProfileVisibility(uid, request.resource.data)
         && (!('usernameChangedAt' in request.resource.data) || 'username' in request.resource.data)
         && (!('username' in request.resource.data) || newProfileClaimIsValid(uid));
 
       allow update: if self(uid)
         && request.resource.data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge'])
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'photoUrl', 'bannerUrl', 'avatarPath', 'coverPath', 'createdAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'usernameChangedAt', 'displayName', 'bio', 'avatarCharacter', 'avatarBackground', 'avatarPattern', 'profileBadge', 'profileVisibility', 'photoUrl', 'bannerUrl', 'updatedAt'])
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
         && validText(request.resource.data.displayName, 48)
         && validOptionalText(request.resource.data, 'bio', 160)
         && validAvatarSelection(request.resource.data)
+        && validOptionalCloudinaryUrl(request.resource.data, 'photoUrl')
+        && validOptionalCloudinaryUrl(request.resource.data, 'bannerUrl')
         && validPublicProfileVisibility(uid, request.resource.data)
         && (unchangedUsernameFields() || changedProfileClaimIsValid(uid));
 
@@ -378,7 +488,7 @@ service cloud.firestore {
       allow create: if verifiedUser()
         && firstUid < secondUid
         && request.resource.data.keys().hasAll(['memberUids', 'createdByUid', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['memberUids', 'createdByUid', 'createdAt', 'updatedAt', 'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt', 'lastReadAt'])
+        && request.resource.data.keys().hasOnly(['memberUids', 'createdByUid', 'createdAt', 'updatedAt', 'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt', 'lastReadAt', 'slowmodeSeconds', 'retentionSeconds', 'pinnedMessageId', 'pinnedMessageText', 'pinnedByUid', 'pinnedAt'])
         && request.resource.data.memberUids == [firstUid, secondUid]
         && request.resource.data.createdByUid == request.auth.uid
         && request.resource.data.createdAt == request.time
@@ -390,6 +500,9 @@ service cloud.firestore {
           || (request.resource.data.lastReadAt is map
             && request.resource.data.lastReadAt.keys().hasOnly([request.auth.uid])
             && request.resource.data.lastReadAt[request.auth.uid] == request.time))
+        && (!('slowmodeSeconds' in request.resource.data) || validSlowmodeSeconds(request.resource.data.slowmodeSeconds))
+        && (!('retentionSeconds' in request.resource.data) || validRetentionSeconds(request.resource.data.retentionSeconds))
+        && validPinnedFields(request.resource.data)
         && neitherBlocked(firstUid, secondUid)
         && areFriends(firstUid, secondUid);
 
@@ -399,6 +512,21 @@ service cloud.firestore {
           (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReadAt'])
             && validLastReadUpdate(resource.data, request.resource.data, request.auth.uid)
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['slowmodeSeconds', 'retentionSeconds', 'updatedAt'])
+            && neitherBlocked(firstUid, secondUid)
+            && areFriends(firstUid, secondUid)
+            && (!('slowmodeSeconds' in request.resource.data) || validSlowmodeSeconds(request.resource.data.slowmodeSeconds))
+            && (!('retentionSeconds' in request.resource.data) || validRetentionSeconds(request.resource.data.retentionSeconds))
+            && request.resource.data.updatedAt == request.time
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinnedMessageId', 'pinnedMessageText', 'pinnedByUid', 'pinnedAt', 'updatedAt'])
+            && neitherBlocked(firstUid, secondUid)
+            && areFriends(firstUid, secondUid)
+            && validPinnedFields(request.resource.data)
+            && request.resource.data.updatedAt == request.time
           )
           || (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderUid', 'lastMessageAt', 'updatedAt', 'lastReadAt'])
@@ -452,18 +580,34 @@ service cloud.firestore {
           && neitherBlocked(firstUid, secondUid)
           && areFriends(firstUid, secondUid)
           && request.resource.data.keys().hasAll(['senderUid', 'text', 'createdAt'])
-          && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt', 'expiresAt', 'pinned', 'imageUrl', 'imageExpiresAt'])
           && request.resource.data.senderUid == request.auth.uid
-          && validText(request.resource.data.text, 4000)
-          && request.resource.data.createdAt == request.time;
+          && validMessageContent(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && (!('expiresAt' in request.resource.data) || request.resource.data.expiresAt == null || (request.resource.data.expiresAt is timestamp && request.resource.data.expiresAt > request.time))
+          && (!('pinned' in request.resource.data) || request.resource.data.pinned is bool);
 
         allow update: if conversationMember()
-          && resource.data.senderUid == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
-          && validText(request.resource.data.text, 4000)
-          && request.resource.data.editedAt == request.time;
+          && (
+            (
+              resource.data.senderUid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+              && validText(request.resource.data.text, 4000)
+              && request.resource.data.editedAt == request.time
+            )
+            || (
+              neitherBlocked(firstUid, secondUid)
+              && areFriends(firstUid, secondUid)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
+              && request.resource.data.pinned is bool
+            )
+          );
 
-        allow delete: if conversationMember() && resource.data.senderUid == request.auth.uid;
+        allow delete: if conversationMember()
+          && (
+            resource.data.senderUid == request.auth.uid
+            || (('expiresAt' in resource.data) && resource.data.expiresAt is timestamp && resource.data.expiresAt <= request.time)
+          );
       }
     }
 
@@ -567,39 +711,79 @@ service cloud.firestore {
     }
 
     match /servers/{serverId} {
-      allow get: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
+      allow get: if verifiedUser() && (resource == null || hasServerMember(serverId, request.auth.uid));
       allow list: if false;
 
       allow create: if verifiedUser()
         && request.resource.data.keys().hasAll(['ownerUid', 'name', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['ownerUid', 'name', 'description', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerUid', 'name', 'description', 'iconKey', 'colorKey', 'memberCount', 'createdAt', 'updatedAt'])
         && request.resource.data.ownerUid == request.auth.uid
         && validText(request.resource.data.name, 80)
+        && validOptionalText(request.resource.data, 'description', 200)
+        && validOptionalServerVisuals(request.resource.data)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid))
         && getAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid)).data.uid == request.auth.uid
-        && getAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid)).data.roleId == 'owner';
+        && getAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid)).data.roleId == 'owner'
+        && validServerQuotaAfter(request.auth.uid, serverId);
 
       allow update: if verifiedUser()
-        && isServerOwner(serverId, request.auth.uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'updatedAt'])
-        && request.resource.data.ownerUid == resource.data.ownerUid
         && request.resource.data.createdAt == resource.data.createdAt
-        && validText(request.resource.data.name, 80)
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && validOptionalServerVisuals(request.resource.data)
+        && (
+          (
+            (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageServer'))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'iconKey', 'colorKey', 'updatedAt'])
+            && request.resource.data.ownerUid == resource.data.ownerUid
+            && validText(request.resource.data.name, 80)
+            && validOptionalText(request.resource.data, 'description', 200)
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+            && request.resource.data.ownerUid == resource.data.ownerUid
+            && request.resource.data.memberCount is int
+            && (
+              (
+                existsAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid))
+                && request.resource.data.memberCount == resource.data.get('memberCount', 1) + 1
+              )
+              || (
+                hasServerMember(serverId, request.auth.uid)
+                && request.resource.data.memberCount == resource.data.get('memberCount', 1) - 1
+              )
+            )
+          )
+          || (
+            isServerOwner(serverId, request.auth.uid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid', 'memberCount', 'updatedAt'])
+            && request.resource.data.ownerUid is string
+            && request.resource.data.ownerUid != resource.data.ownerUid
+            && exists(/databases/$(database)/documents/servers/$(serverId)/members/$(request.resource.data.ownerUid))
+            && getAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.resource.data.ownerUid)).data.roleId == 'owner'
+            && !existsAfter(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid))
+          )
+        );
 
-      allow delete: if false;
+      allow delete: if verifiedUser()
+        && isServerOwner(serverId, request.auth.uid)
+        && resource.data.get('memberCount', 1) <= 1;
 
       match /members/{memberUid} {
-        allow get, list: if verifiedUser() && (
+        allow get: if verifiedUser() && (
+          resource == null
+          || resource.data.uid == request.auth.uid
+          || hasServerMember(serverId, request.auth.uid)
+        );
+        allow list: if verifiedUser() && (
           resource.data.uid == request.auth.uid
           || hasServerMember(serverId, request.auth.uid)
         );
 
         allow create: if verifiedUser()
           && request.resource.data.keys().hasAll(['uid', 'roleId', 'joinedAt'])
-          && request.resource.data.keys().hasOnly(['uid', 'roleId', 'joinedAt'])
+          && request.resource.data.keys().hasOnly(['uid', 'roleId', 'joinedAt', 'inviteCode'])
           && request.resource.data.uid == memberUid
           && request.resource.data.joinedAt == request.time
           && (
@@ -608,6 +792,10 @@ service cloud.firestore {
               && request.resource.data.roleId == 'owner'
               && existsAfter(/databases/$(database)/documents/servers/$(serverId))
               && getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid == request.auth.uid
+            )
+            || (
+              'inviteCode' in request.resource.data
+              && validPublicInviteJoin(serverId, memberUid, request.resource.data.roleId, request.resource.data.inviteCode)
             )
             || (
               hasServerPermission(serverId, 'manageMembers')
@@ -619,74 +807,111 @@ service cloud.firestore {
           );
 
         allow update: if verifiedUser()
-          && isServerOwner(serverId, request.auth.uid)
           && memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
-          && request.resource.data.keys().hasOnly(['uid', 'roleId', 'joinedAt'])
+          && request.resource.data.keys().hasOnly(['uid', 'roleId', 'joinedAt', 'inviteCode'])
           && request.resource.data.uid == resource.data.uid
           && request.resource.data.joinedAt == resource.data.joinedAt
-          && request.resource.data.roleId != 'owner'
-          && exists(/databases/$(database)/documents/servers/$(serverId)/roles/$(request.resource.data.roleId));
+          && (
+            (
+              (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageRoles'))
+              && request.resource.data.roleId != 'owner'
+              && exists(/databases/$(database)/documents/servers/$(serverId)/roles/$(request.resource.data.roleId))
+            )
+            || (
+              isServerOwner(serverId, request.auth.uid)
+              && request.resource.data.roleId == 'owner'
+              && getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid == memberUid
+            )
+          );
 
         allow delete: if verifiedUser()
-          && memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
           && (
-            memberUid == request.auth.uid
-            || hasServerPermission(serverId, 'manageMembers')
+            (
+              memberUid == request.auth.uid
+              && (
+                memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
+                || (
+                  getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid != request.auth.uid
+                  && exists(/databases/$(database)/documents/servers/$(serverId)/members/$(getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid))
+                )
+                || !existsAfter(/databases/$(database)/documents/servers/$(serverId))
+              )
+            )
+            || (
+              memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
+              && hasServerPermission(serverId, 'manageMembers')
+            )
           );
       }
 
       match /roles/{roleId} {
-        allow get, list: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
+        allow get: if verifiedUser() && (resource == null || hasServerMember(serverId, request.auth.uid));
+        allow list: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
 
         allow create: if verifiedUser()
-          && isServerOwner(serverId, request.auth.uid)
+          && (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageRoles'))
           && request.resource.data.keys().hasAll(['name', 'permissions', 'createdByUid', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'permissions', 'createdByUid', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'permissions', 'colorKey', 'priority', 'createdByUid', 'createdAt', 'updatedAt'])
           && roleId != 'owner'
           && validText(request.resource.data.name, 48)
+          && (!('colorKey' in request.resource.data) || request.resource.data.colorKey in ['cyan', 'violet', 'pink', 'emerald', 'amber', 'ocean'])
+          && (!('priority' in request.resource.data) || (request.resource.data.priority is int && request.resource.data.priority >= 0 && request.resource.data.priority <= 1000))
           && request.resource.data.permissions is list
-          && request.resource.data.permissions.size() <= 8
-          && request.resource.data.permissions.hasOnly(['viewChannels', 'sendMessages', 'manageChannels', 'manageMembers', 'manageRoles', 'manageMessages', 'manageInvites'])
+          && request.resource.data.permissions.size() <= 9
+          && request.resource.data.permissions.hasOnly(['viewChannels', 'sendMessages', 'manageServer', 'manageChannels', 'manageMembers', 'manageRoles', 'manageMessages', 'pinMessages', 'manageInvites'])
           && request.resource.data.createdByUid == request.auth.uid
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
 
         allow update: if verifiedUser()
-          && isServerOwner(serverId, request.auth.uid)
+          && (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageRoles'))
+          && roleId != 'owner'
           && request.resource.data.keys().hasAll(['name', 'permissions', 'createdByUid', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'permissions', 'createdByUid', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'permissions', 'colorKey', 'priority', 'createdByUid', 'createdAt', 'updatedAt'])
           && validText(request.resource.data.name, 48)
+          && (!('colorKey' in request.resource.data) || request.resource.data.colorKey in ['cyan', 'violet', 'pink', 'emerald', 'amber', 'ocean'])
+          && (!('priority' in request.resource.data) || (request.resource.data.priority is int && request.resource.data.priority >= 0 && request.resource.data.priority <= 1000))
           && request.resource.data.permissions is list
-          && request.resource.data.permissions.size() <= 8
-          && request.resource.data.permissions.hasOnly(['viewChannels', 'sendMessages', 'manageChannels', 'manageMembers', 'manageRoles', 'manageMessages', 'manageInvites'])
+          && request.resource.data.permissions.size() <= 9
+          && request.resource.data.permissions.hasOnly(['viewChannels', 'sendMessages', 'manageServer', 'manageChannels', 'manageMembers', 'manageRoles', 'manageMessages', 'pinMessages', 'manageInvites'])
           && request.resource.data.createdByUid == resource.data.createdByUid
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.updatedAt == request.time;
 
         allow delete: if verifiedUser()
-          && isServerOwner(serverId, request.auth.uid)
+          && (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageRoles'))
           && roleId != 'owner';
       }
 
       match /channels/{channelId} {
-        allow get, list: if hasServerPermission(serverId, 'viewChannels');
+        allow get: if verifiedUser() && (resource == null || hasServerPermission(serverId, 'viewChannels'));
+        allow list: if hasServerPermission(serverId, 'viewChannels');
 
         allow create: if hasServerPermission(serverId, 'manageChannels')
           && request.resource.data.keys().hasAll(['name', 'createdByUid', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'topic', 'createdByUid', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'topic', 'type', 'order', 'accessMode', 'allowedRoleIds', 'slowmodeSeconds', 'retentionSeconds', 'pinnedMessageId', 'pinnedMessageText', 'pinnedByUid', 'pinnedAt', 'createdByUid', 'createdAt', 'updatedAt'])
           && validText(request.resource.data.name, 48)
+          && validChannelSettings(request.resource.data)
           && request.resource.data.createdByUid == request.auth.uid
           && request.resource.data.createdAt == request.time
-          && request.resource.data.updatedAt == request.time
-          && (!('topic' in request.resource.data) || request.resource.data.topic is string);
+          && request.resource.data.updatedAt == request.time;
 
-        allow update: if hasServerPermission(serverId, 'manageChannels')
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'topic', 'updatedAt'])
+        allow update: if (
+          (
+            hasServerPermission(serverId, 'manageChannels')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'topic', 'type', 'order', 'accessMode', 'allowedRoleIds', 'slowmodeSeconds', 'retentionSeconds', 'pinnedMessageId', 'pinnedMessageText', 'pinnedByUid', 'pinnedAt', 'updatedAt'])
+            && validText(request.resource.data.name, 48)
+            && validChannelSettings(request.resource.data)
+          )
+          || (
+            hasServerPermission(serverId, 'pinMessages')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinnedMessageId', 'pinnedMessageText', 'pinnedByUid', 'pinnedAt', 'updatedAt'])
+            && validPinnedFields(request.resource.data)
+          )
+        )
           && request.resource.data.createdByUid == resource.data.createdByUid
           && request.resource.data.createdAt == resource.data.createdAt
-          && validText(request.resource.data.name, 48)
-          && request.resource.data.updatedAt == request.time
-          && (!('topic' in request.resource.data) || request.resource.data.topic is string);
+          && request.resource.data.updatedAt == request.time;
 
         allow delete: if hasServerPermission(serverId, 'manageChannels');
 
@@ -696,42 +921,211 @@ service cloud.firestore {
               && hasServerPermission(serverId, 'viewChannels');
           }
 
-          allow get, list: if canReadChannel();
+          function canPostToChannel() {
+            let ch = get(/databases/$(database)/documents/servers/$(serverId)/channels/$(channelId)).data;
+            return isServerOwner(serverId, request.auth.uid)
+              || !('accessMode' in ch)
+              || ch.accessMode == 'everyone'
+              || (ch.accessMode == 'readonly' && hasServerPermission(serverId, 'manageChannels'))
+              || (ch.accessMode == 'roles'
+                && ('allowedRoleIds' in ch)
+                && hasServerMember(serverId, request.auth.uid)
+                && serverRoleId(serverId, request.auth.uid) in ch.allowedRoleIds);
+          }
+
+          allow get: if verifiedUser() && (resource == null || canReadChannel());
+          allow list: if canReadChannel();
 
           allow create: if canReadChannel()
             && hasServerPermission(serverId, 'sendMessages')
+            && canPostToChannel()
             && request.resource.data.keys().hasAll(['senderUid', 'text', 'createdAt'])
-            && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt'])
+            && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt', 'expiresAt', 'pinned', 'imageUrl', 'imageExpiresAt'])
             && request.resource.data.senderUid == request.auth.uid
-            && validText(request.resource.data.text, 4000)
-            && request.resource.data.createdAt == request.time;
+            && validMessageContent(request.resource.data)
+            && request.resource.data.createdAt == request.time
+            && (!('expiresAt' in request.resource.data) || request.resource.data.expiresAt == null || (request.resource.data.expiresAt is timestamp && request.resource.data.expiresAt > request.time))
+            && (!('pinned' in request.resource.data) || request.resource.data.pinned is bool);
 
           allow update: if canReadChannel()
             && (
-              resource.data.senderUid == request.auth.uid
-              || hasServerPermission(serverId, 'manageMessages')
-            )
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
-            && validText(request.resource.data.text, 4000)
-            && request.resource.data.editedAt == request.time;
+              (
+                (
+                  resource.data.senderUid == request.auth.uid
+                  || hasServerPermission(serverId, 'manageMessages')
+                )
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+                && validText(request.resource.data.text, 4000)
+                && request.resource.data.editedAt == request.time
+              )
+              || (
+                hasServerPermission(serverId, 'pinMessages')
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
+                && request.resource.data.pinned is bool
+              )
+            );
 
           allow delete: if canReadChannel()
             && (
               resource.data.senderUid == request.auth.uid
               || hasServerPermission(serverId, 'manageMessages')
+              || (('expiresAt' in resource.data) && resource.data.expiresAt is timestamp && resource.data.expiresAt <= request.time)
+            );
+        }
+
+        function validVoiceChannelAccess(ch) {
+          return ch.get('type', 'text') == 'voice'
+            && (
+              isServerOwner(serverId, request.auth.uid)
+              || ch.get('accessMode', 'everyone') == 'everyone'
+              || (ch.get('accessMode', 'everyone') == 'readonly' && hasServerPermission(serverId, 'manageChannels'))
+              || (
+                ch.get('accessMode', 'everyone') == 'roles'
+                && ('allowedRoleIds' in ch)
+                && hasServerMember(serverId, request.auth.uid)
+                && serverRoleId(serverId, request.auth.uid) in ch.allowedRoleIds
+              )
+            );
+        }
+
+        function canAccessVoiceChannel() {
+          let chPath = /databases/$(database)/documents/servers/$(serverId)/channels/$(channelId);
+          return exists(chPath)
+            && hasServerPermission(serverId, 'viewChannels')
+            && validVoiceChannelAccess(get(chPath).data);
+        }
+
+        function validVoiceParticipantPayload(participantUid) {
+          return request.resource.data.keys().hasAll([
+              'uid',
+              'displayName',
+              'isMuted',
+              'isDeafened',
+              'isVideoOn',
+              'isScreenSharing',
+              'isSpeaking',
+              'joinedAt',
+              'lastSeenAt'
+            ])
+            && request.resource.data.keys().hasOnly([
+              'uid',
+              'displayName',
+              'username',
+              'avatarKey',
+              'isMuted',
+              'isDeafened',
+              'isVideoOn',
+              'isScreenSharing',
+              'isSpeaking',
+              'joinedAt',
+              'lastSeenAt'
+            ])
+            && request.resource.data.uid == participantUid
+            && validText(request.resource.data.displayName, 80)
+            && validOptionalText(request.resource.data, 'username', 32)
+            && validOptionalText(request.resource.data, 'avatarKey', 96)
+            && request.resource.data.isMuted is bool
+            && request.resource.data.isDeafened is bool
+            && request.resource.data.isVideoOn is bool
+            && request.resource.data.isScreenSharing is bool
+            && request.resource.data.isSpeaking is bool;
+        }
+
+        function validVoiceSignalPayload(signalType, payload) {
+          return payload is map && (
+            (
+              signalType in ['offer', 'answer']
+              && payload.keys().hasAll(['type', 'sdp'])
+              && payload.keys().hasOnly(['type', 'sdp'])
+              && payload.type == signalType
+              && payload.sdp is string
+              && payload.sdp.size() > 0
+              && payload.sdp.size() <= 65536
+            )
+            || (
+              signalType == 'ice'
+              && payload.keys().hasAll(['candidate'])
+              && payload.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex'])
+              && validText(payload.candidate, 4096)
+              && (!('sdpMid' in payload) || payload.sdpMid == null || (payload.sdpMid is string && payload.sdpMid.size() <= 128))
+              && (!('sdpMLineIndex' in payload) || payload.sdpMLineIndex == null || payload.sdpMLineIndex is int)
+            )
+          );
+        }
+
+        match /voiceParticipants/{participantUid} {
+          allow get: if verifiedUser() && (resource == null || hasServerPermission(serverId, 'viewChannels'));
+          allow list: if verifiedUser() && hasServerPermission(serverId, 'viewChannels');
+
+          allow create: if verifiedUser()
+            && participantUid == request.auth.uid
+            && canAccessVoiceChannel()
+            && validVoiceParticipantPayload(participantUid)
+            && request.resource.data.joinedAt == request.time
+            && request.resource.data.lastSeenAt == request.time;
+
+          allow update: if verifiedUser()
+            && participantUid == request.auth.uid
+            && canAccessVoiceChannel()
+            && validVoiceParticipantPayload(participantUid)
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.joinedAt == resource.data.joinedAt
+            && request.resource.data.lastSeenAt == request.time;
+
+          allow delete: if verifiedUser()
+            && (
+              participantUid == request.auth.uid
+              || hasServerPermission(serverId, 'manageChannels')
+            );
+        }
+
+        match /voiceSignals/{signalId} {
+          allow get: if verifiedUser()
+            && (
+              resource == null
+              || resource.data.fromUid == request.auth.uid
+              || resource.data.toUid == request.auth.uid
+            );
+          allow list: if verifiedUser()
+            && (
+              resource.data.fromUid == request.auth.uid
+              || resource.data.toUid == request.auth.uid
+            );
+
+          allow create: if verifiedUser()
+            && canAccessVoiceChannel()
+            && request.resource.data.keys().hasAll(['fromUid', 'toUid', 'type', 'payload', 'createdAt'])
+            && request.resource.data.keys().hasOnly(['fromUid', 'toUid', 'type', 'payload', 'createdAt'])
+            && request.resource.data.fromUid == request.auth.uid
+            && request.resource.data.toUid is string
+            && request.resource.data.toUid.size() > 0
+            && request.resource.data.toUid != request.auth.uid
+            && exists(/databases/$(database)/documents/servers/$(serverId)/channels/$(channelId)/voiceParticipants/$(request.auth.uid))
+            && exists(/databases/$(database)/documents/servers/$(serverId)/channels/$(channelId)/voiceParticipants/$(request.resource.data.toUid))
+            && request.resource.data.type in ['offer', 'answer', 'ice']
+            && validVoiceSignalPayload(request.resource.data.type, request.resource.data.payload)
+            && request.resource.data.createdAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if verifiedUser()
+            && (
+              resource.data.fromUid == request.auth.uid
+              || resource.data.toUid == request.auth.uid
             );
         }
       }
 
       match /invites/{inviteId} {
-        // Invitation documents are manager-only until a trusted acceptance flow exists.
-        allow get, list: if hasServerPermission(serverId, 'manageInvites');
+        allow get: if verifiedUser() && (resource == null || hasServerPermission(serverId, 'manageInvites'));
+        allow list: if hasServerPermission(serverId, 'manageInvites');
 
         allow create: if hasServerPermission(serverId, 'manageInvites')
           && request.resource.data.keys().hasAll(['codeHash', 'createdByUid', 'roleId', 'expiresAt', 'maxUses', 'uses', 'revoked', 'createdAt'])
-          && request.resource.data.keys().hasOnly(['codeHash', 'createdByUid', 'roleId', 'expiresAt', 'maxUses', 'uses', 'revoked', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['codeHash', 'code', 'createdByUid', 'roleId', 'expiresAt', 'maxUses', 'uses', 'revoked', 'createdAt'])
           && request.resource.data.codeHash is string
           && request.resource.data.codeHash.size() == 64
+          && (!('code' in request.resource.data) || validText(request.resource.data.code, 16))
           && request.resource.data.createdByUid == request.auth.uid
           && request.resource.data.roleId != 'owner'
           && exists(/databases/$(database)/documents/servers/$(serverId)/roles/$(request.resource.data.roleId))
@@ -752,6 +1146,41 @@ service cloud.firestore {
       }
     }
 
+    match /serverInvites/{inviteCode} {
+      // Single-doc lookup lets verified non-members preview and accept a 24h invite
+      // without exposing /servers or allowing invite enumeration.
+      allow get: if verifiedUser();
+      allow list: if false;
+
+      allow create: if verifiedUser()
+        && inviteCode.size() >= 4
+        && inviteCode.size() <= 16
+        && request.resource.data.keys().hasAll(['code', 'serverId', 'inviteId', 'serverName', 'roleId', 'createdByUid', 'expiresAt', 'revoked', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['code', 'serverId', 'inviteId', 'serverName', 'iconKey', 'colorKey', 'memberCount', 'roleId', 'createdByUid', 'expiresAt', 'revoked', 'createdAt'])
+        && request.resource.data.code == inviteCode
+        && request.resource.data.createdByUid == request.auth.uid
+        && hasServerPermission(request.resource.data.serverId, 'manageInvites')
+        && request.resource.data.roleId != 'owner'
+        && exists(/databases/$(database)/documents/servers/$(request.resource.data.serverId)/roles/$(request.resource.data.roleId))
+        && validText(request.resource.data.serverName, 80)
+        && validOptionalServerVisuals(request.resource.data)
+        && request.resource.data.revoked == false
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(25, 'h');
+
+      allow update: if verifiedUser()
+        && hasServerPermission(resource.data.serverId, 'manageInvites')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked', 'expiresAt', 'serverName', 'iconKey', 'colorKey', 'memberCount'])
+        && request.resource.data.revoked is bool
+        && request.resource.data.expiresAt is timestamp
+        && validOptionalServerVisuals(request.resource.data);
+
+      allow delete: if verifiedUser()
+        && hasServerPermission(resource.data.serverId, 'manageInvites');
+    }
+
     // Collection-group queries need recursive matches. Their field predicates
     // are intentionally limited to validated participant/self fields.
     match /{path=**}/relationships/{relationshipId} {
@@ -767,7 +1196,8 @@ service cloud.firestore {
     }
 
     match /users/{uid}/blockedUsers/{blockedUid} {
-      allow get, list: if self(uid);
+      allow get: if self(uid) && (resource == null || resource.data.uid == blockedUid);
+      allow list: if self(uid);
 
       allow create: if self(uid)
         && blockedUid != uid
@@ -778,6 +1208,33 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if self(uid);
+    }
+
+    match /users/{uid}/serverQuota/{docId} {
+      allow get: if self(uid) && docId == 'summary' && (resource == null || resource.data.uid == uid);
+      allow list: if false;
+
+      allow create: if self(uid)
+        && docId == 'summary'
+        && request.resource.data.keys().hasAll(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.createdServerIds is list
+        && request.resource.data.createdServerIds.size() <= 3
+        && request.resource.data.createdServerIds.toSet().size() == request.resource.data.createdServerIds.size()
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if self(uid)
+        && docId == 'summary'
+        && request.resource.data.keys().hasAll(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdServerIds is list
+        && request.resource.data.createdServerIds.size() <= 3
+        && request.resource.data.createdServerIds.toSet().size() == request.resource.data.createdServerIds.size()
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
     }
 
     match /users/{uid}/notificationTokens/{tokenId} {
@@ -818,6 +1275,168 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    function validSortedCallMembers(members) {
+      return members is list
+        && members.size() == 2
+        && members[0] is string
+        && members[1] is string
+        && members[0].size() > 0
+        && members[1].size() > 0
+        && members[0] < members[1];
+    }
+
+    function validOptionalSdp(data, field, expectedType) {
+      return !(field in data)
+        || data[field] == null
+        || (
+          data[field] is map
+          && data[field].keys().hasAll(['type', 'sdp'])
+          && data[field].keys().hasOnly(['type', 'sdp'])
+          && data[field].type == expectedType
+          && data[field].sdp is string
+          && data[field].sdp.size() > 0
+          && data[field].sdp.size() <= 65536
+        );
+    }
+
+    function validCallIceCandidate(callId, expectedSenderUid) {
+      let callPath = /databases/$(database)/documents/calls/$(callId);
+      return verifiedUser()
+        && exists(callPath)
+        && get(callPath).data.status in ['ringing', 'accepted']
+        && request.auth.uid == expectedSenderUid
+        && request.resource.data.keys().hasAll(['senderUid', 'memberUids', 'candidate', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['senderUid', 'memberUids', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && request.resource.data.memberUids == get(callPath).data.memberUids
+        && validText(request.resource.data.candidate, 4096)
+        && (!('sdpMid' in request.resource.data) || request.resource.data.sdpMid == null || (request.resource.data.sdpMid is string && request.resource.data.sdpMid.size() <= 128))
+        && (!('sdpMLineIndex' in request.resource.data) || request.resource.data.sdpMLineIndex == null || request.resource.data.sdpMLineIndex is int)
+        && request.resource.data.createdAt == request.time;
+    }
+
+    match /calls/{callId} {
+      allow get: if verifiedUser()
+        && (resource == null || request.auth.uid in resource.data.memberUids);
+
+      allow list: if verifiedUser()
+        && request.auth.uid in resource.data.memberUids;
+
+      allow create: if verifiedUser()
+        && request.resource.data.keys().hasAll(['memberUids', 'callerUid', 'calleeUid', 'callType', 'status', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['memberUids', 'callerUid', 'calleeUid', 'callType', 'status', 'offer', 'answer', 'createdAt', 'updatedAt', 'endedAt'])
+        && validSortedCallMembers(request.resource.data.memberUids)
+        && request.resource.data.callerUid == request.auth.uid
+        && request.resource.data.calleeUid is string
+        && request.resource.data.calleeUid != request.auth.uid
+        && request.resource.data.callerUid in request.resource.data.memberUids
+        && request.resource.data.calleeUid in request.resource.data.memberUids
+        && areFriends(request.resource.data.callerUid, request.resource.data.calleeUid)
+        && neitherBlocked(request.resource.data.callerUid, request.resource.data.calleeUid)
+        && request.resource.data.callType in ['audio', 'video']
+        && request.resource.data.status == 'ringing'
+        && validOptionalSdp(request.resource.data, 'offer', 'offer')
+        && (!('answer' in request.resource.data) || request.resource.data.answer == null)
+        && (!('endedAt' in request.resource.data) || request.resource.data.endedAt == null)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if verifiedUser()
+        && request.auth.uid in resource.data.memberUids
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'offer', 'answer', 'updatedAt', 'endedAt'])
+        && request.resource.data.memberUids == resource.data.memberUids
+        && request.resource.data.callerUid == resource.data.callerUid
+        && request.resource.data.calleeUid == resource.data.calleeUid
+        && request.resource.data.callType == resource.data.callType
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.status in ['ringing', 'accepted', 'declined', 'ended', 'missed']
+        && validOptionalSdp(request.resource.data, 'offer', 'offer')
+        && validOptionalSdp(request.resource.data, 'answer', 'answer')
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            resource.data.status == 'ringing'
+            && (
+              (request.resource.data.status == 'ringing' && request.auth.uid == resource.data.callerUid)
+              || (request.resource.data.status in ['accepted', 'declined'] && request.auth.uid == resource.data.calleeUid)
+              || request.resource.data.status in ['ended', 'missed']
+            )
+          )
+          || (
+            resource.data.status == 'accepted'
+            && request.resource.data.status in ['accepted', 'ended']
+          )
+        )
+        && (
+          (request.resource.data.status in ['declined', 'ended', 'missed'] && request.resource.data.endedAt == request.time)
+          || (!(request.resource.data.status in ['declined', 'ended', 'missed']) && sameOptionalField(resource.data, request.resource.data, 'endedAt'))
+        );
+
+      allow delete: if false;
+
+      match /callerCandidates/{candidateId} {
+        allow get: if verifiedUser()
+          && (resource == null || request.auth.uid in resource.data.memberUids);
+
+        allow list: if verifiedUser()
+          && request.auth.uid in resource.data.memberUids;
+
+        allow create: if exists(/databases/$(database)/documents/calls/$(callId))
+          && validCallIceCandidate(callId, get(/databases/$(database)/documents/calls/$(callId)).data.callerUid);
+
+        allow update, delete: if false;
+      }
+
+      match /calleeCandidates/{candidateId} {
+        allow get: if verifiedUser()
+          && (resource == null || request.auth.uid in resource.data.memberUids);
+
+        allow list: if verifiedUser()
+          && request.auth.uid in resource.data.memberUids;
+
+        allow create: if exists(/databases/$(database)/documents/calls/$(callId))
+          && validCallIceCandidate(callId, get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid);
+
+        allow update, delete: if false;
+      }
+    }
+
+    match /photoQuota/{uid} {
+      allow get: if self(uid) && (resource == null || resource.data.uid == uid);
+      allow list: if false;
+
+      allow create: if self(uid)
+        && request.resource.data.keys().hasAll(['uid', 'dateKey', 'count', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'dateKey', 'count', 'updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.dateKey is string
+        && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.count == 1
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if self(uid)
+        && request.resource.data.keys().hasAll(['uid', 'dateKey', 'count', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'dateKey', 'count', 'updatedAt'])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.dateKey is string
+        && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            request.resource.data.dateKey == resource.data.dateKey
+            && resource.data.count is int
+            && resource.data.count < 15
+            && request.resource.data.count == resource.data.count + 1
+          )
+          || (
+            request.resource.data.dateKey != resource.data.dateKey
+            && request.resource.data.count == 1
+          )
+        );
+
+      allow delete: if false;
     }
 
     // No other document path is readable or writable from client SDKs.

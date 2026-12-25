@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../core/media/cloudinary_config.dart';
+
 class ProfilePresetAvatar {
   const ProfilePresetAvatar({required this.key, required this.label});
 
@@ -231,6 +233,10 @@ class ProfileSavePlan {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   }) {
     final cleanName = displayName.trim();
     final cleanBio = bio.trim();
@@ -249,6 +255,21 @@ class ProfileSavePlan {
       throw ArgumentError('Avatar seçimi desteklenmiyor.');
     }
 
+    final cleanPhotoUrl = photoUrl?.trim();
+    if (!clearPhotoUrl &&
+        cleanPhotoUrl != null &&
+        cleanPhotoUrl.isNotEmpty &&
+        !CloudinaryConfig.isValidCloudinaryUrl(cleanPhotoUrl)) {
+      throw ArgumentError('Geçerli bir profil fotoğrafı bağlantısı gerekli.');
+    }
+    final cleanBannerUrl = bannerUrl?.trim();
+    if (!clearBannerUrl &&
+        cleanBannerUrl != null &&
+        cleanBannerUrl.isNotEmpty &&
+        !CloudinaryConfig.isValidCloudinaryUrl(cleanBannerUrl)) {
+      throw ArgumentError('Geçerli bir profil banner bağlantısı gerekli.');
+    }
+
     return <String, Object?>{
       'displayName': cleanName,
       'bio': cleanBio,
@@ -256,6 +277,14 @@ class ProfileSavePlan {
       'avatarBackground': avatarBackground,
       'avatarPattern': avatarPattern,
       'profileBadge': profileBadge,
+      if (clearPhotoUrl)
+        'photoUrl': null
+      else if (cleanPhotoUrl != null && cleanPhotoUrl.isNotEmpty)
+        'photoUrl': cleanPhotoUrl,
+      if (clearBannerUrl)
+        'bannerUrl': null
+      else if (cleanBannerUrl != null && cleanBannerUrl.isNotEmpty)
+        'bannerUrl': cleanBannerUrl,
     };
   }
 
@@ -308,6 +337,10 @@ class ProfileSavePlan {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
     DateTime? now,
   }) => ProfileSavePlan(
     detailsFields: buildDetailsFields(
@@ -317,6 +350,10 @@ class ProfileSavePlan {
       avatarBackground: avatarBackground,
       avatarPattern: avatarPattern,
       profileBadge: profileBadge,
+      photoUrl: photoUrl,
+      bannerUrl: bannerUrl,
+      clearPhotoUrl: clearPhotoUrl,
+      clearBannerUrl: clearBannerUrl,
     ),
     usernameDecision: evaluateUsernameChange(
       currentUsername: currentUsername,
@@ -353,6 +390,8 @@ class ProfileRecord {
     this.avatarBackground = ProfileAvatarCatalog.defaultBackground,
     this.avatarPattern = ProfileAvatarCatalog.defaultPattern,
     this.profileBadge = ProfileAvatarCatalog.defaultBadge,
+    this.photoUrl,
+    this.bannerUrl,
     this.usernameChangedAt,
   });
 
@@ -364,6 +403,8 @@ class ProfileRecord {
   final String avatarBackground;
   final String avatarPattern;
   final String profileBadge;
+  final String? photoUrl;
+  final String? bannerUrl;
   final DateTime? usernameChangedAt;
 
   static ProfileRecord? fromSnapshot(
@@ -394,8 +435,16 @@ class ProfileRecord {
         profileBadge:
             data['profileBadge'] as String? ??
             ProfileAvatarCatalog.defaultBadge,
+        photoUrl: _optionalString(data['photoUrl']),
+        bannerUrl: _optionalString(data['bannerUrl']),
         usernameChangedAt: _dateTimeFrom(data['usernameChangedAt']),
       );
+
+  static String? _optionalString(Object? value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   static DateTime? _dateTimeFrom(Object? value) {
     if (value is Timestamp) return value.toDate();
@@ -416,6 +465,10 @@ abstract interface class ProfileDataSource {
     required String avatarBackground,
     required String avatarPattern,
     required String profileBadge,
+    String? photoUrl,
+    String? bannerUrl,
+    bool clearPhotoUrl = false,
+    bool clearBannerUrl = false,
   });
   Future<PrivateProfileSettings> getOrCreatePrivateSettings({
     required String uid,

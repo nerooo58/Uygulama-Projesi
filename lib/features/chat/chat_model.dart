@@ -23,6 +23,46 @@ class ChatOperationException implements Exception {
   String toString() => diagnosticMessage;
 }
 
+enum MessageSlowmodeOption {
+  off(0, 'Kapalı'),
+  s5(5, '5 sn'),
+  s15(15, '15 sn'),
+  s30(30, '30 sn'),
+  s60(60, '60 sn');
+
+  const MessageSlowmodeOption(this.seconds, this.label);
+
+  final int seconds;
+  final String label;
+
+  static MessageSlowmodeOption fromSeconds(int? raw) {
+    for (final option in values) {
+      if (option.seconds == raw) return option;
+    }
+    return MessageSlowmodeOption.off;
+  }
+}
+
+enum MessageRetentionOption {
+  off(0, 'Kapalı'),
+  hour1(3600, '1 saat'),
+  hour24(86400, '24 saat'),
+  day7(604800, '7 gün'),
+  day30(2592000, '30 gün');
+
+  const MessageRetentionOption(this.seconds, this.label);
+
+  final int seconds;
+  final String label;
+
+  static MessageRetentionOption fromSeconds(int? raw) {
+    for (final option in values) {
+      if (option.seconds == raw) return option;
+    }
+    return MessageRetentionOption.off;
+  }
+}
+
 class ChatThreadRecord {
   const ChatThreadRecord({
     required this.path,
@@ -36,6 +76,12 @@ class ChatThreadRecord {
     this.lastMessageSenderUid,
     this.lastMessageAt,
     this.lastReadAt = const <String, DateTime>{},
+    this.slowmodeSeconds = 0,
+    this.retentionSeconds = 0,
+    this.pinnedMessageId,
+    this.pinnedMessageText,
+    this.pinnedByUid,
+    this.pinnedAt,
   });
 
   final String path;
@@ -49,6 +95,21 @@ class ChatThreadRecord {
   final String? lastMessageSenderUid;
   final DateTime? lastMessageAt;
   final Map<String, DateTime> lastReadAt;
+  final int slowmodeSeconds;
+  final int retentionSeconds;
+  final String? pinnedMessageId;
+  final String? pinnedMessageText;
+  final String? pinnedByUid;
+  final DateTime? pinnedAt;
+
+  bool get hasPinnedMessage =>
+      pinnedMessageId != null && pinnedMessageId!.isNotEmpty;
+
+  MessageSlowmodeOption get slowmodeOption =>
+      MessageSlowmodeOption.fromSeconds(slowmodeSeconds);
+
+  MessageRetentionOption get retentionOption =>
+      MessageRetentionOption.fromSeconds(retentionSeconds);
 
   String otherUid(String currentUid) {
     for (final uid in memberUids) {
@@ -67,6 +128,42 @@ class ChatThreadRecord {
     if (myRead == null) return true;
     return latestAt.isAfter(myRead);
   }
+
+  ChatThreadRecord copyWith({
+    int? slowmodeSeconds,
+    int? retentionSeconds,
+    Object? pinnedMessageId = _sentinel,
+    Object? pinnedMessageText = _sentinel,
+    Object? pinnedByUid = _sentinel,
+    Object? pinnedAt = _sentinel,
+    DateTime? updatedAt,
+  }) => ChatThreadRecord(
+    path: path,
+    firstUid: firstUid,
+    secondUid: secondUid,
+    memberUids: memberUids,
+    createdByUid: createdByUid,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    lastMessageText: lastMessageText,
+    lastMessageSenderUid: lastMessageSenderUid,
+    lastMessageAt: lastMessageAt,
+    lastReadAt: lastReadAt,
+    slowmodeSeconds: slowmodeSeconds ?? this.slowmodeSeconds,
+    retentionSeconds: retentionSeconds ?? this.retentionSeconds,
+    pinnedMessageId: identical(pinnedMessageId, _sentinel)
+        ? this.pinnedMessageId
+        : pinnedMessageId as String?,
+    pinnedMessageText: identical(pinnedMessageText, _sentinel)
+        ? this.pinnedMessageText
+        : pinnedMessageText as String?,
+    pinnedByUid: identical(pinnedByUid, _sentinel)
+        ? this.pinnedByUid
+        : pinnedByUid as String?,
+    pinnedAt: identical(pinnedAt, _sentinel)
+        ? this.pinnedAt
+        : pinnedAt as DateTime?,
+  );
 
   static ChatThreadRecord? fromSnapshot(
     DocumentSnapshot<Map<String, dynamic>> snapshot,
@@ -91,6 +188,12 @@ class ChatThreadRecord {
       });
     }
 
+    final rawSlowmode = data['slowmodeSeconds'];
+    final rawRetention = data['retentionSeconds'];
+    final rawPinnedId = data['pinnedMessageId'];
+    final rawPinnedText = data['pinnedMessageText'];
+    final rawPinnedBy = data['pinnedByUid'];
+
     return ChatThreadRecord(
       path: snapshot.reference.path,
       firstUid: memberUids[0],
@@ -103,6 +206,14 @@ class ChatThreadRecord {
       lastMessageSenderUid: rawSender is String ? rawSender : null,
       lastMessageAt: _toDate(data['lastMessageAt']),
       lastReadAt: Map<String, DateTime>.unmodifiable(readMap),
+      slowmodeSeconds: rawSlowmode is int ? rawSlowmode : 0,
+      retentionSeconds: rawRetention is int ? rawRetention : 0,
+      pinnedMessageId: rawPinnedId is String && rawPinnedId.isNotEmpty
+          ? rawPinnedId
+          : null,
+      pinnedMessageText: rawPinnedText is String ? rawPinnedText : null,
+      pinnedByUid: rawPinnedBy is String ? rawPinnedBy : null,
+      pinnedAt: _toDate(data['pinnedAt']),
     );
   }
 }
@@ -124,17 +235,39 @@ class ChatMessageRecord {
     required this.id,
     required this.senderUid,
     required this.text,
+    this.imageUrl,
+    this.imageExpiresAt,
     this.createdAt,
     this.editedAt,
+    this.expiresAt,
+    this.pinned = false,
   });
 
   final String id;
   final String senderUid;
   final String text;
+  final String? imageUrl;
+  final DateTime? imageExpiresAt;
   final DateTime? createdAt;
   final DateTime? editedAt;
+  final DateTime? expiresAt;
+  final bool pinned;
 
   bool get isEdited => editedAt != null;
+  bool get hasImage => imageUrl != null && imageUrl!.trim().isNotEmpty;
+
+  bool isImageExpiredAt(DateTime now) {
+    if (!hasImage) return false;
+    final expiry = imageExpiresAt;
+    if (expiry == null) return true;
+    return !expiry.isAfter(now);
+  }
+
+  bool isExpiredAt(DateTime now) {
+    final expiry = expiresAt;
+    if (expiry == null) return false;
+    return !expiry.isAfter(now);
+  }
 
   static ChatMessageRecord? fromSnapshot(
     DocumentSnapshot<Map<String, dynamic>> snapshot,
@@ -144,12 +277,21 @@ class ChatMessageRecord {
     final senderUid = data['senderUid'];
     final text = data['text'];
     if (senderUid is! String || text is! String) return null;
+    final rawPinned = data['pinned'];
+    final rawImageUrl = data['imageUrl'];
+    final cleanImageUrl = rawImageUrl is String && rawImageUrl.trim().isNotEmpty
+        ? rawImageUrl.trim()
+        : null;
     return ChatMessageRecord(
       id: snapshot.id,
       senderUid: senderUid,
       text: text,
+      imageUrl: cleanImageUrl,
+      imageExpiresAt: _toDate(data['imageExpiresAt']),
       createdAt: _toDate(data['createdAt']),
       editedAt: _toDate(data['editedAt']),
+      expiresAt: _toDate(data['expiresAt']),
+      pinned: rawPinned is bool ? rawPinned : false,
     );
   }
 }
@@ -190,6 +332,7 @@ class ChatTypingRecord {
 abstract final class ChatFormatting {
   static const int maxMessageLength = 4000;
   static const int maxPreviewLength = 160;
+  static const int maxPinnedPreviewLength = 240;
   static const int liveMessageLimit = 30;
   static const int maxThreadsLimit = 40;
   static const Duration typingThrottle = Duration(milliseconds: 2500);
@@ -197,10 +340,10 @@ abstract final class ChatFormatting {
 
   static final RegExp _multiWhitespace = RegExp(r'\s+');
 
-  static String previewText(String raw) {
+  static String previewText(String raw, {int maxLength = maxPreviewLength}) {
     final collapsed = raw.trim().replaceAll(_multiWhitespace, ' ');
-    if (collapsed.length <= maxPreviewLength) return collapsed;
-    return '${collapsed.substring(0, maxPreviewLength - 1)}…';
+    if (collapsed.length <= maxLength) return collapsed;
+    return '${collapsed.substring(0, maxLength - 1)}…';
   }
 
   static String formatMessageTime(DateTime? dt) {
@@ -260,6 +403,9 @@ abstract interface class ChatDataSource {
     required String currentUid,
     required String peerUid,
     required String text,
+    int retentionSeconds = 0,
+    String? imageUrl,
+    DateTime? imageExpiresAt,
   });
 
   Future<void> editMessage({
@@ -280,6 +426,24 @@ abstract interface class ChatDataSource {
     required String peerUid,
   });
 
+  Future<void> updateThreadSettings({
+    required String currentUid,
+    required String peerUid,
+    required int slowmodeSeconds,
+    required int retentionSeconds,
+  });
+
+  Future<void> togglePinMessage({
+    required String currentUid,
+    required String peerUid,
+    ChatMessageRecord? message,
+  });
+
+  Future<int> purgeExpiredMessages({
+    required String currentUid,
+    required String peerUid,
+  });
+
   Stream<ChatTypingRecord?> watchTyping({
     required String currentUid,
     required String peerUid,
@@ -293,6 +457,8 @@ abstract interface class ChatDataSource {
 
   void clearCache();
 }
+
+const Object _sentinel = Object();
 
 DateTime? _toDate(Object? value) {
   if (value is Timestamp) return value.toDate();

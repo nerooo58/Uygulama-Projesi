@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../core/firestore/firestore_paths.dart';
+import '../../core/notifications/push_notification_service.dart';
 import '../profile/profile_model.dart';
 import 'friends_model.dart';
 
@@ -414,6 +415,14 @@ class FriendsRepository implements FriendsDataSource {
           'updatedAt': FieldValue.serverTimestamp(),
         });
       }
+      unawaited(
+        PushDispatchService.dispatch(
+          recipientUid: targetUid,
+          type: 'friend_request',
+          title: 'Arkadaşlık İsteği',
+          body: 'Yeni bir arkadaşlık isteği aldınız.',
+        ),
+      );
     } on FriendsOperationException {
       rethrow;
     } on FirebaseException catch (error) {

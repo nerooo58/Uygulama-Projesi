@@ -1,13 +1,27 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../core/auth/auth_error_message.dart';
+import '../../core/media/cloudinary_config.dart';
+import '../../core/media/media_upload_service.dart';
 import '../../core/theme/premium_theme.dart';
+import '../../core/update/update_manifest.dart';
+import '../../core/update/update_service.dart';
+import '../friends/friends_model.dart';
+import '../friends/friends_repository.dart';
+import '../update/update_gate_page.dart';
+import 'app_settings_store.dart';
 import 'profile_image.dart';
 import 'profile_model.dart';
 import 'profile_repository.dart';
+import 'report_user_sheet.dart';
+import 'settings_security_sections.dart';
 
 class ProfileViewPage extends StatelessWidget {
   const ProfileViewPage({
@@ -87,6 +101,7 @@ class _ProfileContents extends StatelessWidget {
                     ProfileBanner(
                       background: profile.avatarBackground,
                       pattern: profile.avatarPattern,
+                      bannerUrl: profile.bannerUrl,
                       height: 112,
                       borderRadius: const BorderRadius.vertical(
                         top: Radius.circular(25),
@@ -112,6 +127,7 @@ class _ProfileContents extends StatelessWidget {
                                 background: profile.avatarBackground,
                                 pattern: profile.avatarPattern,
                                 badge: profile.profileBadge,
+                                photoUrl: profile.photoUrl,
                                 size: 84,
                                 circular: true,
                               ),
@@ -170,10 +186,16 @@ class _ProfileContents extends StatelessWidget {
 }
 
 class ProfileEditPage extends StatefulWidget {
-  const ProfileEditPage({required this.uid, this.repository, super.key});
+  const ProfileEditPage({
+    required this.uid,
+    this.repository,
+    this.mediaService,
+    super.key,
+  });
 
   final String uid;
   final ProfileDataSource? repository;
+  final MediaUploadDataSource? mediaService;
 
   @override
   State<ProfileEditPage> createState() => _ProfileEditPageState();
@@ -185,6 +207,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   final _usernameController = TextEditingController();
   final _bioController = TextEditingController();
   late final ProfileDataSource _repository;
+  late final MediaUploadDataSource _mediaService;
   late final Listenable _formListenable = Listenable.merge([
     _displayNameController,
     _usernameController,
@@ -197,6 +220,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   String _avatarBackground = ProfileAvatarCatalog.defaultBackground;
   String _avatarPattern = ProfileAvatarCatalog.defaultPattern;
   String _profileBadge = ProfileAvatarCatalog.defaultBadge;
+  String? _photoUrl;
+  String? _bannerUrl;
+  bool _uploadingPhoto = false;
+  bool _uploadingBanner = false;
   final ValueNotifier<Duration> _remainingCooldown = ValueNotifier<Duration>(
     Duration.zero,
   );
@@ -208,6 +235,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   void initState() {
     super.initState();
     _repository = widget.repository ?? ProfileRepository();
+    _mediaService = widget.mediaService ?? MediaUploadService();
     _initialProfile = _loadProfile();
   }
 
@@ -230,6 +258,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _avatarPattern =
         profile?.avatarPattern ?? ProfileAvatarCatalog.defaultPattern;
     _profileBadge = profile?.profileBadge ?? ProfileAvatarCatalog.defaultBadge;
+    _photoUrl = profile?.photoUrl;
+    _bannerUrl = profile?.bannerUrl;
     _syncCooldownTimer();
   }
 
@@ -301,14 +331,68 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         _avatarCharacter != profile.avatarCharacter ||
         _avatarBackground != profile.avatarBackground ||
         _avatarPattern != profile.avatarPattern ||
-        _profileBadge != profile.profileBadge;
+        _profileBadge != profile.profileBadge ||
+        (_photoUrl ?? '') != (profile.photoUrl ?? '') ||
+        (_bannerUrl ?? '') != (profile.bannerUrl ?? '');
     final usernameChanged =
         !_isUsernameLocked && normalizedDraftUsername != currentUsername;
     return detailsChanged || usernameChanged;
   }
 
+  Future<void> _uploadProfileImage({required bool isBanner}) async {
+    if (_saving || _uploadingPhoto || _uploadingBanner) return;
+    if (!_mediaService.isConfigured) {
+      setState(() {
+        _error = CloudinaryConfig.notConfiguredMessage;
+        _successMessage = null;
+      });
+      return;
+    }
+
+    setState(() {
+      if (isBanner) {
+        _uploadingBanner = true;
+      } else {
+        _uploadingPhoto = true;
+      }
+      _error = null;
+      _successMessage = null;
+    });
+
+    try {
+      final url = await _mediaService.pickAndUploadPhoto(
+        source: PhotoPickSource.gallery,
+        folder: CloudinaryConfig.profileFolder,
+      );
+      if (!mounted || url == null) return;
+      setState(() {
+        if (isBanner) {
+          _bannerUrl = url;
+        } else {
+          _photoUrl = url;
+        }
+      });
+    } on MediaUploadException catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Fotoğraf yüklenemedi. Lütfen tekrar deneyin.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          if (isBanner) {
+            _uploadingBanner = false;
+          } else {
+            _uploadingPhoto = false;
+          }
+        });
+      }
+    }
+  }
+
   Future<void> _save() async {
-    if (_saving || !_hasChanges) return;
+    if (_saving || _uploadingPhoto || _uploadingBanner || !_hasChanges) return;
     if (!_formKey.currentState!.validate()) return;
 
     final effectiveUsername = _isUsernameLocked
@@ -331,6 +415,11 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       _successMessage = null;
     });
 
+    final hadPhotoUrl = _profile?.photoUrl?.isNotEmpty ?? false;
+    final hadBannerUrl = _profile?.bannerUrl?.isNotEmpty ?? false;
+    final clearPhotoUrl = _photoUrl == null && hadPhotoUrl;
+    final clearBannerUrl = _bannerUrl == null && hadBannerUrl;
+
     try {
       final result = await _repository.saveProfile(
         uid: widget.uid,
@@ -341,6 +430,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         avatarBackground: _avatarBackground,
         avatarPattern: _avatarPattern,
         profileBadge: _profileBadge,
+        photoUrl: _photoUrl,
+        bannerUrl: _bannerUrl,
+        clearPhotoUrl: clearPhotoUrl,
+        clearBannerUrl: clearBannerUrl,
       );
       if (!mounted) return;
       setState(() {
@@ -473,6 +566,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                 background: _avatarBackground,
                                 pattern: _avatarPattern,
                                 badge: _profileBadge,
+                                photoUrl: _photoUrl,
+                                bannerUrl: _bannerUrl,
                               );
                             },
                           ),
@@ -488,14 +583,75 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                 ),
                                 const SizedBox(height: 12),
                                 _PresetAvatarGrid(
-                                  selectedCharacter: _avatarCharacter,
+                                  selectedCharacter: _photoUrl == null
+                                      ? _avatarCharacter
+                                      : '',
                                   background: _avatarBackground,
                                   pattern: _avatarPattern,
                                   compact: isNarrow,
                                   onSelected: (value) => setState(() {
                                     _avatarCharacter = value;
+                                    _photoUrl = null;
+                                    _error = null;
                                     _successMessage = null;
                                   }),
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 8,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      key: const Key(
+                                        'profile-upload-photo-button',
+                                      ),
+                                      onPressed:
+                                          (_saving ||
+                                              _uploadingPhoto ||
+                                              _uploadingBanner)
+                                          ? null
+                                          : () => _uploadProfileImage(
+                                              isBanner: false,
+                                            ),
+                                      icon: _uploadingPhoto
+                                          ? const SizedBox.square(
+                                              dimension: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.photo_library_outlined,
+                                              size: 18,
+                                            ),
+                                      label: Text(
+                                        _uploadingPhoto
+                                            ? 'Yükleniyor…'
+                                            : 'Fotoğraf Yükle',
+                                      ),
+                                    ),
+                                    if (_photoUrl != null)
+                                      TextButton.icon(
+                                        key: const Key(
+                                          'profile-clear-photo-button',
+                                        ),
+                                        onPressed:
+                                            (_saving ||
+                                                _uploadingPhoto ||
+                                                _uploadingBanner)
+                                            ? null
+                                            : () => setState(() {
+                                                _photoUrl = null;
+                                                _error = null;
+                                                _successMessage = null;
+                                              }),
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Fotoğrafı Kaldır'),
+                                      ),
+                                  ],
                                 ),
                                 const SizedBox(height: 20),
                                 Divider(height: 1, color: theme.dividerColor),
@@ -506,14 +662,77 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                 ),
                                 const SizedBox(height: 12),
                                 _PresetBannerGrid(
-                                  selectedBackground: _avatarBackground,
-                                  selectedPattern: _avatarPattern,
+                                  selectedBackground: _bannerUrl == null
+                                      ? _avatarBackground
+                                      : '',
+                                  selectedPattern: _bannerUrl == null
+                                      ? _avatarPattern
+                                      : '',
                                   compact: isNarrow,
                                   onSelected: (banner) => setState(() {
                                     _avatarBackground = banner.background;
                                     _avatarPattern = banner.pattern;
+                                    _bannerUrl = null;
+                                    _error = null;
                                     _successMessage = null;
                                   }),
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 8,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      key: const Key(
+                                        'profile-upload-banner-button',
+                                      ),
+                                      onPressed:
+                                          (_saving ||
+                                              _uploadingPhoto ||
+                                              _uploadingBanner)
+                                          ? null
+                                          : () => _uploadProfileImage(
+                                              isBanner: true,
+                                            ),
+                                      icon: _uploadingBanner
+                                          ? const SizedBox.square(
+                                              dimension: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.wallpaper_outlined,
+                                              size: 18,
+                                            ),
+                                      label: Text(
+                                        _uploadingBanner
+                                            ? 'Yükleniyor…'
+                                            : 'Banner Yükle',
+                                      ),
+                                    ),
+                                    if (_bannerUrl != null)
+                                      TextButton.icon(
+                                        key: const Key(
+                                          'profile-clear-banner-button',
+                                        ),
+                                        onPressed:
+                                            (_saving ||
+                                                _uploadingPhoto ||
+                                                _uploadingBanner)
+                                            ? null
+                                            : () => setState(() {
+                                                _bannerUrl = null;
+                                                _error = null;
+                                                _successMessage = null;
+                                              }),
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Bannerı Kaldır'),
+                                      ),
+                                  ],
                                 ),
                                 const SizedBox(height: 22),
                                 Divider(height: 1, color: theme.dividerColor),
@@ -713,6 +932,8 @@ class _LiveProfileCardPreview extends StatelessWidget {
     required this.background,
     required this.pattern,
     required this.badge,
+    this.photoUrl,
+    this.bannerUrl,
   });
 
   final String displayName;
@@ -722,6 +943,8 @@ class _LiveProfileCardPreview extends StatelessWidget {
   final String background;
   final String pattern;
   final String badge;
+  final String? photoUrl;
+  final String? bannerUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -739,11 +962,14 @@ class _LiveProfileCardPreview extends StatelessWidget {
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               child: KeyedSubtree(
-                key: ValueKey<String>('banner-$background-$pattern'),
+                key: ValueKey<String>(
+                  'banner-$background-$pattern-${bannerUrl ?? ''}',
+                ),
                 child: ProfileBanner(
                   key: const Key('banner-preview'),
                   background: background,
                   pattern: pattern,
+                  bannerUrl: bannerUrl,
                   height: 104,
                 ),
               ),
@@ -775,7 +1001,7 @@ class _LiveProfileCardPreview extends StatelessWidget {
                               ScaleTransition(scale: animation, child: child),
                           child: KeyedSubtree(
                             key: ValueKey<String>(
-                              'avatar-$character-$background-$pattern-$badge',
+                              'avatar-$character-$background-$pattern-$badge-${photoUrl ?? ''}',
                             ),
                             child: ProfileAvatar(
                               key: const Key('avatar-preview'),
@@ -783,6 +1009,7 @@ class _LiveProfileCardPreview extends StatelessWidget {
                               background: background,
                               pattern: pattern,
                               badge: badge,
+                              photoUrl: photoUrl,
                               size: 72,
                               circular: true,
                             ),
@@ -1090,38 +1317,125 @@ class ProfileSettingsPage extends StatefulWidget {
     required this.uid,
     required this.email,
     required this.onSignOut,
+    this.profileRepository,
+    this.friendsRepository,
+    this.reportsRepository,
+    this.settingsStore,
+    this.sendPasswordReset,
+    this.packageMetadataLoader,
+    this.manifestFetcher,
+    this.updateService,
     super.key,
   });
 
   final String uid;
   final String email;
   final Future<void> Function() onSignOut;
+  final ProfileDataSource? profileRepository;
+  final FriendsDataSource? friendsRepository;
+  final SubmittedReportsDataSource? reportsRepository;
+  final AppSettingsStore? settingsStore;
+  final Future<void> Function(String email)? sendPasswordReset;
+  final Future<({String version, int versionCode})> Function()?
+  packageMetadataLoader;
+  final Future<UpdateManifest> Function()? manifestFetcher;
+  final UpdateService? updateService;
 
   @override
   State<ProfileSettingsPage> createState() => _ProfileSettingsPageState();
 }
 
 class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
-  late final ProfileRepository _repository;
+  static const int _resetCooldownDurationSeconds = 60;
+
+  late final ProfileDataSource _repository;
+  late final FriendsDataSource _friendsRepository;
+  late final SubmittedReportsDataSource _reportsRepository;
+  late final AppSettingsStore _settingsStore;
+  late final UpdateService _updateService;
+
   late Future<PrivateProfileSettings> _settings;
   bool? _publicOverride;
-  bool _saving = false;
-  String? _error;
+  bool _savingVisibility = false;
+  String? _visibilityError;
+  String? _preferenceError;
+
+  bool _sendingReset = false;
+  int _resetCooldownSeconds = 0;
+  Timer? _resetCooldownTimer;
+  String? _resetNotice;
+  bool _resetNoticeIsError = false;
+
+  String? _appVersion;
+  int _appVersionCode = 0;
+  bool _checkingUpdate = false;
+  String? _updateNotice;
+  bool _updateNoticeIsError = false;
+  bool _signingOut = false;
 
   @override
   void initState() {
     super.initState();
-    _repository = ProfileRepository();
+    _repository = widget.profileRepository ?? ProfileRepository();
+    _friendsRepository = widget.friendsRepository ?? FriendsRepository();
+    _reportsRepository = widget.reportsRepository ?? ReportRepository();
+    _settingsStore = widget.settingsStore ?? AppSettingsStore.shared;
+    _updateService = widget.updateService ?? UpdateService.shared;
+    _settingsStore.addListener(_handleSettingsStoreChanged);
+    unawaited(_settingsStore.load());
+    unawaited(_loadPackageVersion());
     _settings = _loadSettings();
+  }
+
+  @override
+  void dispose() {
+    _resetCooldownTimer?.cancel();
+    _resetCooldownTimer = null;
+    _settingsStore.removeListener(_handleSettingsStoreChanged);
+    super.dispose();
+  }
+
+  void _handleSettingsStoreChanged() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Future<PrivateProfileSettings> _loadSettings() => _repository
       .getOrCreatePrivateSettings(uid: widget.uid, email: widget.email);
 
+  Future<({String version, int versionCode})> _readPackageMetadata() async {
+    final loader = widget.packageMetadataLoader;
+    if (loader != null) {
+      return loader();
+    }
+    final info = await PackageInfo.fromPlatform();
+    return (
+      version: info.version,
+      versionCode: int.tryParse(info.buildNumber) ?? 0,
+    );
+  }
+
+  Future<void> _loadPackageVersion() async {
+    try {
+      final metadata = await _readPackageMetadata();
+      if (!mounted) return;
+      setState(() {
+        _appVersion = metadata.version.trim();
+        _appVersionCode = metadata.versionCode;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _appVersion ??= '';
+      });
+    }
+  }
+
   Future<void> _setVisibility(bool isPublic) async {
     setState(() {
-      _saving = true;
-      _error = null;
+      _savingVisibility = true;
+      _visibilityError = null;
     });
     try {
       await _repository.setProfileVisibility(
@@ -1129,24 +1443,248 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
         email: widget.email,
         isPublic: isPublic,
       );
-      if (mounted) setState(() => _publicOverride = isPublic);
+      if (mounted) {
+        setState(() => _publicOverride = isPublic);
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = _friendlyError(error));
+      if (mounted) {
+        setState(() => _visibilityError = _friendlyFirestoreError(error));
+      }
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() => _savingVisibility = false);
+      }
     }
   }
 
-  String _friendlyError(Object error) {
-    if (error is FirebaseException) {
-      return error.message ?? 'Ayar kaydedilemedi. Bağlantınızı kontrol edin.';
+  Future<void> _updateLocalPreference(Future<void> Function() action) async {
+    setState(() => _preferenceError = null);
+    try {
+      await action();
+    } on MissingPluginException {
+      // Allow in-memory preference changes in test environments without disk channels.
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _preferenceError =
+            'Tercih dosyaya kaydedilemedi. (Kod: ${_errorCode(error)})';
+      });
     }
-    return 'Ayar kaydedilemedi. Bağlantınızı kontrol edin.';
+  }
+
+  Future<void> _defaultSendPasswordReset(String email) async {
+    final auth = FirebaseAuth.instance;
+    try {
+      await auth.setLanguageCode('tr');
+    } catch (_) {
+      // Language preference is best-effort.
+    }
+    await auth.sendPasswordResetEmail(email: email);
+  }
+
+  Future<void> _handlePasswordReset(String rawEmail) async {
+    if (_sendingReset || _resetCooldownSeconds > 0) return;
+    final cleanEmail = rawEmail.trim();
+    if (cleanEmail.isEmpty) {
+      setState(() {
+        _resetNotice =
+            'Doğrulanmış e-posta adresi bulunamadı. (Kod: missing-email)';
+        _resetNoticeIsError = true;
+      });
+      return;
+    }
+
+    setState(() {
+      _sendingReset = true;
+      _resetNotice = null;
+      _resetNoticeIsError = false;
+    });
+    try {
+      final sender = widget.sendPasswordReset ?? _defaultSendPasswordReset;
+      await sender(cleanEmail);
+      if (!mounted) return;
+      _startResetCooldown();
+      setState(() {
+        _sendingReset = false;
+        _resetNotice =
+            'Şifre sıfırlama bağlantısı $cleanEmail adresine gönderildi. Gelen kutunuzda göremiyorsanız Spam / Gereksiz klasörünü kontrol edin.';
+        _resetNoticeIsError = false;
+      });
+    } on FirebaseAuthException catch (error) {
+      if (!mounted) return;
+      final code = error.code.trim().isEmpty ? 'unknown' : error.code.trim();
+      setState(() {
+        _sendingReset = false;
+        _resetNotice = '${authErrorMessage(code)} (Kod: $code)';
+        _resetNoticeIsError = true;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _sendingReset = false;
+        _resetNotice =
+            'Şifre sıfırlama bağlantısı gönderilemedi. (Kod: ${_errorCode(error)})';
+        _resetNoticeIsError = true;
+      });
+    }
+  }
+
+  void _startResetCooldown() {
+    _resetCooldownTimer?.cancel();
+    _resetCooldownSeconds = _resetCooldownDurationSeconds;
+    _resetCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resetCooldownSeconds <= 1) {
+        timer.cancel();
+        setState(() => _resetCooldownSeconds = 0);
+      } else {
+        setState(() => _resetCooldownSeconds -= 1);
+      }
+    });
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+      _updateNotice = null;
+      _updateNoticeIsError = false;
+    });
+    try {
+      final metadata = await _readPackageMetadata();
+      final fetcher = widget.manifestFetcher ?? _updateService.fetchManifest;
+      final manifest = await fetcher();
+      if (!mounted) return;
+      setState(() {
+        _appVersion = metadata.version.trim();
+        _appVersionCode = metadata.versionCode;
+        _checkingUpdate = false;
+      });
+
+      if (manifest.hasNewerVersion(metadata.versionCode)) {
+        final mandatory = manifest.requiresMandatoryUpdate(
+          metadata.versionCode,
+        );
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (gateContext) => UpdateGatePage(
+              manifest: manifest,
+              mandatory: mandatory,
+              currentVersion: metadata.version.trim().isEmpty
+                  ? 'bilinmiyor'
+                  : metadata.version.trim(),
+              service: _updateService,
+              onContinue: () => Navigator.of(gateContext).pop(),
+            ),
+          ),
+        );
+      } else {
+        setState(() {
+          _updateNotice = 'Uygulamanız güncel.';
+          _updateNoticeIsError = false;
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _checkingUpdate = false;
+        _updateNotice =
+            'Güncelleme kontrolü başarısız oldu: $error (Kod: ${_errorCode(error)})';
+        _updateNoticeIsError = true;
+      });
+    }
+  }
+
+  Future<void> _confirmAndSignOut() async {
+    if (_signingOut) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('settings-sign-out-dialog'),
+        backgroundColor: PremiumTheme.panel,
+        title: const Text('Çıkış yapılsın mı?'),
+        content: const Text(
+          'Oturumunuz kapatılacak, aktif arama veya sesli oda bağlantılarınız sonlandırılacak.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('settings-sign-out-cancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            key: const Key('settings-sign-out-confirm'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4F7A),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Çıkış Yap'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _signingOut = true);
+    try {
+      await widget.onSignOut();
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _signingOut = false;
+        _updateNotice =
+            'Çıkış işlemi tamamlanamadı. (Kod: ${_errorCode(error)})';
+        _updateNoticeIsError = true;
+      });
+    }
+  }
+
+  String _friendlyFirestoreError(Object error) {
+    if (error is FirebaseException) {
+      final code = error.code.trim().isEmpty ? 'unknown' : error.code.trim();
+      final base = error.message?.trim().isNotEmpty == true
+          ? error.message!.trim()
+          : 'Ayar kaydedilemedi. Bağlantınızı kontrol edin.';
+      return '$base (Kod: $code)';
+    }
+    return 'Ayar kaydedilemedi. Bağlantınızı kontrol edin. (Kod: ${_errorCode(error)})';
+  }
+
+  String _errorCode(Object error) {
+    if (error is FirebaseException && error.code.trim().isNotEmpty) {
+      return error.code.trim();
+    }
+    if (error is HttpException) return 'http-error';
+    if (error is SocketException) return 'network-error';
+    if (error is TimeoutException) return 'timeout';
+    if (error is FormatException) return 'invalid-format';
+    return error.runtimeType.toString();
+  }
+
+  String _versionLabel() {
+    final version = _appVersion;
+    if (version == null) {
+      return 'Enano sürümü yükleniyor…';
+    }
+    if (version.isEmpty) {
+      return 'Enano (sürüm bilgisi alınamadı)';
+    }
+    if (_appVersionCode > 0) {
+      return 'Enano v$version (+$_appVersionCode)';
+    }
+    return 'Enano v$version';
   }
 
   @override
   Widget build(BuildContext context) => _ProfileScaffold(
-    title: 'Hesap ve gizlilik',
+    title: 'Ayarlar & Güvenlik',
     child: FutureBuilder<PrivateProfileSettings>(
       future: _settings,
       builder: (context, snapshot) {
@@ -1167,11 +1705,16 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
             onRetry: () => setState(() => _settings = _loadSettings()),
           );
         }
+        final effectivePublic = _publicOverride ?? settings.isPublic;
+        final resolvedEmail = settings.email.trim().isNotEmpty
+            ? settings.email.trim()
+            : widget.email.trim();
+
         return LayoutBuilder(
           builder: (context, constraints) {
             final horizontal = constraints.maxWidth < 520 ? 16.0 : 28.0;
             return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(horizontal, 20, horizontal, 30),
+              padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 32),
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 720),
@@ -1183,37 +1726,76 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              'Hesap',
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            const SizedBox(height: 14),
-                            _SettingsRow(
-                              label: 'Firebase UID',
-                              value: widget.uid,
-                            ),
-                            _SettingsRow(
-                              label: 'E-posta',
-                              value: settings.email,
-                            ),
-                            const _SettingsRow(
-                              label: 'Doğrulama',
-                              value: 'E-posta doğrulandı',
+                            const SettingsSectionHeader(
+                              icon: Icons.visibility_outlined,
+                              title: 'Gizlilik',
+                              subtitle:
+                                  'Profil görünürlüğü ve çevrimiçi durum kontrolleri.',
                             ),
                             const SizedBox(height: 12),
-                            OutlinedButton.icon(
-                              onPressed: _saving
+                            SwitchListTile.adaptive(
+                              key: const Key(
+                                'settings-profile-visibility-switch',
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                              value: effectivePublic,
+                              onChanged: _savingVisibility
                                   ? null
-                                  : () async {
-                                      await widget.onSignOut();
-                                      if (context.mounted) {
-                                        Navigator.of(
-                                          context,
-                                        ).popUntil((route) => route.isFirst);
-                                      }
-                                    },
-                              icon: const Icon(Icons.logout_rounded),
-                              label: const Text('Çıkış yap'),
+                                  : _setVisibility,
+                              title: Text(
+                                effectivePublic
+                                    ? 'Herkese açık profil'
+                                    : 'Gizli profil',
+                              ),
+                              subtitle: Text(
+                                effectivePublic
+                                    ? 'Doğrulanmış kullanıcılar profilinizi ve avatarınızı görebilir.'
+                                    : 'Profilinizi ve avatarınızı yalnızca siz görebilirsiniz.',
+                              ),
+                            ),
+                            if (_savingVisibility)
+                              const Padding(
+                                padding: EdgeInsets.only(bottom: 8),
+                                child: LinearProgressIndicator(),
+                              ),
+                            if (_visibilityError != null) ...[
+                              SettingsNoticeBanner(
+                                key: const Key('settings-visibility-error'),
+                                text: _visibilityError!,
+                                isError: true,
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            Divider(
+                              height: 18,
+                              color: Colors.white.withValues(alpha: .10),
+                            ),
+                            SwitchListTile.adaptive(
+                              key: const Key(
+                                'settings-online-visibility-switch',
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                              value: _settingsStore.showOnlineStatus,
+                              onChanged: (value) => unawaited(
+                                _updateLocalPreference(
+                                  () => _settingsStore.setShowOnlineStatus(
+                                    value,
+                                  ),
+                                ),
+                              ),
+                              title: const Text(
+                                'Çevrimiçi / Son Görülme Göster',
+                              ),
+                              subtitle: Text(
+                                _settingsStore.showOnlineStatus
+                                    ? 'Çevrimiçi durumunuz sohbetlerde ve arkadaş listenizde paylaşılır.'
+                                    : 'Gizli mod aktif: Yeni çevrimiçi bilgisi gönderilmez.',
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'E-posta ve özel hesap bilgileri herkese açık profil belgesinde tutulmaz.',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
                         ),
@@ -1224,35 +1806,285 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              'Gizlilik',
-                              style: Theme.of(context).textTheme.titleLarge,
+                            const SettingsSectionHeader(
+                              icon: Icons.tune_rounded,
+                              title: 'Deneyim & Bildirim Tercihleri',
+                              subtitle:
+                                  'Cihazınızda yerel olarak saklanan kullanım tercihleri.',
+                              accentColor: Color(0xFFB45DFF),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 12),
                             SwitchListTile.adaptive(
+                              key: const Key('settings-haptic-switch'),
                               contentPadding: EdgeInsets.zero,
-                              value: _publicOverride ?? settings.isPublic,
-                              onChanged: _saving ? null : _setVisibility,
-                              title: Text(
-                                (_publicOverride ?? settings.isPublic)
-                                    ? 'Herkese açık profil'
-                                    : 'Gizli profil',
+                              value: _settingsStore.hapticEnabled,
+                              onChanged: (value) => unawaited(
+                                _updateLocalPreference(
+                                  () => _settingsStore.setHapticEnabled(value),
+                                ),
                               ),
-                              subtitle: Text(
-                                (_publicOverride ?? settings.isPublic)
-                                    ? 'Doğrulanmış kullanıcılar profilinizi ve avatarınızı görebilir.'
-                                    : 'Profilinizi ve avatarınızı yalnızca siz görebilirsiniz.',
+                              title: const Text(
+                                'Dokunsal Geri Bildirim (Titreşim)',
+                              ),
+                              subtitle: const Text(
+                                'Buton ve kart dokunuşlarında hafif titreşim uygular.',
                               ),
                             ),
-                            if (_saving) const LinearProgressIndicator(),
-                            if (_error != null) ...[
-                              const SizedBox(height: 10),
-                              _InlineNotice(text: _error!, isError: true),
+                            Divider(
+                              height: 16,
+                              color: Colors.white.withValues(alpha: .10),
+                            ),
+                            SwitchListTile.adaptive(
+                              key: const Key(
+                                'settings-in-app-notifications-switch',
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                              value: _settingsStore.inAppNotificationsEnabled,
+                              onChanged: (value) => unawaited(
+                                _updateLocalPreference(
+                                  () => _settingsStore
+                                      .setInAppNotificationsEnabled(value),
+                                ),
+                              ),
+                              title: const Text('Uygulama İçi Bildirimler'),
+                              subtitle: const Text(
+                                'Uygulama içi uyarı tercihini saklar. Anlık bildirim (push) desteği Aşama 17’de eklenecektir.',
+                              ),
+                            ),
+                            if (_preferenceError != null) ...[
+                              const SizedBox(height: 8),
+                              SettingsNoticeBanner(
+                                key: const Key('settings-preference-error'),
+                                text: _preferenceError!,
+                                isError: true,
+                              ),
                             ],
-                            const SizedBox(height: 6),
-                            Text(
-                              'E-posta ve özel hesap bilgileri herkese açık profil belgesinde tutulmaz.',
-                              style: Theme.of(context).textTheme.bodySmall,
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      PremiumGlassPanel(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const SettingsSectionHeader(
+                              icon: Icons.security_rounded,
+                              title: 'Güvenlik & Hesap',
+                              subtitle:
+                                  'Parola sıfırlama, engellenen kişiler ve rapor geçmişi.',
+                              accentColor: PremiumTheme.pink,
+                            ),
+                            const SizedBox(height: 14),
+                            SettingsInfoRow(
+                              label: 'E-posta',
+                              value: resolvedEmail,
+                              trailing: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(
+                                    0xFF4ADE80,
+                                  ).withValues(alpha: .16),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Text(
+                                  'Doğrulandı',
+                                  style: TextStyle(
+                                    color: Color(0xFF86EFAC),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SettingsInfoRow(
+                              label: 'Firebase UID',
+                              value: widget.uid,
+                            ),
+                            const SizedBox(height: 14),
+                            EnanoPressable(
+                              enabled:
+                                  !_sendingReset && _resetCooldownSeconds == 0,
+                              child: OutlinedButton.icon(
+                                key: const Key('settings-password-reset-button'),
+                                onPressed:
+                                    (_sendingReset || _resetCooldownSeconds > 0)
+                                    ? null
+                                    : () => unawaited(
+                                        _handlePasswordReset(resolvedEmail),
+                                      ),
+                                icon: _sendingReset
+                                    ? const SizedBox.square(
+                                        dimension: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.lock_reset_rounded),
+                                label: Text(
+                                  _resetCooldownSeconds > 0
+                                      ? 'Tekrar gönder (${_resetCooldownSeconds}s)'
+                                      : 'Şifre Sıfırlama Bağlantısı Gönder',
+                                ),
+                              ),
+                            ),
+                            if (_resetNotice != null) ...[
+                              const SizedBox(height: 10),
+                              SettingsNoticeBanner(
+                                key: const Key('settings-password-reset-notice'),
+                                text: _resetNotice!,
+                                isError: _resetNoticeIsError,
+                                isSuccess: !_resetNoticeIsError,
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            SettingsActionTile(
+                              key: const Key('settings-blocked-users-tile'),
+                              icon: Icons.block_rounded,
+                              title: 'Engellenen Kullanıcılar',
+                              subtitle:
+                                  'Engellediğiniz kişileri görüntüleyin ve tek dokunuşla kaldırın.',
+                              accentColor: const Color(0xFFFF718A),
+                              onTap: () => unawaited(
+                                showBlockedUsersSheet(
+                                  context: context,
+                                  currentUid: widget.uid,
+                                  friendsRepository: _friendsRepository,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SettingsActionTile(
+                              key: const Key('settings-submitted-reports-tile'),
+                              icon: Icons.flag_outlined,
+                              title: 'Gönderdiğim Raporlar',
+                              subtitle:
+                                  'İlettiğiniz güvenlik bildirimlerini ve tarihlerini inceleyin.',
+                              accentColor: PremiumTheme.pink,
+                              onTap: () => unawaited(
+                                showSubmittedReportsSheet(
+                                  context: context,
+                                  currentUid: widget.uid,
+                                  reportsRepository: _reportsRepository,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      PremiumGlassPanel(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const SettingsSectionHeader(
+                              icon: Icons.system_update_rounded,
+                              title: 'Uygulama & Güncelleme',
+                              subtitle:
+                                  'Yüklü sürüm bilgisi, güncelleme denetimi ve oturum.',
+                            ),
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: .04),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: .10),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const EnanoLogoMark(size: 30),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      _versionLabel(),
+                                      key: const Key('settings-app-version-text'),
+                                      style: const TextStyle(
+                                        color: Color(0xFFF4F5FF),
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            EnanoPressable(
+                              enabled: !_checkingUpdate,
+                              child: OutlinedButton.icon(
+                                key: const Key('settings-check-update-button'),
+                                onPressed: _checkingUpdate
+                                    ? null
+                                    : () => unawaited(_checkForUpdates()),
+                                icon: _checkingUpdate
+                                    ? const SizedBox.square(
+                                        dimension: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.refresh_rounded),
+                                label: Text(
+                                  _checkingUpdate
+                                      ? 'Kontrol ediliyor…'
+                                      : 'Güncellemeyi Kontrol Et',
+                                ),
+                              ),
+                            ),
+                            if (_updateNotice != null) ...[
+                              const SizedBox(height: 10),
+                              SettingsNoticeBanner(
+                                key: const Key('settings-update-status-notice'),
+                                text: _updateNotice!,
+                                isError: _updateNoticeIsError,
+                                isSuccess: !_updateNoticeIsError,
+                              ),
+                            ],
+                            const SizedBox(height: 16),
+                            Divider(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: .10),
+                            ),
+                            const SizedBox(height: 16),
+                            EnanoPressable(
+                              enabled: !_signingOut,
+                              child: OutlinedButton.icon(
+                                key: const Key('settings-sign-out-button'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFFFF8AA1),
+                                  side: BorderSide(
+                                    color: const Color(
+                                      0xFFFF4F7A,
+                                    ).withValues(alpha: .45),
+                                  ),
+                                ),
+                                onPressed: _signingOut
+                                    ? null
+                                    : () => unawaited(_confirmAndSignOut()),
+                                icon: _signingOut
+                                    ? const SizedBox.square(
+                                        dimension: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.logout_rounded),
+                                label: Text(
+                                  _signingOut
+                                      ? 'Çıkış yapılıyor…'
+                                      : 'Çıkış Yap',
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -1265,33 +2097,6 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
           },
         );
       },
-    ),
-  );
-}
-
-class _SettingsRow extends StatelessWidget {
-  const _SettingsRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 6),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 104,
-          child: Text(label, style: Theme.of(context).textTheme.bodySmall),
-        ),
-        Expanded(
-          child: Text(
-            value.isEmpty ? 'Oturum açık' : value,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-        ),
-      ],
     ),
   );
 }

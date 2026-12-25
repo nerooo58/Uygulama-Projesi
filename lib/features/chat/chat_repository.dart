@@ -1,6 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../core/firestore/firestore_paths.dart';
+import '../../core/media/cloudinary_config.dart';
+import '../../core/media/photo_quota_repository.dart';
+import '../../core/notifications/push_notification_service.dart';
 import '../friends/friends_model.dart';
 import '../friends/friends_repository.dart';
 import '../profile/profile_model.dart';
@@ -198,9 +201,14 @@ class ChatRepository implements ChatDataSource {
     required String currentUid,
     required String peerUid,
     required String text,
+    int retentionSeconds = 0,
+    String? imageUrl,
+    DateTime? imageExpiresAt,
   }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) {
+    final cleanImageUrl = imageUrl?.trim();
+    final hasImage = cleanImageUrl != null && cleanImageUrl.isNotEmpty;
+    if (!hasImage && trimmed.isEmpty) {
       throw const ChatOperationException('Boş mesaj gönderilemez.');
     }
     if (trimmed.length > ChatFormatting.maxMessageLength) {
@@ -208,19 +216,41 @@ class ChatRepository implements ChatDataSource {
         'Mesaj en fazla 4000 karakter olabilir.',
       );
     }
+    if (hasImage && !CloudinaryConfig.isValidCloudinaryUrl(cleanImageUrl)) {
+      throw const ChatOperationException('Geçersiz fotoğraf bağlantısı.');
+    }
     await verifyCanMessage(currentUid: currentUid, peerUid: peerUid);
 
     try {
       final threadRef = _threadDoc(currentUid, peerUid);
       final messageRef = _messagesCol(currentUid, peerUid).doc();
-      final preview = ChatFormatting.previewText(trimmed);
+      final preview = trimmed.isNotEmpty
+          ? ChatFormatting.previewText(trimmed)
+          : '📷 Fotoğraf';
 
-      final batch = _firestore.batch();
-      batch.set(messageRef, <String, Object?>{
+      final messagePayload = <String, Object?>{
         'senderUid': currentUid,
         'text': trimmed,
         'createdAt': FieldValue.serverTimestamp(),
-      });
+        'pinned': false,
+      };
+      if (hasImage) {
+        final effectiveImageExpiry = (imageExpiresAt ??
+                DateTime.now().toUtc().add(PhotoQuotaLimits.chatPhotoLifetime))
+            .toUtc();
+        messagePayload['imageUrl'] = cleanImageUrl;
+        messagePayload['imageExpiresAt'] = Timestamp.fromDate(
+          effectiveImageExpiry,
+        );
+      }
+      if (retentionSeconds > 0) {
+        messagePayload['expiresAt'] = Timestamp.fromDate(
+          DateTime.now().toUtc().add(Duration(seconds: retentionSeconds + 2)),
+        );
+      }
+
+      final batch = _firestore.batch();
+      batch.set(messageRef, messagePayload);
       batch.update(threadRef, <String, Object?>{
         'lastMessageText': preview,
         'lastMessageSenderUid': currentUid,
@@ -229,6 +259,14 @@ class ChatRepository implements ChatDataSource {
         'lastReadAt.$currentUid': FieldValue.serverTimestamp(),
       });
       await batch.commit();
+      unawaited(
+        PushDispatchService.dispatch(
+          recipientUid: peerUid,
+          type: 'dm',
+          title: 'Yeni Mesaj',
+          body: preview,
+        ),
+      );
     } on ChatOperationException {
       rethrow;
     } on FirebaseException catch (error) {
@@ -288,6 +326,93 @@ class ChatRepository implements ChatDataSource {
       });
     } on FirebaseException {
       // Read receipts are best-effort and must not disrupt messaging.
+    }
+  }
+
+  @override
+  Future<void> updateThreadSettings({
+    required String currentUid,
+    required String peerUid,
+    required int slowmodeSeconds,
+    required int retentionSeconds,
+  }) async {
+    try {
+      await _threadDoc(currentUid, peerUid).update(<String, Object?>{
+        'slowmodeSeconds': MessageSlowmodeOption.fromSeconds(
+          slowmodeSeconds,
+        ).seconds,
+        'retentionSeconds': MessageRetentionOption.fromSeconds(
+          retentionSeconds,
+        ).seconds,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      throw ChatOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> togglePinMessage({
+    required String currentUid,
+    required String peerUid,
+    ChatMessageRecord? message,
+  }) async {
+    try {
+      final threadRef = _threadDoc(currentUid, peerUid);
+      final batch = _firestore.batch();
+      if (message == null) {
+        batch.update(threadRef, <String, Object?>{
+          'pinnedMessageId': null,
+          'pinnedMessageText': null,
+          'pinnedByUid': null,
+          'pinnedAt': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        final rawPinText = message.text.trim().isNotEmpty
+            ? message.text
+            : (message.hasImage ? '📷 Fotoğraf' : '');
+        batch.update(threadRef, <String, Object?>{
+          'pinnedMessageId': message.id,
+          'pinnedMessageText': ChatFormatting.previewText(
+            rawPinText,
+            maxLength: ChatFormatting.maxPinnedPreviewLength,
+          ),
+          'pinnedByUid': currentUid,
+          'pinnedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        batch.update(
+          _messagesCol(currentUid, peerUid).doc(message.id),
+          <String, Object?>{'pinned': true},
+        );
+      }
+      await batch.commit();
+    } on FirebaseException catch (error) {
+      throw ChatOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<int> purgeExpiredMessages({
+    required String currentUid,
+    required String peerUid,
+  }) async {
+    try {
+      final snap = await _messagesCol(currentUid, peerUid)
+          .where('expiresAt', isLessThanOrEqualTo: Timestamp.now())
+          .limit(20)
+          .get();
+      if (snap.docs.isEmpty) return 0;
+      final batch = _firestore.batch();
+      for (final doc in snap.docs) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit();
+      return snap.docs.length;
+    } on FirebaseException {
+      // Best-effort lazy cleanup must not block messaging.
+      return 0;
     }
   }
 

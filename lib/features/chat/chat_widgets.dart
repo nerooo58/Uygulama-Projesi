@@ -2,11 +2,118 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../core/media/chat_photo_attachment.dart';
 import '../../core/theme/premium_theme.dart';
 import '../profile/profile_image.dart';
 import '../profile/profile_model.dart';
 import 'chat_model.dart';
 import 'presence_model.dart';
+
+/// Lightweight ambient chat backdrop with top-right purple and bottom-left cyan blooms.
+///
+/// Rendered inside a [RepaintBoundary] without BackdropFilter, Opacity layers,
+/// or looping animations so scrolling stays smooth on mid-range Android devices.
+class ChatAmbientBackdrop extends StatelessWidget {
+  const ChatAmbientBackdrop({super.key});
+
+  @override
+  Widget build(BuildContext context) => const RepaintBoundary(
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xFF0A0D1C),
+                Color(0xFF060812),
+                Color(0xFF090B18),
+              ],
+              stops: [0.0, 0.52, 1.0],
+            ),
+          ),
+        ),
+        Positioned(
+          top: -220,
+          right: -200,
+          child: _SoftGlowOrb(
+            color: Color(0xFFB52CA8),
+            intensity: 0.42,
+            size: 560,
+          ),
+        ),
+        Positioned(
+          top: -80,
+          right: -90,
+          child: _SoftGlowOrb(
+            color: Color(0xFF6B2FA0),
+            intensity: 0.24,
+            size: 460,
+          ),
+        ),
+        Positioned(
+          bottom: -240,
+          left: -210,
+          child: _SoftGlowOrb(
+            color: Color(0xFF14A4BA),
+            intensity: 0.40,
+            size: 560,
+          ),
+        ),
+        Positioned(
+          bottom: -110,
+          left: -90,
+          child: _SoftGlowOrb(
+            color: Color(0xFF0D647D),
+            intensity: 0.24,
+            size: 430,
+          ),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x14000000), Color(0x22000000)],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _SoftGlowOrb extends StatelessWidget {
+  const _SoftGlowOrb({
+    required this.color,
+    required this.intensity,
+    required this.size,
+  });
+
+  final Color color;
+  final double intensity;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: RadialGradient(
+          colors: [
+            color.withValues(alpha: intensity),
+            color.withValues(alpha: intensity * 0.42),
+            color.withValues(alpha: 0),
+          ],
+          stops: const [0.0, 0.46, 1.0],
+        ),
+      ),
+    ),
+  );
+}
 
 /// Wraps [ProfileAvatar] with a Discord-style live presence dot.
 ///
@@ -44,6 +151,7 @@ class OnlineAvatarBadge extends StatelessWidget {
             background: profile.avatarBackground,
             pattern: profile.avatarPattern,
             badge: profile.profileBadge,
+            photoUrl: profile.photoUrl,
             size: size,
             circular: true,
           ),
@@ -61,10 +169,10 @@ class OnlineAvatarBadge extends StatelessWidget {
                 height: dotSize,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: online ? _onlineGreen : PremiumTheme.midnight,
+                  color: online ? _onlineGreen : const Color(0xFF0B0E1D),
                   border: Border.all(
                     color: online
-                        ? PremiumTheme.midnight
+                        ? const Color(0xFF0B0E1D)
                         : const Color(0xFF6B7394),
                     width: online ? 2.2 : 2.0,
                   ),
@@ -169,115 +277,245 @@ class TypingIndicatorDotsState extends State<TypingIndicatorDots>
   }
 }
 
-/// High-contrast chat bubble with optional one-shot Slide + Scale entrance.
+/// High-contrast chat bubble matching the ENANO neon glass style with
+/// real read/sent receipt ticks and optional one-shot Slide + Scale entrance.
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
     required this.message,
     required this.isMine,
     required this.onLongPress,
+    this.peerLastReadAt,
+    this.maxWidth,
     this.animateEntrance = false,
+    this.now,
     super.key,
   });
 
   final ChatMessageRecord message;
   final bool isMine;
   final VoidCallback onLongPress;
+  final DateTime? peerLastReadAt;
+  final double? maxWidth;
   final bool animateEntrance;
+  final DateTime? now;
 
-  static const _mineDecoration = BoxDecoration(
+  static const BorderRadius _mineOuterRadius = BorderRadius.only(
+    topLeft: Radius.circular(18),
+    topRight: Radius.circular(18),
+    bottomLeft: Radius.circular(18),
+    bottomRight: Radius.circular(5),
+  );
+
+  static const BorderRadius _mineInnerRadius = BorderRadius.only(
+    topLeft: Radius.circular(16.7),
+    topRight: Radius.circular(16.7),
+    bottomLeft: Radius.circular(16.7),
+    bottomRight: Radius.circular(3.7),
+  );
+
+  static const BorderRadius _peerRadius = BorderRadius.only(
+    topLeft: Radius.circular(18),
+    topRight: Radius.circular(18),
+    bottomLeft: Radius.circular(5),
+    bottomRight: Radius.circular(18),
+  );
+
+  static const BoxDecoration _mineBorderDecoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: [Color(0xFF47E6DF), Color(0xFF8C7DFF), Color(0xFFFF59C7)],
+    ),
+    borderRadius: _mineOuterRadius,
+    boxShadow: [
+      BoxShadow(
+        color: Color(0x2855E6E0),
+        blurRadius: 14,
+        offset: Offset(-2, 4),
+      ),
+      BoxShadow(
+        color: Color(0x24FF4FCB),
+        blurRadius: 14,
+        offset: Offset(2, 4),
+      ),
+    ],
+  );
+
+  static const BoxDecoration _mineFillDecoration = BoxDecoration(
     gradient: LinearGradient(
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
-      colors: [Color(0xFF1A5A6B), Color(0xFF2B3A6B)],
+      colors: [Color(0xEB1A5466), Color(0xEB3B3D70), Color(0xEB6B3068)],
+      stops: [0.0, 0.56, 1.0],
     ),
-    borderRadius: BorderRadius.only(
-      topLeft: Radius.circular(18),
-      topRight: Radius.circular(18),
-      bottomLeft: Radius.circular(18),
-      bottomRight: Radius.circular(5),
-    ),
-    border: Border.fromBorderSide(BorderSide(color: Color(0x4055E6E0))),
+    borderRadius: _mineInnerRadius,
   );
 
-  static const _peerDecoration = BoxDecoration(
-    color: Color(0xE6181C36),
-    borderRadius: BorderRadius.only(
-      topLeft: Radius.circular(18),
-      topRight: Radius.circular(18),
-      bottomLeft: Radius.circular(5),
-      bottomRight: Radius.circular(18),
+  static const BoxDecoration _peerDecoration = BoxDecoration(
+    color: Color(0xD91A1F31),
+    borderRadius: _peerRadius,
+    border: Border.fromBorderSide(
+      BorderSide(color: Color(0x479AA5C7), width: 1.0),
     ),
-    border: Border.fromBorderSide(BorderSide(color: Color(0x28FFFFFF))),
+    boxShadow: [
+      BoxShadow(
+        color: Color(0x28000000),
+        blurRadius: 10,
+        offset: Offset(0, 4),
+      ),
+    ],
   );
+
+  static bool isReadByPeer({
+    required ChatMessageRecord message,
+    required bool isMine,
+    required DateTime? peerLastReadAt,
+  }) {
+    if (!isMine) {
+      return false;
+    }
+    final createdAt = message.createdAt;
+    if (createdAt == null || peerLastReadAt == null) {
+      return false;
+    }
+    return !peerLastReadAt.isBefore(createdAt);
+  }
 
   @override
   Widget build(BuildContext context) {
     final timeLabel = ChatFormatting.formatMessageTime(message.createdAt);
-    final bubble = Align(
-      alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.78,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3.5),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onLongPress: onLongPress,
-              borderRadius: BorderRadius.circular(18),
-              child: Ink(
-                decoration: isMine ? _mineDecoration : _peerDecoration,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(13, 9, 13, 7),
-                  child: Column(
-                    crossAxisAlignment: isMine
-                        ? CrossAxisAlignment.end
-                        : CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        message.text,
-                        style: const TextStyle(
-                          color: Color(0xFFF5F7FF),
-                          fontSize: 14.5,
-                          height: 1.38,
-                        ),
+    final isRead = isReadByPeer(
+      message: message,
+      isMine: isMine,
+      peerLastReadAt: peerLastReadAt,
+    );
+    final effectiveMaxWidth =
+        maxWidth ?? (math.min(MediaQuery.sizeOf(context).width, 860.0) * 0.78);
+
+    final effectiveNow = now ?? DateTime.now();
+    final hasCaption = message.text.trim().isNotEmpty;
+    final photoMaxWidth = (effectiveMaxWidth - 28).clamp(150.0, 260.0);
+
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 13, 8),
+      child: Column(
+        crossAxisAlignment: isMine
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (message.hasImage) ...[
+            ChatPhotoAttachment(
+              messageId: message.id,
+              imageUrl: message.imageUrl!,
+              isExpired: message.isImageExpiredAt(effectiveNow),
+              caption: message.text,
+              maxWidth: photoMaxWidth,
+            ),
+            if (hasCaption) const SizedBox(height: 7),
+          ],
+          if (hasCaption || !message.hasImage)
+            Text(
+              message.text,
+              style: const TextStyle(
+                color: Color(0xFFF5F7FF),
+                fontSize: 15,
+                height: 1.36,
+              ),
+            ),
+          if (timeLabel.isNotEmpty || message.isEdited || isMine) ...[
+            const SizedBox(height: 5),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (message.isEdited)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 5),
+                    child: Text(
+                      'düzenlendi',
+                      style: TextStyle(
+                        color: Color(0xB8C5CCE2),
+                        fontSize: 10.5,
+                        fontStyle: FontStyle.italic,
                       ),
-                      if (timeLabel.isNotEmpty || message.isEdited) ...[
-                        const SizedBox(height: 4),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (message.isEdited)
-                              const Padding(
-                                padding: EdgeInsets.only(right: 5),
-                                child: Text(
-                                  'düzenlendi',
-                                  style: TextStyle(
-                                    color: Color(0xB3B7BED7),
-                                    fontSize: 10.5,
-                                    fontStyle: FontStyle.italic,
-                                  ),
-                                ),
-                              ),
-                            if (timeLabel.isNotEmpty)
-                              Text(
-                                timeLabel,
-                                style: const TextStyle(
-                                  color: Color(0xCCB7BED7),
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
+                    ),
+                  ),
+                if (timeLabel.isNotEmpty)
+                  Text(
+                    timeLabel,
+                    style: TextStyle(
+                      color: isMine
+                          ? const Color(0xD9D4DBEE)
+                          : const Color(0xFFB3BBD4),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                if (isMine) ...[
+                  const SizedBox(width: 4),
+                  Icon(
+                    isRead ? Icons.done_all_rounded : Icons.done_rounded,
+                    key: Key(
+                      isRead
+                          ? 'msg-read-receipt-${message.id}'
+                          : 'msg-sent-receipt-${message.id}',
+                    ),
+                    size: 15,
+                    color: isRead
+                        ? PremiumTheme.cyan
+                        : const Color(0xB3B7BED7),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final bubbleSurface = isMine
+        ? DecoratedBox(
+            decoration: _mineBorderDecoration,
+            child: Padding(
+              padding: const EdgeInsets.all(1.3),
+              child: ClipRRect(
+                borderRadius: _mineInnerRadius,
+                child: DecoratedBox(
+                  decoration: _mineFillDecoration,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onLongPress: onLongPress,
+                      borderRadius: _mineInnerRadius,
+                      child: content,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
+          )
+        : ClipRRect(
+            borderRadius: _peerRadius,
+            child: DecoratedBox(
+              decoration: _peerDecoration,
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onLongPress: onLongPress,
+                  borderRadius: _peerRadius,
+                  child: content,
+                ),
+              ),
+            ),
+          );
+
+    final bubble = Align(
+      alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: effectiveMaxWidth),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4.5),
+          child: bubbleSurface,
         ),
       ),
     );
@@ -293,7 +531,9 @@ class MessageBubble extends StatelessWidget {
         curve: Curves.easeOutCubic,
         child: bubble,
         builder: (context, value, child) {
-          if (value >= 1) return child!;
+          if (value >= 1) {
+            return child!;
+          }
           final dy = (1 - value) * 14;
           final scale = 0.94 + (0.06 * value);
           return Transform.translate(
