@@ -529,12 +529,6 @@ class _FakeFriendsDataSource implements FriendsDataSource {
   Future<int> loadIncomingCount(String uid) async => 0;
 
   @override
-  Future<FriendRelationshipState> loadRelationshipState({
-    required String currentUid,
-    required String targetUid,
-  }) async => FriendRelationshipState.none;
-
-  @override
   Future<void> removeFriend({
     required String currentUid,
     required String targetUid,
