@@ -9,7 +9,8 @@ dependencies {
 
 android {
     namespace = "com.nerooo58.mobileapp"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android requires compileSdk 37; targetSdk/minSdk unchanged.
+    compileSdk = 37
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
