@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uygulama_projesi/app.dart';
@@ -168,18 +171,148 @@ void main() {
       expect(find.byType(BackdropFilter), findsNothing);
     },
   );
+
+  testWidgets(
+    'resumed does not cancel or reset an active download on UpdateGatePage',
+    (tester) async {
+      var currentTime = DateTime.utc(2026, 6, 1, 12, 0, 0);
+      final downloadCompleter = Completer<File>();
+      final service = _FakeUpdateService(
+        manifestBuilder: () => UpdateManifest(
+          packageName: 'com.nerooo58.mobileapp',
+          version: '0.1.6',
+          versionCode: 7,
+          minimumSupportedVersionCode: 7,
+          apkUrl: Uri.parse(
+            'https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.6/app-release.apk',
+          ),
+          sha256: 'd' * 64,
+          releaseNotes: 'Zorunlu sürüm',
+        ),
+        downloadHandler: (manifest, onProgress, onVerifying) async {
+          onProgress?.call(524288, 1048576);
+          return downloadCompleter.future;
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StartupPage(
+            service: service,
+            packageInfoLoader: () async => const StartupPackageMetadata(
+              packageName: 'com.nerooo58.mobileapp',
+              version: '0.1.5',
+              versionCode: 6,
+            ),
+            resumeCheckThrottle: const Duration(minutes: 2),
+            clock: () => currentTime,
+            appBuilder: (version) => _StatefulCounterScreen(version: version),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Devam etmek için güncelleyin'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('start-download-button')));
+      await tester.pump();
+
+      expect(find.text('%50'), findsOneWidget);
+      expect(find.text('0.5 / 1.0 MB'), findsOneWidget);
+      expect(service.downloadCalls, 1);
+
+      // Pull down/close notification shade and even pass throttle window.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      currentTime = currentTime.add(const Duration(minutes: 5));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // Active download and screen state must remain completely intact.
+      expect(service.downloadCalls, 1);
+      expect(find.text('%50'), findsOneWidget);
+      expect(find.text('0.5 / 1.0 MB'), findsOneWidget);
+
+      downloadCompleter.complete(File('enano-update-7.apk'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Güncelleme indirildi, kuruluma hazır'), findsOneWidget);
+      expect(find.text('Kurulumu Başlat'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'cold start manifest failure falls back without locking app and shows diagnostic banner',
+    (tester) async {
+      final service = _FakeUpdateService(
+        manifestBuilder: () => throw const SocketException('Sunucu erişilemiyor'),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StartupPage(
+            service: service,
+            packageInfoLoader: () async => const StartupPackageMetadata(
+              packageName: 'com.nerooo58.mobileapp',
+              version: '0.1.5',
+              versionCode: 6,
+            ),
+            appBuilder: (version) => _StatefulCounterScreen(version: version),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('update-diagnostic-banner')), findsOneWidget);
+      expect(find.text('Sayı: 0'), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
+    },
+  );
 }
 
 class _FakeUpdateService extends UpdateService {
-  _FakeUpdateService({required this.manifestBuilder});
+  _FakeUpdateService({
+    required this.manifestBuilder,
+    this.downloadHandler,
+  });
 
   final UpdateManifest Function() manifestBuilder;
+  final Future<File> Function(
+    UpdateManifest manifest,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    void Function()? onVerifying,
+  )?
+  downloadHandler;
   int fetchCalls = 0;
+  int downloadCalls = 0;
 
   @override
   Future<UpdateManifest> fetchManifest() async {
     fetchCalls += 1;
     return manifestBuilder();
+  }
+
+  @override
+  Future<UpdateManifest?> readCachedManifest() async => null;
+
+  @override
+  Future<File?> findVerifiedCachedApk(UpdateManifest manifest) async => null;
+
+  @override
+  Future<File> downloadAndVerify(
+    UpdateManifest manifest, {
+    void Function(File cachedFile, int sizeBytes)? onCacheHit,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    void Function()? onVerifying,
+  }) async {
+    downloadCalls += 1;
+    final handler = downloadHandler;
+    if (handler != null) {
+      return handler(manifest, onProgress, onVerifying);
+    }
+    return File('enano-update-${manifest.versionCode}.apk');
   }
 
   @override

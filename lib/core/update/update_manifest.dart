@@ -70,4 +70,14 @@ class UpdateManifest {
 
   bool hasNewerVersion(int installedVersionCode) =>
       installedVersionCode < versionCode;
+
+  Map<String, dynamic> toJson() => {
+    'packageName': packageName,
+    'version': version,
+    'versionCode': versionCode,
+    'minimumSupportedVersionCode': minimumSupportedVersionCode,
+    'apkUrl': apkUrl.toString(),
+    'sha256': sha256,
+    'releaseNotes': releaseNotes,
+  };
 }

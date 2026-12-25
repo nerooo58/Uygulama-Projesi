@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uygulama_projesi/core/auth/auth_error_message.dart';
 
@@ -23,6 +24,23 @@ void main() {
         authErrorMessage('unknown-private-error'),
         'İşlem tamamlanamadı. Bilgileri kontrol edip yeniden deneyin.',
       );
+    });
+  });
+
+  group('authVerificationErrorMessage', () {
+    test('includes clear Turkish message and diagnostic code', () {
+      for (final code in [
+        'too-many-requests',
+        'network-request-failed',
+        'invalid-email',
+        'user-disabled',
+        'internal-error',
+      ]) {
+        final message = authVerificationErrorMessage(
+          FirebaseAuthException(code: code),
+        );
+        expect(message, contains('Teşhis kodu: $code'));
+      }
     });
   });
 }

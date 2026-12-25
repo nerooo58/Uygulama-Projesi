@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
@@ -6,9 +8,14 @@ import '../../core/auth/auth_service.dart';
 import '../../core/theme/premium_theme.dart';
 
 class EmailVerificationPage extends StatefulWidget {
-  const EmailVerificationPage({required this.auth, super.key});
+  const EmailVerificationPage({
+    required this.auth,
+    this.cooldownDuration = const Duration(seconds: 60),
+    super.key,
+  });
 
   final AuthService auth;
+  final Duration cooldownDuration;
 
   @override
   State<EmailVerificationPage> createState() => _EmailVerificationPageState();
@@ -16,28 +23,192 @@ class EmailVerificationPage extends StatefulWidget {
 
 class _EmailVerificationPageState extends State<EmailVerificationPage> {
   bool _busy = false;
+  bool _manualActionStarted = false;
   String? _error;
   String? _message;
+  int _cooldownSeconds = 0;
+  Timer? _cooldownTimer;
 
-  Future<void> _run(
-    Future<void> Function() operation,
-    String successMessage,
-  ) async {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.auth.ensureTurkishLanguageCode());
+    widget.auth.initialVerificationState.addListener(
+      _onInitialVerificationChanged,
+    );
+    _applyInitialVerificationState(
+      widget.auth.initialVerificationState.value,
+      notifyWithSetState: false,
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.auth.initialVerificationState.removeListener(
+      _onInitialVerificationChanged,
+    );
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onInitialVerificationChanged() {
+    if (!mounted || _manualActionStarted) return;
+    _applyInitialVerificationState(
+      widget.auth.initialVerificationState.value,
+      notifyWithSetState: true,
+    );
+  }
+
+  void _applyInitialVerificationState(
+    InitialVerificationState? state, {
+    required bool notifyWithSetState,
+  }) {
+    if (state == null) return;
+
+    void apply() {
+      switch (state.phase) {
+        case InitialVerificationPhase.sending:
+          _error = null;
+          _message = 'Doğrulama bağlantısı gönderiliyor…';
+        case InitialVerificationPhase.sent:
+          _error = null;
+          _message =
+              'Doğrulama bağlantısı gönderildi. Gelen kutusu ve Spam/Gereksiz klasörünü kontrol edin.';
+          final sentAt = state.sentAt;
+          final remaining = sentAt == null
+              ? widget.cooldownDuration.inSeconds
+              : widget.cooldownDuration.inSeconds -
+                    DateTime.now().difference(sentAt).inSeconds;
+          if (remaining > 0) {
+            _startCooldown(seconds: remaining, notify: false);
+          }
+        case InitialVerificationPhase.failed:
+          _message = null;
+          _error =
+              state.errorMessage ??
+              'Doğrulama e-postası gönderilemedi. Tekrar deneyin.';
+          if (state.errorCode == 'too-many-requests') {
+            _startCooldown(
+              seconds: widget.cooldownDuration.inSeconds,
+              notify: false,
+            );
+          }
+      }
+    }
+
+    if (notifyWithSetState) {
+      setState(apply);
+    } else {
+      apply();
+    }
+  }
+
+  void _startCooldown({int? seconds, bool notify = true}) {
+    final targetSeconds = seconds ?? widget.cooldownDuration.inSeconds;
+    if (targetSeconds <= 0) return;
+    _cooldownTimer?.cancel();
+    if (notify) {
+      setState(() => _cooldownSeconds = targetSeconds);
+    } else {
+      _cooldownSeconds = targetSeconds;
+    }
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_cooldownSeconds <= 1) {
+        timer.cancel();
+        _cooldownTimer = null;
+        setState(() => _cooldownSeconds = 0);
+      } else {
+        setState(() => _cooldownSeconds -= 1);
+      }
+    });
+  }
+
+  Future<void> _refreshStatus() async {
+    _manualActionStarted = true;
     setState(() {
       _busy = true;
       _error = null;
       _message = null;
     });
     try {
-      await operation();
-      if (mounted) setState(() => _message = successMessage);
+      await widget.auth.refreshCurrentUser();
+      if (!mounted) return;
+      if (widget.auth.currentUser?.emailVerified == true) {
+        setState(() => _message = 'E-posta doğrulandı. Yönlendiriliyorsunuz…');
+      } else {
+        setState(
+          () => _message =
+              'Doğrulama henüz tamamlanmadı. Gelen kutusu ve Spam/Gereksiz klasörünü kontrol edin.',
+        );
+      }
+    } on FirebaseAuthException catch (exception) {
+      if (!mounted) return;
+      setState(() => _error = authVerificationErrorMessage(exception));
+    } catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error =
+            'Hesap durumu yenilenemedi (Teşhis kodu: ${error.runtimeType}). Bağlantınızı kontrol edip tekrar deneyin.',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resendVerification() async {
+    if (_busy || _cooldownSeconds > 0) return;
+    _manualActionStarted = true;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    try {
+      await widget.auth.sendVerificationEmail();
+      if (!mounted) return;
+      setState(() {
+        _message =
+            'Doğrulama bağlantısı gönderildi. Gelen kutusu ve Spam/Gereksiz klasörünü kontrol edin.';
+      });
+      _startCooldown();
+    } on FirebaseAuthException catch (exception) {
+      if (!mounted) return;
+      setState(() => _error = authVerificationErrorMessage(exception));
+      if (exception.code == 'too-many-requests' && _cooldownSeconds == 0) {
+        _startCooldown();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error =
+            'Doğrulama e-postası gönderilemedi (Teşhis kodu: ${error.runtimeType}). Bağlantınızı kontrol edip tekrar deneyin.',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _signOut() async {
+    _manualActionStarted = true;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    try {
+      await widget.auth.signOut();
+      if (mounted) setState(() => _message = 'Oturum kapatıldı.');
     } on FirebaseAuthException catch (exception) {
       if (mounted) setState(() => _error = authErrorMessage(exception.code));
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         setState(
           () => _error =
-              'İşlem tamamlanamadı. Bağlantınızı kontrol edip yeniden deneyin.',
+              'Oturum kapatılamadı (Teşhis kodu: ${error.runtimeType}).',
         );
       }
     } finally {
@@ -48,6 +219,15 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
   @override
   Widget build(BuildContext context) {
     final email = widget.auth.currentUser?.email ?? 'e-posta adresiniz';
+    final initialSending =
+        !_manualActionStarted &&
+        widget.auth.initialVerificationState.value?.phase ==
+            InitialVerificationPhase.sending;
+    final resendDisabled = _busy || _cooldownSeconds > 0 || initialSending;
+    final resendLabel = _cooldownSeconds > 0
+        ? 'Tekrar Gönder ($_cooldownSeconds sn)'
+        : 'Tekrar Gönder';
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
@@ -73,7 +253,7 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          PremiumBrandHeader(
+                          const PremiumBrandHeader(
                             icon: Icons.mark_email_unread_rounded,
                             eyebrow: 'SON BİR ADIM',
                             title: 'E-posta adresinizi doğrulayın',
@@ -83,10 +263,10 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
                           Container(
                             padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(.045),
+                              color: Colors.white.withValues(alpha: .045),
                               borderRadius: BorderRadius.circular(16),
                               border: Border.all(
-                                color: Colors.white.withOpacity(.10),
+                                color: Colors.white.withValues(alpha: .10),
                               ),
                             ),
                             child: Row(
@@ -100,6 +280,7 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
                                 Expanded(
                                   child: Text(
                                     '$email adresine gönderilen doğrulama bağlantısını açın. '
+                                    'Gelen kutusu ve Spam/Gereksiz klasörünü kontrol edin. '
                                     'Doğrulama tamamlanana kadar uygulama özelliklerine erişim kapalıdır.',
                                     style: Theme.of(context).textTheme.bodyMedium,
                                   ),
@@ -109,20 +290,23 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
                           ),
                           if (_error != null) ...[
                             const SizedBox(height: 16),
-                            _VerificationStatus(text: _error!, isError: true),
+                            _VerificationStatus(
+                              key: const Key('verification-error-box'),
+                              text: _error!,
+                              isError: true,
+                            ),
                           ],
                           if (_message != null) ...[
                             const SizedBox(height: 16),
-                            _VerificationStatus(text: _message!),
+                            _VerificationStatus(
+                              key: const Key('verification-message-box'),
+                              text: _message!,
+                            ),
                           ],
                           const SizedBox(height: 24),
                           PremiumGradientButton(
-                            onPressed: _busy
-                                ? null
-                                : () => _run(
-                                    widget.auth.refreshCurrentUser,
-                                    'Hesap durumu yenilendi.',
-                                  ),
+                            key: const Key('check-verification-button'),
+                            onPressed: _busy ? null : _refreshStatus,
                             child: const Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -139,30 +323,23 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
                           ),
                           const SizedBox(height: 11),
                           OutlinedButton.icon(
-                            onPressed: _busy
+                            key: const Key('resend-verification-button'),
+                            onPressed: resendDisabled
                                 ? null
-                                : () => _run(
-                                    widget.auth.sendVerificationEmail,
-                                    'Doğrulama e-postası gönderildi. Gelen kutunuzu kontrol edin.',
-                                  ),
+                                : _resendVerification,
                             icon: const Icon(Icons.outgoing_mail),
-                            label: const Text(
-                              'Doğrulama e-postasını yeniden gönder',
+                            label: Text(
+                              resendLabel,
                               textAlign: TextAlign.center,
                             ),
                           ),
                           const SizedBox(height: 8),
                           TextButton.icon(
-                            onPressed: _busy
-                                ? null
-                                : () => _run(
-                                    widget.auth.signOut,
-                                    'Oturum kapatıldı.',
-                                  ),
+                            onPressed: _busy ? null : _signOut,
                             icon: const Icon(Icons.logout_rounded),
                             label: const Text('Çıkış yap'),
                           ),
-                          if (_busy) ...[
+                          if (_busy || initialSending) ...[
                             const SizedBox(height: 12),
                             const Center(
                               child: SizedBox.square(
@@ -186,7 +363,11 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
 }
 
 class _VerificationStatus extends StatelessWidget {
-  const _VerificationStatus({required this.text, this.isError = false});
+  const _VerificationStatus({
+    required this.text,
+    this.isError = false,
+    super.key,
+  });
 
   final String text;
   final bool isError;
@@ -197,9 +378,9 @@ class _VerificationStatus extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: accent.withOpacity(.10),
+        color: accent.withValues(alpha: .10),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: accent.withOpacity(.30)),
+        border: Border.all(color: accent.withValues(alpha: .30)),
       ),
       child: Text(
         text,

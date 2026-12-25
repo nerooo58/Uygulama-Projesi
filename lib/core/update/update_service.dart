@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'update_download_controller.dart';
 import 'update_manifest.dart';
+
+export 'update_download_controller.dart';
 
 const updateManifestUrl =
     'https://nerooo58.github.io/Uygulama-Projesi/latest.json';
@@ -13,6 +18,23 @@ const _maxApkBytes = 250 * 1024 * 1024;
 const _packageName = 'com.nerooo58.mobileapp';
 const _legacyApkName = 'verified-update.apk';
 const _pendingInstallMarkerName = 'pending-updates.json';
+const _lastManifestFileName = 'last-manifest.json';
+
+enum UpdateCheckStatus { idle, ok, failedWithFallback }
+
+class UpdateCheckDiagnostic {
+  const UpdateCheckDiagnostic({
+    required this.status,
+    required this.checkedAt,
+    this.remoteVersionCode,
+    this.errorMessage,
+  });
+
+  final UpdateCheckStatus status;
+  final DateTime checkedAt;
+  final int? remoteVersionCode;
+  final String? errorMessage;
+}
 
 class UpdateService {
   UpdateService({
@@ -25,48 +47,146 @@ class UpdateService {
        _cacheDirectoryProvider =
            cacheDirectoryProvider ?? getTemporaryDirectory;
 
+  static final UpdateService shared = UpdateService();
+
   final http.Client _client;
   final Future<Directory> Function() _supportDirectoryProvider;
   final Future<Directory> Function() _cacheDirectoryProvider;
 
+  late final UpdateDownloadController downloadController =
+      UpdateDownloadController(this);
+
+  final ValueNotifier<UpdateCheckDiagnostic?> checkDiagnostic =
+      ValueNotifier<UpdateCheckDiagnostic?>(null);
+
   Future<UpdateManifest> fetchManifest() async {
-    final response = await _client
-        .get(
-          Uri.parse(updateManifestUrl),
-          headers: const {'Accept': 'application/json'},
-        )
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode != HttpStatus.ok) {
-      throw HttpException(
-        'Sürüm sunucusu HTTP ${response.statusCode} döndürdü.',
+    try {
+      final response = await _client
+          .get(
+            Uri.parse(updateManifestUrl),
+            headers: const {
+              'Accept': 'application/json',
+              'Cache-Control': 'no-cache, no-store',
+              'Pragma': 'no-cache',
+            },
+          )
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException(
+          'Sürüm sunucusu HTTP ${response.statusCode} döndürdü.',
+        );
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Sürüm manifesti JSON nesnesi olmalıdır.');
+      }
+      final manifest = UpdateManifest.fromJson(decoded);
+      if (manifest.packageName != _packageName) {
+        throw const FormatException(
+          'Manifest paket kimliği bu uygulamayla eşleşmiyor.',
+        );
+      }
+
+      checkDiagnostic.value = UpdateCheckDiagnostic(
+        status: UpdateCheckStatus.ok,
+        checkedAt: DateTime.now(),
+        remoteVersionCode: manifest.versionCode,
       );
-    }
-    final decoded = jsonDecode(response.body);
-    if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('Sürüm manifesti JSON nesnesi olmalıdır.');
-    }
-    final manifest = UpdateManifest.fromJson(decoded);
-    if (manifest.packageName != _packageName) {
-      throw const FormatException(
-        'Manifest paket kimliği bu uygulamayla eşleşmiyor.',
+      developer.log(
+        'Manifest kontrolü başarılı: v${manifest.version} (${manifest.versionCode})',
+        name: 'enano.update',
       );
+      await _persistLastManifest(manifest);
+      return manifest;
+    } catch (error, stackTrace) {
+      checkDiagnostic.value = UpdateCheckDiagnostic(
+        status: UpdateCheckStatus.failedWithFallback,
+        checkedAt: DateTime.now(),
+        errorMessage: error.toString(),
+      );
+      developer.log(
+        'Manifest kontrolü başarısız oldu: $error',
+        name: 'enano.update',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      rethrow;
     }
-    return manifest;
   }
 
-  Future<File> downloadAndVerify(UpdateManifest manifest) async {
+  Future<UpdateManifest?> readCachedManifest() async {
+    try {
+      final directory = await _updateDirectory();
+      final file = File(_join(directory.path, _lastManifestFileName));
+      if (!await file.exists()) return null;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map<String, dynamic>) return null;
+      final manifest = UpdateManifest.fromJson(decoded);
+      if (manifest.packageName != _packageName) return null;
+      return manifest;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _persistLastManifest(UpdateManifest manifest) async {
+    try {
+      final directory = await _updateDirectory();
+      final file = File(_join(directory.path, _lastManifestFileName));
+      final temporary = File('${file.path}.tmp');
+      if (await temporary.exists()) await temporary.delete();
+      await temporary.writeAsString(jsonEncode(manifest.toJson()), flush: true);
+      await temporary.rename(file.path);
+    } catch (_) {
+      // Caching manifest metadata for offline fallback is best-effort.
+    }
+  }
+
+  String apkFileName(int versionCode) => 'enano-update-$versionCode.apk';
+
+  /// Returns the cached APK for [manifest.versionCode] only if it exists, is
+  /// non-empty, and matches [manifest.sha256]. Any corrupted or mismatched
+  /// cached APK for that version code is immediately deleted.
+  Future<File?> findVerifiedCachedApk(UpdateManifest manifest) async {
     final directory = await _updateDirectory();
-    final fileName = _apkFileName(manifest.versionCode, manifest.sha256);
-    final file = File(_join(directory.path, fileName));
-    if (await file.exists()) {
+    final file = File(_join(directory.path, apkFileName(manifest.versionCode)));
+    if (!await file.exists()) return null;
+
+    try {
+      if (await file.length() <= 0) {
+        await file.delete();
+        return null;
+      }
+      final savedHash = await sha256.bind(file.openRead()).first;
+      if (savedHash.toString().toLowerCase() == manifest.sha256.toLowerCase()) {
+        return file;
+      }
+      await file.delete();
+    } on FileSystemException {
       try {
-        final savedHash = await sha256.bind(file.openRead()).first;
-        if (savedHash.toString() == manifest.sha256.toLowerCase()) return file;
+        if (await file.exists()) await file.delete();
       } on FileSystemException {
-        // Download a fresh verified copy below; keep the existing file until
-        // the replacement has been completely downloaded and checked.
+        // Ignore deletion failure; the subsequent download replaces it.
       }
     }
+    return null;
+  }
+
+  Future<File> downloadAndVerify(
+    UpdateManifest manifest, {
+    void Function(File cachedFile, int sizeBytes)? onCacheHit,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    void Function()? onVerifying,
+  }) async {
+    final cached = await findVerifiedCachedApk(manifest);
+    if (cached != null) {
+      final cachedSize = await cached.length();
+      onCacheHit?.call(cached, cachedSize);
+      return cached;
+    }
+
+    final directory = await _updateDirectory();
+    final file = File(_join(directory.path, apkFileName(manifest.versionCode)));
 
     final request = http.Request('GET', manifest.apkUrl);
     final response = await _client
@@ -90,6 +210,7 @@ class UpdateService {
     var outputClosed = false;
     var hashClosed = false;
     try {
+      onProgress?.call(0, declaredLength);
       await for (final chunk in response.stream.timeout(
         const Duration(seconds: 45),
       )) {
@@ -99,7 +220,9 @@ class UpdateService {
         }
         hashInput.add(chunk);
         output.add(chunk);
+        onProgress?.call(receivedBytes, declaredLength);
       }
+      onVerifying?.call();
       await output.flush();
       await output.close();
       outputClosed = true;
@@ -129,17 +252,18 @@ class UpdateService {
   }
 
   /// Records the verified APK before opening Android's user-confirmed installer.
-  /// The record survives process death and is checked on the next app startup.
+  /// Re-checks SHA-256 before persisting the pending-install record.
   Future<void> recordPendingInstall(UpdateManifest manifest, File apk) async {
     final directory = await _updateDirectory();
-    final fileName = _apkFileName(manifest.versionCode, manifest.sha256);
+    final fileName = apkFileName(manifest.versionCode);
     final expectedFile = File(_join(directory.path, fileName));
     if (apk.absolute.path != expectedFile.absolute.path ||
         !await expectedFile.exists()) {
       throw const FormatException('Doğrulanmış güncelleme APK’sı bulunamadı.');
     }
     final actualHash = await sha256.bind(expectedFile.openRead()).first;
-    if (actualHash.toString() != manifest.sha256.toLowerCase()) {
+    if (actualHash.toString().toLowerCase() != manifest.sha256.toLowerCase()) {
+      await expectedFile.delete();
       throw const FormatException(
         'Kurulum öncesi APK SHA-256 doğrulaması başarısız.',
       );
@@ -147,7 +271,11 @@ class UpdateService {
 
     final marker = File(_join(directory.path, _pendingInstallMarkerName));
     final entries = await _readPendingEntries(marker);
-    entries.removeWhere((entry) => entry['fileName'] == fileName);
+    entries.removeWhere(
+      (entry) =>
+          entry['fileName'] == fileName ||
+          entry['versionCode'] == manifest.versionCode,
+    );
     entries.add({
       'versionCode': manifest.versionCode,
       'fileName': fileName,
@@ -156,12 +284,8 @@ class UpdateService {
     await _writePendingEntries(marker, entries);
   }
 
-  /// Deletes staged APKs only after PackageInfo confirms that this package is
-  /// running at or above the version that was awaiting installation.
-  ///
-  /// [latestManifestVersionCode] is optional because pending install records
-  /// can be reconciled offline. The legacy cache APK is removed only when the
-  /// installed build has also caught up with the latest manifest.
+  /// Deletes staged APKs and `.part` leftovers only after PackageInfo confirms
+  /// that this package is running at or above the staged version.
   Future<int> cleanupAfterVerifiedInstall({
     required String packageName,
     required int installedVersionCode,
@@ -184,7 +308,8 @@ class UpdateService {
             versionCode > 0 &&
             hash is String &&
             RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash) &&
-            fileName == _apkFileName(versionCode, hash);
+            (fileName == apkFileName(versionCode) ||
+                fileName == _legacyVersionedApkName(versionCode, hash));
         if (!validEntry || versionCode > installedVersionCode) {
           remaining.add(entry);
           continue;
@@ -195,11 +320,39 @@ class UpdateService {
           await oldApk.delete();
           deletedCount++;
         }
+        final oldPart = File('${oldApk.path}.part');
+        if (await oldPart.exists()) {
+          await oldPart.delete();
+        }
       }
       if (remaining.isEmpty) {
         await marker.delete();
       } else {
         await _writePendingEntries(marker, remaining);
+      }
+    }
+
+    // Also clean any orphaned APK or `.part` files belonging to versions
+    // at or below [installedVersionCode].
+    final apkPattern = RegExp(
+      r'^(?:enano-update-(\d+)|verified-update-(\d+)-[a-f0-9]+)\.apk(\.part)?$',
+    );
+    await for (final entity in directory.list()) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.isEmpty
+          ? entity.path.split(Platform.pathSeparator).last
+          : entity.uri.pathSegments.last;
+      final match = apkPattern.firstMatch(name);
+      if (match == null) continue;
+      final versionText = match.group(1) ?? match.group(2);
+      final artifactVersionCode = int.tryParse(versionText ?? '');
+      if (artifactVersionCode != null &&
+          artifactVersionCode <= installedVersionCode) {
+        final isPart = match.group(3) != null;
+        await entity.delete();
+        if (!isPart) {
+          deletedCount++;
+        }
       }
     }
 
@@ -252,7 +405,7 @@ class UpdateService {
     await temporary.rename(marker.path);
   }
 
-  String _apkFileName(int versionCode, String sha256Value) =>
+  String _legacyVersionedApkName(int versionCode, String sha256Value) =>
       'verified-update-$versionCode-${sha256Value.toLowerCase().substring(0, 12)}.apk';
 
   String _join(String directory, String name) =>

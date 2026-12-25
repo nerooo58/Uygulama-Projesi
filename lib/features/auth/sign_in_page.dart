@@ -66,7 +66,7 @@ class _SignInPageState extends State<SignInPage> {
         if (mounted) {
           setState(
             () => _message =
-                'Hesabınız oluşturuldu. E-posta adresinizi doğrulayın.',
+                'Hesabınız oluşturuldu. Doğrulama bağlantısı gönderildi.',
           );
         }
       } else {
@@ -77,13 +77,16 @@ class _SignInPageState extends State<SignInPage> {
       }
     } on FirebaseAuthException catch (exception) {
       if (mounted) {
-        setState(() => _error = authErrorMessage(exception.code));
+        final message = _registering && widget.auth.currentUser != null
+            ? authVerificationErrorMessage(exception)
+            : authErrorMessage(exception.code);
+        setState(() => _error = message);
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         setState(
           () => _error =
-              'İşlem tamamlanamadı. Bağlantınızı kontrol edip yeniden deneyin.',
+              'İşlem tamamlanamadı (Teşhis kodu: ${error.runtimeType}). Bağlantınızı kontrol edip yeniden deneyin.',
         );
       }
     } finally {
