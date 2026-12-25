@@ -207,7 +207,10 @@ void main() {
       final resetButton = find.byKey(const Key('settings-password-reset-button'));
       await tester.scrollUntilVisible(resetButton, 200);
       await tester.tap(resetButton);
-      await tester.pumpAndSettle();
+      // Bounded pumps: the 60s cooldown timer keeps ticking, so
+      // pumpAndSettle would never settle here.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
       expect(sentResetEmails, ['kaan@enano.app']);
       expect(find.byKey(const Key('settings-password-reset-notice')), findsOneWidget);
@@ -379,16 +382,22 @@ void main() {
     final updateBtn = find.byKey(const Key('settings-check-update-button'));
     await tester.scrollUntilVisible(updateBtn, 200);
     await tester.tap(updateBtn);
-    await tester.pumpAndSettle();
+    // Bounded pumps: check-update keeps timers/animations alive briefly.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Uygulamanız güncel.'), findsOneWidget);
 
     remoteVersionCode = 7;
     await tester.tap(updateBtn);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(UpdateGatePage), findsOneWidget);
 
     await tester.tap(find.text('Daha sonra'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(UpdateGatePage), findsNothing);
 
     final signOutBtn = find.byKey(const Key('settings-sign-out-button'));

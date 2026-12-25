@@ -752,12 +752,36 @@ class CallController extends ChangeNotifier {
     _statsTimer?.cancel();
     _statsTimer = null;
 
-    await _callDocSub?.cancel();
-    _callDocSub = null;
-    await _remoteCandidatesSub?.cancel();
-    _remoteCandidatesSub = null;
-
+    // Reset local call state first so the UI leaves the call screen
+    // immediately, even if a remote cleanup step is slow or fails.
     final previousCall = _activeCall;
+    _activeCall = null;
+    _peerProfile = null;
+    _phase = CallPhase.idle;
+    _isMinimized = false;
+    _isMuted = false;
+    _isSpeakerOn = false;
+    _isCameraEnabled = false;
+    _isScreenSharing = false;
+    _hasRemoteVideo = false;
+    _connectionQuality = CallConnectionQuality.unknown;
+    _connectedAt = null;
+    _elapsed = Duration.zero;
+    _remoteAnswerApplied = false;
+    _appliedCandidateKeys.clear();
+    _safeNotify();
+
+    final callDocSub = _callDocSub;
+    _callDocSub = null;
+    if (callDocSub != null) {
+      unawaited(callDocSub.cancel());
+    }
+    final remoteCandidatesSub = _remoteCandidatesSub;
+    _remoteCandidatesSub = null;
+    if (remoteCandidatesSub != null) {
+      unawaited(remoteCandidatesSub.cancel());
+    }
+
     if (updateRemoteStatus &&
         previousCall != null &&
         !previousCall.status.isTerminal) {
@@ -775,23 +799,8 @@ class CallController extends ChangeNotifier {
     final engine = _engine;
     _engine = null;
     if (engine != null) {
-      await engine.dispose();
+      unawaited(engine.dispose());
     }
-
-    _activeCall = null;
-    _peerProfile = null;
-    _phase = CallPhase.idle;
-    _isMinimized = false;
-    _isMuted = false;
-    _isSpeakerOn = false;
-    _isCameraEnabled = false;
-    _isScreenSharing = false;
-    _hasRemoteVideo = false;
-    _connectionQuality = CallConnectionQuality.unknown;
-    _connectedAt = null;
-    _elapsed = Duration.zero;
-    _remoteAnswerApplied = false;
-    _appliedCandidateKeys.clear();
   }
 
   @override

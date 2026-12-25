@@ -106,9 +106,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _subscribeProfile();
     _subscribeThreads();
     _subscribeServers();
-    if (_settingsStore.isLoaded) {
-      _presenceHeartbeat.start(widget.uid);
-    } else {
+    // Start immediately so presence state (incl. sign-out offline write) is
+    // tracked even if settings loading is slow; start() itself respects the
+    // online-visibility setting before writing online status.
+    _presenceHeartbeat.start(widget.uid);
+    if (!_settingsStore.isLoaded) {
       unawaited(_startPresenceAfterSettingsLoad());
     }
     unawaited(_loadIncomingRequestCount());
@@ -446,19 +448,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _closeDrawerIfOpen();
     final callController = CallScope.maybeOf(context);
     final voiceController = VoiceRoomScope.maybeOf(context);
-    await _presenceHeartbeat.stopAndGoOffline();
-    if (callController != null) {
-      await callController.unbindUser();
-    }
-    if (voiceController != null) {
-      await voiceController.unbindUser();
-    }
+    // Clear local caches before any best-effort presence/network cleanup so
+    // a slow or failed remote write can never block sign-out state.
     _friendsRepository.clearCache();
     FriendsRepository.clearSharedCache();
     _chatRepository.clearCache();
     ChatRepository.clearSharedCache();
     _serverRepository.clearCache();
     ServerRepository.clearSharedCache();
+    unawaited(_presenceHeartbeat.stopAndGoOffline());
+    if (callController != null) {
+      unawaited(callController.unbindUser());
+    }
+    if (voiceController != null) {
+      unawaited(voiceController.unbindUser());
+    }
     await widget.onSignOut();
   }
 

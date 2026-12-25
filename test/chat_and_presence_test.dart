@@ -373,18 +373,24 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('chat-voice-call-button')));
-    await tester.pumpAndSettle();
+    // Bounded pumps: an outgoing call keeps 1s timers alive, so
+    // pumpAndSettle would never settle here.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
     expect(callSignaling.createdTypes, [CallType.audio]);
     expect(callController.phase, CallPhase.outgoing);
     await callController.endCall();
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
 
     await tester.tap(find.byKey(const Key('chat-video-call-button')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
     expect(callSignaling.createdTypes, [CallType.audio, CallType.video]);
     expect(callController.phase, CallPhase.outgoing);
     await callController.endCall();
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
 
     await tester.tap(find.byKey(const Key('chat-peer-profile-button')));
     await tester.pumpAndSettle();

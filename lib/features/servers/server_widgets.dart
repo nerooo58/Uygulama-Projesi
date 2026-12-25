@@ -374,8 +374,10 @@ class ServerChannelMessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final timeLabel = ChatFormatting.formatMessageTime(message.createdAt);
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final effectiveMaxWidth =
-        maxWidth ?? (math.min(MediaQuery.sizeOf(context).width, 860.0) * 0.74);
+        maxWidth ??
+        (math.min(screenWidth, 860.0) * 0.74).clamp(120.0, screenWidth);
     final effectiveNow = now ?? DateTime.now();
     final hasCaption = message.text.trim().isNotEmpty;
     final photoMaxWidth = (effectiveMaxWidth - 26).clamp(150.0, 260.0);
@@ -541,7 +543,12 @@ class ServerChannelMessageBubble extends StatelessWidget {
                       ),
                       if (senderRole != null && !isMine) ...[
                         const SizedBox(width: 6),
-                        ServerRoleBadge(role: senderRole!, compact: true),
+                        Flexible(
+                          child: ServerRoleBadge(
+                            role: senderRole!,
+                            compact: true,
+                          ),
+                        ),
                       ],
                     ],
                   ),

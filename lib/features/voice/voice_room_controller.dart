@@ -643,32 +643,10 @@ class VoiceRoomController extends ChangeNotifier {
     _speakingTimer?.cancel();
     _speakingTimer = null;
 
-    await _participantsSub?.cancel();
-    _participantsSub = null;
-    await _signalsSub?.cancel();
-    _signalsSub = null;
-
+    // Reset local room state first so the UI leaves the room screen
+    // immediately, even if a remote cleanup step is slow or fails.
     final prevSession = _session;
     final uid = _currentUid ?? _localProfile?.uid;
-
-    final engine = _engine;
-    _engine = null;
-    if (engine != null) {
-      await engine.dispose();
-    }
-
-    if (notifyRemote && prevSession != null && uid != null && uid.isNotEmpty) {
-      await _resolvedRepo.removeParticipant(
-        serverId: prevSession.serverId,
-        channelId: prevSession.channelId,
-        uid: uid,
-      );
-      await _resolvedRepo.cleanupSignalsFromUser(
-        serverId: prevSession.serverId,
-        channelId: prevSession.channelId,
-        uid: uid,
-      );
-    }
 
     _session = null;
     _phase = VoiceRoomPhase.idle;
@@ -685,6 +663,41 @@ class VoiceRoomController extends ChangeNotifier {
     _rawParticipants = const <VoiceParticipantRecord>[];
     _handledSignalIds.clear();
     _remoteSpeakingUids = const <String>{};
+    _safeNotify();
+
+    final participantsSub = _participantsSub;
+    _participantsSub = null;
+    if (participantsSub != null) {
+      unawaited(participantsSub.cancel());
+    }
+    final signalsSub = _signalsSub;
+    _signalsSub = null;
+    if (signalsSub != null) {
+      unawaited(signalsSub.cancel());
+    }
+
+    final engine = _engine;
+    _engine = null;
+    if (engine != null) {
+      unawaited(engine.dispose());
+    }
+
+    if (notifyRemote && prevSession != null && uid != null && uid.isNotEmpty) {
+      try {
+        await _resolvedRepo.removeParticipant(
+          serverId: prevSession.serverId,
+          channelId: prevSession.channelId,
+          uid: uid,
+        );
+        await _resolvedRepo.cleanupSignalsFromUser(
+          serverId: prevSession.serverId,
+          channelId: prevSession.channelId,
+          uid: uid,
+        );
+      } catch (_) {
+        // Local leave already completed; remote cleanup is best-effort.
+      }
+    }
   }
 
   @override
