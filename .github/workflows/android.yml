@@ -34,6 +34,8 @@ jobs:
         env:
           JAVA_TOOL_OPTIONS: -Xint
         run: npx firebase emulators:exec --project demo-mobileapp --only auth,firestore "npm test"
+      - name: Validate Firestore indexes JSON
+        run: python3 -m json.tool firestore.indexes.json > /dev/null
       - name: Restore Java 17 for Android build
         uses: actions/setup-java@v4
         with:
@@ -51,6 +53,8 @@ jobs:
         run: flutter analyze --no-fatal-infos
       - name: Unit and widget tests
         run: flutter test
+      - name: Build debug APK
+        run: flutter build apk --debug --no-pub
 
   signed-test-apk:
     name: Build release-signed install-over test APK
