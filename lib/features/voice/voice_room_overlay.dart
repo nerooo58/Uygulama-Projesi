@@ -45,7 +45,18 @@ class VoiceRoomOverlayHost extends StatelessWidget {
           ),
           if (showFull)
             Positioned.fill(
-              child: VoiceRoomScreen(controller: controller),
+              // The host normally lives in MaterialApp.builder, i.e. above
+              // the Navigator's Overlay. The full-screen room contains
+              // Tooltips, which require an Overlay ancestor, so provide
+              // one explicitly (harmless when already inside an Overlay).
+              child: Overlay(
+                initialEntries: [
+                  OverlayEntry(
+                    builder: (context) =>
+                        VoiceRoomScreen(controller: controller),
+                  ),
+                ],
+              ),
             ),
         ],
       );

@@ -195,7 +195,12 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.byType(BackdropFilter), findsNothing);
-      expect(find.byType(Opacity), findsNothing);
+      // The SDK's Switch internally uses Opacity(1.0) widgets, so the
+      // meaningful check is that none of them hides content (opacity < 1).
+      for (final element in find.byType(Opacity).evaluate()) {
+        final opacityWidget = element.widget as Opacity;
+        expect(opacityWidget.opacity, 1.0);
+      }
       expect(find.text('Enano v0.1.5 (+6)'), findsOneWidget);
 
       await tester.tap(
@@ -407,6 +412,9 @@ void main() {
 
     await tester.tap(find.text('Daha sonra'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // The route pop animation needs a few more frames to leave the tree.
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(UpdateGatePage), findsNothing);
 
