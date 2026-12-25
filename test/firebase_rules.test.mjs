@@ -439,6 +439,52 @@ test('public profile list requires a small limit and never exposes private profi
   await assertSucceeds(syncBatch.commit());
 });
 
+test('friend search and request flow permits checking non-existent friendship docs for pair members only', async () => {
+  const aliceDb = verified('alice').firestore();
+  const babusDb = verified('babus').firestore();
+  const malloryDb = verified('mallory').firestore();
+
+  // New user creates public profile with profileVisibility: 'public' before opening Settings.
+  const claimBatch = writeBatch(babusDb);
+  claimBatch.set(doc(babusDb, 'publicProfiles', 'babus'), {
+    uid: 'babus', username: 'babus', usernameChangedAt: serverTimestamp(), displayName: 'Babus',
+    bio: '', ...avatarFields, profileVisibility: 'public',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  claimBatch.set(doc(babusDb, 'usernameReservations', 'babus'), {
+    uid: 'babus', claimedAt: serverTimestamp(), releasedAt: null, reusableAt: null,
+  });
+  await assertSucceeds(claimBatch.commit());
+
+  // Other verified user can read profile directly and find @babus via exact search.
+  await assertSucceeds(getDoc(doc(aliceDb, 'publicProfiles', 'babus')));
+  const searchSnap = await assertSucceeds(getDocs(query(
+    collection(aliceDb, 'publicProfiles'),
+    where('profileVisibility', '==', 'public'),
+    where('username', '==', 'babus'),
+    limit(1),
+  )));
+  if (searchSnap.size !== 1 || searchSnap.docs[0].id !== 'babus') {
+    throw new Error('Expected public @babus search to return babus.');
+  }
+
+  // Pair members can check non-existent friendship doc on canonical path; outsiders and unsorted paths fail.
+  const missingRel = await assertSucceeds(getDoc(doc(aliceDb, friendshipPath('alice', 'babus'))));
+  if (missingRel.exists()) {
+    throw new Error('Expected non-existent friendship snapshot to report exists === false.');
+  }
+  await assertSucceeds(getDoc(doc(babusDb, friendshipPath('alice', 'babus'))));
+  await assertFails(getDoc(doc(malloryDb, friendshipPath('alice', 'babus'))));
+  await assertFails(getDoc(doc(aliceDb, 'friendships/babus/relationships/alice')));
+
+  // Sender can check own blockedUsers doc and create the pending friendship request.
+  await assertSucceeds(getDoc(doc(aliceDb, 'users', 'alice', 'blockedUsers', 'babus')));
+  await assertSucceeds(setDoc(doc(aliceDb, friendshipPath('alice', 'babus')), {
+    memberUids: ['alice', 'babus'], requesterUid: 'alice', recipientUid: 'babus', status: 'pending',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+});
+
 test('friendship prevents self/duplicate/blocked requests and supports remove, resend, and owner unblock', async () => {
   await seed([
     ['users/bob/blockedUsers/dave', { uid: 'dave', createdAt: timestamp }],
@@ -536,11 +582,33 @@ test('friendship query contract supports own accepted list with the declared com
   }
 });
 
-test('direct conversations and messages are accessible only to participants', async () => {
+test('direct conversations and messages are accessible only to accepted unblocked participants', async () => {
+  await seed([
+    [friendshipPath('alice', 'bob'), {
+      memberUids: ['alice', 'bob'], requesterUid: 'alice', recipientUid: 'bob', status: 'accepted',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    [friendshipPath('alice', 'mallory'), {
+      memberUids: ['alice', 'mallory'], requesterUid: 'alice', recipientUid: 'mallory', status: 'pending',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+  ]);
   const aliceDb = verified('alice').firestore();
   const bobDb = verified('bob').firestore();
   const outsiderDb = verified('mallory').firestore();
   const conversation = doc(aliceDb, threadPath('alice', 'bob'));
+
+  // Non-existent thread get is permitted for canonical pair members only (resource == null safety).
+  await assertSucceeds(getDoc(conversation));
+  await assertSucceeds(getDoc(doc(bobDb, threadPath('alice', 'bob'))));
+  await assertFails(getDoc(doc(outsiderDb, threadPath('alice', 'bob'))));
+  await assertFails(getDoc(doc(aliceDb, 'directConversations/bob/threads/alice')));
+
+  // Pending / non-friends cannot create a DM thread.
+  await assertFails(setDoc(doc(aliceDb, threadPath('alice', 'mallory')), {
+    memberUids: ['alice', 'mallory'], createdByUid: 'alice',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
 
   await assertSucceeds(setDoc(conversation, {
     memberUids: ['alice', 'bob'], createdByUid: 'alice',
@@ -557,11 +625,72 @@ test('direct conversations and messages are accessible only to participants', as
   await assertSucceeds(setDoc(message, {
     senderUid: 'alice', text: 'Emulator-only fixture', createdAt: serverTimestamp(),
   }));
+  await assertSucceeds(updateDoc(conversation, {
+    lastMessageText: 'Emulator-only fixture',
+    lastMessageSenderUid: 'alice',
+    lastMessageAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    'lastReadAt.alice': serverTimestamp(),
+  }));
+  // Participant can update only their own lastReadAt key, never peer's key.
+  await assertSucceeds(updateDoc(doc(bobDb, threadPath('alice', 'bob')), {
+    'lastReadAt.bob': serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(bobDb, threadPath('alice', 'bob')), {
+    'lastReadAt.alice': serverTimestamp(),
+  }));
   await assertSucceeds(getDoc(doc(bobDb, `${threadPath('alice', 'bob')}/messages/m1`)));
   await assertFails(getDoc(doc(outsiderDb, `${threadPath('alice', 'bob')}/messages/m1`)));
   await assertFails(setDoc(doc(outsiderDb, `${threadPath('alice', 'bob')}/messages/m2`), {
     senderUid: 'mallory', text: 'Not allowed', createdAt: serverTimestamp(),
   }));
+
+  // Typing docs are readable only by participants and writable only by own UID.
+  const aliceTyping = doc(aliceDb, `${threadPath('alice', 'bob')}/typing/alice`);
+  await assertSucceeds(setDoc(aliceTyping, {
+    isTyping: true, updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(doc(bobDb, `${threadPath('alice', 'bob')}/typing/alice`)));
+  await assertFails(getDoc(doc(outsiderDb, `${threadPath('alice', 'bob')}/typing/alice`)));
+  await assertFails(setDoc(doc(bobDb, `${threadPath('alice', 'bob')}/typing/alice`), {
+    isTyping: true, updatedAt: serverTimestamp(),
+  }));
+  await assertFails(getDocs(collection(bobDb, `${threadPath('alice', 'bob')}/typing`)));
+
+  // Removed friendship blocks new messages/typing=true while allowing typing=false cleanup.
+  await assertSucceeds(updateDoc(doc(bobDb, friendshipPath('alice', 'bob')), {
+    status: 'removed', updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(aliceDb, `${threadPath('alice', 'bob')}/messages/m3`), {
+    senderUid: 'alice', text: 'After unfriend', createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(aliceTyping, {
+    isTyping: true, updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(aliceTyping, {
+    isTyping: false, updatedAt: serverTimestamp(),
+  }));
+});
+
+test('presence records are single-read for verified users and owner-writable only', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const alicePresence = doc(aliceDb, 'presence', 'alice');
+
+  await assertSucceeds(getDoc(doc(bobDb, 'presence', 'alice')));
+  await assertFails(getDocs(collection(bobDb, 'presence')));
+  await assertFails(getDoc(doc(unverified('bob').firestore(), 'presence', 'alice')));
+  await assertSucceeds(setDoc(alicePresence, {
+    uid: 'alice', isOnline: true, lastSeenAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(doc(bobDb, 'presence', 'alice')));
+  await assertFails(setDoc(doc(bobDb, 'presence', 'alice'), {
+    uid: 'alice', isOnline: false, lastSeenAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(alicePresence, {
+    uid: 'alice', isOnline: true, lastSeenAt: timestamp,
+  }));
+  await assertFails(deleteDoc(alicePresence));
 });
 
 test('DM query contract lists only the current user conversations in reverse activity order', async () => {
@@ -587,6 +716,14 @@ test('DM query contract lists only the current user conversations in reverse act
 
 test('blocks are owner-only and prevent new conversations and messages between blocked users', async () => {
   await seed([
+    [friendshipPath('alice', 'bob'), {
+      memberUids: ['alice', 'bob'], requesterUid: 'alice', recipientUid: 'bob', status: 'accepted',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
+    [friendshipPath('bob', 'charlie'), {
+      memberUids: ['bob', 'charlie'], requesterUid: 'bob', recipientUid: 'charlie', status: 'accepted',
+      createdAt: timestamp, updatedAt: timestamp,
+    }],
     [threadPath('alice', 'bob'), {
       memberUids: ['alice', 'bob'], createdByUid: 'alice', createdAt: timestamp, updatedAt: timestamp,
     }],

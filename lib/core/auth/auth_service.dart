@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../features/friends/friends_repository.dart';
 import 'auth_error_message.dart';
 
 enum InitialVerificationPhase { sending, sent, failed }
@@ -131,6 +132,11 @@ class AuthService {
 
   Future<void> signOut() async {
     initialVerificationNotifier.value = null;
+    FriendsRepository.clearSharedCache();
     await _auth.signOut();
+  }
+
+  void dispose() {
+    initialVerificationNotifier.dispose();
   }
 }

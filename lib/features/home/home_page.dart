@@ -4,6 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../core/theme/premium_theme.dart';
+import '../chat/chat_model.dart';
+import '../chat/chat_page.dart';
+import '../chat/chat_repository.dart';
+import '../chat/chat_widgets.dart';
+import '../chat/new_chat_sheet.dart';
+import '../chat/presence_model.dart';
 import '../friends/friends_model.dart';
 import '../friends/friends_pages.dart';
 import '../friends/friends_repository.dart';
@@ -20,7 +26,10 @@ class HomePage extends StatefulWidget {
     required this.onSignOut,
     this.repository,
     this.friendsRepository,
+    this.chatRepository,
+    this.presenceRepository,
     this.versionLoader,
+    this.nowProvider,
     super.key,
   });
 
@@ -30,32 +39,59 @@ class HomePage extends StatefulWidget {
   final Future<void> Function() onSignOut;
   final ProfileDataSource? repository;
   final FriendsDataSource? friendsRepository;
+  final ChatDataSource? chatRepository;
+  final PresenceDataSource? presenceRepository;
   final Future<String> Function()? versionLoader;
+  final DateTime Function()? nowProvider;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final ProfileDataSource _repository;
   late final FriendsDataSource _friendsRepository;
+  late final ChatDataSource _chatRepository;
+  late final PresenceDataSource _presenceRepository;
+  late final PresenceHeartbeatController _presenceHeartbeat;
+
   StreamSubscription<ProfileRecord?>? _profileSubscription;
+  StreamSubscription<List<ChatThreadPreview>>? _threadsSubscription;
+
   ProfileRecord? _profile;
   bool _profileLoading = true;
   bool _profileHasError = false;
   int _incomingRequestCount = 0;
+
+  List<ChatThreadPreview> _threads = const <ChatThreadPreview>[];
+  bool _threadsLoading = true;
+  String? _threadsError;
+
   late String _appVersion;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _repository = widget.repository ?? ProfileRepository();
     _friendsRepository = widget.friendsRepository ?? FriendsRepository();
+    _chatRepository = widget.chatRepository ?? ChatRepository();
+    _presenceRepository = widget.presenceRepository ?? PresenceRepository();
+    _presenceHeartbeat = PresenceHeartbeatController(
+      repository: _presenceRepository,
+    );
     _appVersion = widget.version;
     _subscribeProfile();
+    _subscribeThreads();
+    _presenceHeartbeat.start(widget.uid);
     unawaited(_loadIncomingRequestCount());
     unawaited(_loadAppVersion());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _presenceHeartbeat.handleLifecycleState(state);
   }
 
   @override
@@ -66,15 +102,59 @@ class _HomePageState extends State<HomePage> {
       _profileLoading = true;
       _profileHasError = false;
       _incomingRequestCount = 0;
+      _threads = const <ChatThreadPreview>[];
+      _threadsLoading = true;
+      _threadsError = null;
       _subscribeProfile();
+      _subscribeThreads();
+      _presenceHeartbeat.start(widget.uid);
       unawaited(_loadIncomingRequestCount());
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _profileSubscription?.cancel();
+    _threadsSubscription?.cancel();
+    _presenceHeartbeat.dispose();
     super.dispose();
+  }
+
+  void _subscribeThreads() {
+    _threadsSubscription?.cancel();
+    _threadsSubscription = _chatRepository
+        .watchThreads(widget.uid)
+        .listen(
+          (threads) {
+            if (!mounted) return;
+            setState(() {
+              _threads = threads;
+              _threadsLoading = false;
+              _threadsError = null;
+            });
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            final message = error is ChatOperationException
+                ? error.diagnosticMessage
+                : 'Sohbetler yüklenemedi. Lütfen tekrar deneyin.';
+            setState(() {
+              _threadsLoading = false;
+              _threadsError = message;
+            });
+          },
+        );
+  }
+
+  Future<void> _refreshThreads() async {
+    _chatRepository.clearCache();
+    setState(() {
+      _threadsLoading = _threads.isEmpty;
+      _threadsError = null;
+    });
+    _subscribeThreads();
+    await Future<void>.delayed(const Duration(milliseconds: 220));
   }
 
   void _subscribeProfile() {
@@ -175,35 +255,93 @@ class _HomePageState extends State<HomePage> {
     await _refreshProfile();
   }
 
+  void _updateIncomingRequestCount(int count) {
+    final safeCount = count < 0 ? 0 : count;
+    if (!mounted || safeCount == _incomingRequestCount) return;
+    setState(() => _incomingRequestCount = safeCount);
+  }
+
   Future<void> _openNotifications() async {
     final navigator = Navigator.of(context);
+    var syncedInRoute = false;
     _closeDrawerIfOpen();
     await navigator.push(
       MaterialPageRoute<void>(
         builder: (_) => NotificationsPage(
           uid: widget.uid,
           repository: _friendsRepository,
+          chatRepository: _chatRepository,
+          presenceRepository: _presenceRepository,
+          profileRepository: _repository,
+          nowProvider: widget.nowProvider,
+          onIncomingCountChanged: (count) {
+            syncedInRoute = true;
+            _updateIncomingRequestCount(count);
+          },
         ),
       ),
     );
-    if (!mounted) return;
+    if (!mounted || syncedInRoute) return;
     await _loadIncomingRequestCount();
   }
 
   Future<void> _openFriends({int initialTabIndex = 1}) async {
     final navigator = Navigator.of(context);
+    var syncedInRoute = false;
     _closeDrawerIfOpen();
     await navigator.push(
       MaterialPageRoute<void>(
         builder: (_) => FriendsPage(
           uid: widget.uid,
           repository: _friendsRepository,
+          chatRepository: _chatRepository,
+          presenceRepository: _presenceRepository,
+          profileRepository: _repository,
+          nowProvider: widget.nowProvider,
           initialTabIndex: initialTabIndex,
+          onIncomingCountChanged: (count) {
+            syncedInRoute = true;
+            _updateIncomingRequestCount(count);
+          },
         ),
       ),
     );
-    if (!mounted) return;
+    if (!mounted || syncedInRoute) return;
     await _loadIncomingRequestCount();
+  }
+
+  void _openNewChatPicker() {
+    _closeDrawerIfOpen();
+    unawaited(
+      showNewChatFriendPicker(
+        context: context,
+        currentUid: widget.uid,
+        friendsRepository: _friendsRepository,
+        chatRepository: _chatRepository,
+        presenceRepository: _presenceRepository,
+        nowProvider: widget.nowProvider,
+        onOpenAddFriends: () => unawaited(_openFriends(initialTabIndex: 1)),
+      ),
+    );
+  }
+
+  void _openChatWithPeer(ProfileRecord peer) {
+    _closeDrawerIfOpen();
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatPage(
+            currentUid: widget.uid,
+            peer: peer,
+            chatRepository: _chatRepository,
+            presenceRepository: _presenceRepository,
+            friendsRepository: _friendsRepository,
+            profileRepository: _repository,
+            nowProvider: widget.nowProvider,
+          ),
+        ),
+      ),
+    );
   }
 
   void _openSettings() {
@@ -213,7 +351,7 @@ class _HomePageState extends State<HomePage> {
         builder: (_) => ProfileSettingsPage(
           uid: widget.uid,
           email: widget.email,
-          onSignOut: widget.onSignOut,
+          onSignOut: _signOut,
         ),
       ),
     );
@@ -221,6 +359,11 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _signOut() async {
     _closeDrawerIfOpen();
+    await _presenceHeartbeat.stopAndGoOffline();
+    _friendsRepository.clearCache();
+    FriendsRepository.clearSharedCache();
+    _chatRepository.clearCache();
+    ChatRepository.clearSharedCache();
     await widget.onSignOut();
   }
 
@@ -233,7 +376,7 @@ class _HomePageState extends State<HomePage> {
       hasError: _profileHasError,
       version: _appVersion,
       isDocked: isTablet,
-      onChatsPressed: _showComingSoon,
+      onChatsPressed: _closeDrawerIfOpen,
       onAddFriendPressed: () => unawaited(_openFriends()),
       onCreateServerPressed: _showComingSoon,
       onEditProfilePressed: _openProfileEdit,
@@ -272,27 +415,45 @@ class _HomePageState extends State<HomePage> {
                   SizedBox(width: 292, child: sidePanel),
                   Expanded(
                     child: _HomeWorkspace(
+                      currentUid: widget.uid,
                       showMenuButton: false,
                       notificationCount: _incomingRequestCount,
+                      threads: _threads,
+                      threadsLoading: _threadsLoading,
+                      threadsError: _threadsError,
+                      presenceRepository: _presenceRepository,
+                      nowProvider: widget.nowProvider,
                       onMenuPressed: () {},
+                      onNewChatPressed: _openNewChatPicker,
                       onNotificationsPressed: () =>
                           unawaited(_openNotifications()),
                       onAddFriendPressed: () => unawaited(_openFriends()),
                       onCreateServerPressed: _showComingSoon,
                       onSettingsPressed: _openSettings,
+                      onOpenThread: (preview) => _openChatWithPeer(preview.peer),
+                      onRefreshThreads: _refreshThreads,
                     ),
                   ),
                 ],
               )
             else
               _HomeWorkspace(
+                currentUid: widget.uid,
                 showMenuButton: true,
                 notificationCount: _incomingRequestCount,
+                threads: _threads,
+                threadsLoading: _threadsLoading,
+                threadsError: _threadsError,
+                presenceRepository: _presenceRepository,
+                nowProvider: widget.nowProvider,
                 onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
+                onNewChatPressed: _openNewChatPicker,
                 onNotificationsPressed: () => unawaited(_openNotifications()),
                 onAddFriendPressed: () => unawaited(_openFriends()),
                 onCreateServerPressed: _showComingSoon,
                 onSettingsPressed: _openSettings,
+                onOpenThread: (preview) => _openChatWithPeer(preview.peer),
+                onRefreshThreads: _refreshThreads,
               ),
           ],
         ),
@@ -432,122 +593,170 @@ class _AmbientGlow extends StatelessWidget {
 
 class _HomeWorkspace extends StatelessWidget {
   const _HomeWorkspace({
+    required this.currentUid,
     required this.showMenuButton,
     required this.notificationCount,
+    required this.threads,
+    required this.threadsLoading,
+    required this.threadsError,
+    required this.presenceRepository,
     required this.onMenuPressed,
+    required this.onNewChatPressed,
     required this.onNotificationsPressed,
     required this.onAddFriendPressed,
     required this.onCreateServerPressed,
     required this.onSettingsPressed,
+    required this.onOpenThread,
+    required this.onRefreshThreads,
+    this.nowProvider,
   });
 
+  final String currentUid;
   final bool showMenuButton;
   final int notificationCount;
+  final List<ChatThreadPreview> threads;
+  final bool threadsLoading;
+  final String? threadsError;
+  final PresenceDataSource presenceRepository;
   final VoidCallback onMenuPressed;
+  final VoidCallback onNewChatPressed;
   final VoidCallback onNotificationsPressed;
   final VoidCallback onAddFriendPressed;
   final VoidCallback onCreateServerPressed;
   final VoidCallback onSettingsPressed;
+  final ValueChanged<ChatThreadPreview> onOpenThread;
+  final Future<void> Function() onRefreshThreads;
+  final DateTime Function()? nowProvider;
 
   @override
   Widget build(BuildContext context) => SafeArea(
     child: Stack(
       fit: StackFit.expand,
       children: [
-        Align(
-          alignment: Alignment.topCenter,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: SizedBox(
-              height: 50,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 460;
-                  final buttonSize = compact ? 40.0 : 46.0;
-                  final gap = compact ? 6.0 : 8.0;
+        Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+              child: SizedBox(
+                height: 48,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final compact = constraints.maxWidth < 460;
+                    final buttonSize = compact ? 35.0 : 44.0;
+                    final menuSize = compact ? 36.0 : 44.0;
+                    final iconSize = compact ? 18.5 : 21.0;
+                    final gap = compact ? 4.0 : 8.0;
 
-                  final rightActions = Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _NotificationBellButton(
-                        key: const Key('home-notifications-button'),
-                        count: notificationCount,
-                        size: buttonSize,
-                        onPressed: onNotificationsPressed,
-                      ),
-                      SizedBox(width: gap),
-                      _HomeCircleButton(
-                        key: const Key('home-add-friend-button'),
-                        tooltip: 'Arkadaş ekle',
-                        icon: Icons.person_add_alt_1_outlined,
-                        size: buttonSize,
-                        tintedTopRight: true,
-                        onPressed: onAddFriendPressed,
-                      ),
-                      SizedBox(width: gap),
-                      _HomeCircleButton(
-                        key: const Key('home-create-server-button'),
-                        tooltip: 'Sunucu oluştur',
-                        icon: Icons.library_add_outlined,
-                        size: buttonSize,
-                        tintedTopRight: true,
-                        onPressed: onCreateServerPressed,
-                      ),
-                    ],
-                  );
-
-                  if (compact) {
-                    return Row(
+                    final rightActions = Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (showMenuButton) ...[
-                          _HomeCircleButton(
-                            key: const Key('home-menu-button'),
-                            tooltip: 'Menüyü aç',
-                            icon: Icons.menu_rounded,
-                            size: buttonSize,
-                            onPressed: onMenuPressed,
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                        const Expanded(
-                          child: Center(
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: _EnanoWordmark(),
-                            ),
-                          ),
+                        _HomeCircleButton(
+                          key: const Key('home-new-chat-button'),
+                          tooltip: 'Yeni sohbet',
+                          icon: Icons.maps_ugc_outlined,
+                          size: buttonSize,
+                          iconSize: iconSize,
+                          tintedTopRight: true,
+                          onPressed: onNewChatPressed,
                         ),
-                        const SizedBox(width: 8),
-                        rightActions,
+                        SizedBox(width: gap),
+                        _NotificationBellButton(
+                          key: const Key('home-notifications-button'),
+                          count: notificationCount,
+                          size: buttonSize,
+                          iconSize: iconSize,
+                          onPressed: onNotificationsPressed,
+                        ),
+                        SizedBox(width: gap),
+                        _HomeCircleButton(
+                          key: const Key('home-add-friend-button'),
+                          tooltip: 'Arkadaş ekle',
+                          icon: Icons.person_add_alt_1_outlined,
+                          size: buttonSize,
+                          iconSize: iconSize,
+                          tintedTopRight: true,
+                          onPressed: onAddFriendPressed,
+                        ),
+                        SizedBox(width: gap),
+                        _HomeCircleButton(
+                          key: const Key('home-create-server-button'),
+                          tooltip: 'Sunucu oluştur',
+                          icon: Icons.library_add_outlined,
+                          size: buttonSize,
+                          iconSize: iconSize,
+                          tintedTopRight: true,
+                          onPressed: onCreateServerPressed,
+                        ),
                       ],
                     );
-                  }
 
-                  return Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      const _EnanoWordmark(),
-                      if (showMenuButton)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: _HomeCircleButton(
-                            key: const Key('home-menu-button'),
-                            tooltip: 'Menüyü aç',
-                            icon: Icons.menu_rounded,
-                            size: buttonSize,
-                            onPressed: onMenuPressed,
+                    if (compact) {
+                      return Row(
+                        children: [
+                          if (showMenuButton) ...[
+                            _HomeCircleButton(
+                              key: const Key('home-menu-button'),
+                              tooltip: 'Menüyü aç',
+                              icon: Icons.menu_rounded,
+                              size: menuSize,
+                              iconSize: 20,
+                              onPressed: onMenuPressed,
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          const Expanded(
+                            child: Center(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: _EnanoWordmark(),
+                              ),
+                            ),
                           ),
+                          const SizedBox(width: 6),
+                          rightActions,
+                        ],
+                      );
+                    }
+
+                    return Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        const _EnanoWordmark(),
+                        if (showMenuButton)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: _HomeCircleButton(
+                              key: const Key('home-menu-button'),
+                              tooltip: 'Menüyü aç',
+                              icon: Icons.menu_rounded,
+                              size: menuSize,
+                              onPressed: onMenuPressed,
+                            ),
+                          ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: rightActions,
                         ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: rightActions,
-                      ),
-                    ],
-                  );
-                },
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
-          ),
+            Expanded(
+              child: _DirectChatsBody(
+                currentUid: currentUid,
+                threads: threads,
+                isLoading: threadsLoading,
+                errorMessage: threadsError,
+                presenceRepository: presenceRepository,
+                nowProvider: nowProvider,
+                onOpenThread: onOpenThread,
+                onStartNewChat: onNewChatPressed,
+                onRefresh: onRefreshThreads,
+              ),
+            ),
+          ],
         ),
         Positioned(
           right: 18,
@@ -565,16 +774,352 @@ class _HomeWorkspace extends StatelessWidget {
   );
 }
 
+class _DirectChatsBody extends StatelessWidget {
+  const _DirectChatsBody({
+    required this.currentUid,
+    required this.threads,
+    required this.isLoading,
+    required this.errorMessage,
+    required this.presenceRepository,
+    required this.onOpenThread,
+    required this.onStartNewChat,
+    required this.onRefresh,
+    this.nowProvider,
+  });
+
+  final String currentUid;
+  final List<ChatThreadPreview> threads;
+  final bool isLoading;
+  final String? errorMessage;
+  final PresenceDataSource presenceRepository;
+  final ValueChanged<ChatThreadPreview> onOpenThread;
+  final VoidCallback onStartNewChat;
+  final Future<void> Function() onRefresh;
+  final DateTime Function()? nowProvider;
+
+  @override
+  Widget build(BuildContext context) {
+    if (isLoading && threads.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (errorMessage != null && threads.isEmpty) {
+      return RefreshIndicator(
+        color: PremiumTheme.cyan,
+        backgroundColor: PremiumTheme.panel,
+        onRefresh: onRefresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 88),
+          children: [
+            PremiumGlassPanel(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    size: 38,
+                    color: Color(0xFFFF718A),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    errorMessage!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xFFE6E9F8)),
+                  ),
+                  const SizedBox(height: 14),
+                  OutlinedButton(
+                    onPressed: () => unawaited(onRefresh()),
+                    child: const Text('Tekrar dene'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (threads.isEmpty) {
+      return RefreshIndicator(
+        color: PremiumTheme.cyan,
+        backgroundColor: PremiumTheme.panel,
+        onRefresh: onRefresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(24, 96, 24, 96),
+          children: [
+            PremiumGlassPanel(
+              key: const Key('home-chats-empty-state'),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 42,
+                    color: PremiumTheme.mutedText.withValues(alpha: .72),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Henüz sohbet yok',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFFF4F5FF),
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Arkadaşlarınızdan biriyle birebir sohbet başlatın.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: PremiumTheme.mutedText,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  EnanoPressable(
+                    child: OutlinedButton.icon(
+                      key: const Key('home-start-chat-button'),
+                      onPressed: onStartNewChat,
+                      icon: const Icon(Icons.maps_ugc_outlined, size: 18),
+                      label: const Text('Yeni sohbet başlat'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      color: PremiumTheme.cyan,
+      backgroundColor: PremiumTheme.panel,
+      onRefresh: onRefresh,
+      child: ListView.builder(
+        key: const Key('home-chats-list'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 84),
+        itemCount: threads.length,
+        itemBuilder: (context, index) {
+          final preview = threads[index];
+          return Padding(
+            key: ValueKey<String>('thread-boundary-${preview.peerUid}'),
+            padding: const EdgeInsets.only(bottom: 8),
+            child: RepaintBoundary(
+              child: _DirectThreadTile(
+                currentUid: currentUid,
+                preview: preview,
+                presenceRepository: presenceRepository,
+                nowProvider: nowProvider,
+                onTap: () => onOpenThread(preview),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DirectThreadTile extends StatefulWidget {
+  const _DirectThreadTile({
+    required this.currentUid,
+    required this.preview,
+    required this.presenceRepository,
+    required this.onTap,
+    this.nowProvider,
+  });
+
+  final String currentUid;
+  final ChatThreadPreview preview;
+  final PresenceDataSource presenceRepository;
+  final VoidCallback onTap;
+  final DateTime Function()? nowProvider;
+
+  @override
+  State<_DirectThreadTile> createState() => _DirectThreadTileState();
+}
+
+class _DirectThreadTileState extends State<_DirectThreadTile> {
+  late Stream<PresenceRecord?> _presenceStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _presenceStream = widget.presenceRepository.watchPresence(
+      widget.preview.peer.uid,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _DirectThreadTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.preview.peer.uid != widget.preview.peer.uid ||
+        oldWidget.presenceRepository != widget.presenceRepository) {
+      _presenceStream = widget.presenceRepository.watchPresence(
+        widget.preview.peer.uid,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final peer = widget.preview.peer;
+    final thread = widget.preview.thread;
+    final displayName = peer.displayName.trim().isNotEmpty
+        ? peer.displayName.trim()
+        : (peer.username?.trim().isNotEmpty == true
+              ? '@${peer.username!.trim()}'
+              : 'Kullanıcı');
+    final previewText = thread.lastMessageText?.trim() ?? '';
+    final subtitleText = previewText.isNotEmpty
+        ? (thread.lastMessageSenderUid == widget.currentUid
+              ? 'Siz: $previewText'
+              : previewText)
+        : 'Sohbeti aç';
+    final hasUnread = thread.hasUnreadFor(widget.currentUid);
+    final timeLabel = ChatFormatting.formatThreadTimestamp(
+      thread.lastMessageAt ?? thread.updatedAt,
+      now: widget.nowProvider?.call(),
+    );
+
+    return StreamBuilder<PresenceRecord?>(
+      stream: _presenceStream,
+      builder: (context, snapshot) => Material(
+        color: hasUnread
+            ? const Color(0x1C55E6E0)
+            : const Color(0x14171A35),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: hasUnread
+                ? const Color(0x4555E6E0)
+                : const Color(0x20FFFFFF),
+          ),
+        ),
+        child: InkWell(
+          key: Key('chat-thread-${peer.uid}'),
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                OnlineAvatarBadge(
+                  profile: peer,
+                  presence: snapshot.data,
+                  size: 48,
+                  now: widget.nowProvider?.call(),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFFF4F5FF),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (timeLabel.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              timeLabel,
+                              style: TextStyle(
+                                color: hasUnread
+                                    ? PremiumTheme.cyan
+                                    : PremiumTheme.mutedText,
+                                fontSize: 11.5,
+                                fontWeight: hasUnread
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              subtitleText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: hasUnread
+                                    ? const Color(0xFFE6E9F8)
+                                    : PremiumTheme.mutedText,
+                                fontSize: 13,
+                                fontWeight: hasUnread
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                          if (hasUnread) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              key: Key('chat-unread-badge-${peer.uid}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: PremiumTheme.cyan,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                'Yeni',
+                                style: TextStyle(
+                                  color: PremiumTheme.midnight,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _NotificationBellButton extends StatelessWidget {
   const _NotificationBellButton({
     required this.count,
     required this.size,
     required this.onPressed,
+    this.iconSize = 21,
     super.key,
   });
 
   final int count;
   final double size;
+  final double iconSize;
   final VoidCallback onPressed;
 
   @override
@@ -588,6 +1133,7 @@ class _NotificationBellButton extends StatelessWidget {
           tooltip: 'Bildirimler',
           icon: Icons.notifications_outlined,
           size: size,
+          iconSize: iconSize,
           tintedTopRight: true,
           onPressed: onPressed,
         ),
@@ -668,6 +1214,7 @@ class _HomeCircleButton extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     this.size = 48,
+    this.iconSize = 22,
     this.tintedTopRight = false,
     super.key,
   });
@@ -676,6 +1223,7 @@ class _HomeCircleButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback onPressed;
   final double size;
+  final double iconSize;
   final bool tintedTopRight;
 
   @override
@@ -698,7 +1246,7 @@ class _HomeCircleButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             child: SizedBox.square(
               dimension: size,
-              child: Icon(icon, size: 22, color: PremiumTheme.cyan),
+              child: Icon(icon, size: iconSize, color: PremiumTheme.cyan),
             ),
           ),
         ),

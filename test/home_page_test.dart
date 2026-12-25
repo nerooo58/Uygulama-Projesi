@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uygulama_projesi/features/chat/chat_model.dart';
+import 'package:uygulama_projesi/features/chat/presence_model.dart';
 import 'package:uygulama_projesi/features/friends/friends_model.dart';
 import 'package:uygulama_projesi/features/home/home_page.dart';
 import 'package:uygulama_projesi/features/profile/profile_image.dart';
@@ -12,7 +14,10 @@ void main() {
     required _FakeProfileDataSource repository,
     required Future<void> Function() onSignOut,
     _FakeFriendsDataSource? friendsRepository,
+    _FakeChatDataSource? chatRepository,
+    _FakePresenceDataSource? presenceRepository,
     Future<String> Function()? versionLoader,
+    DateTime Function()? nowProvider,
     Size size = const Size(412, 915),
   }) => MaterialApp(
     home: MediaQuery(
@@ -24,7 +29,10 @@ void main() {
         onSignOut: onSignOut,
         repository: repository,
         friendsRepository: friendsRepository ?? _FakeFriendsDataSource(),
+        chatRepository: chatRepository ?? _FakeChatDataSource(),
+        presenceRepository: presenceRepository ?? _FakePresenceDataSource(),
         versionLoader: versionLoader ?? () async => '1.2.3',
+        nowProvider: nowProvider,
       ),
     ),
   );
@@ -41,11 +49,14 @@ void main() {
 
     expect(find.text('ENANO'), findsOneWidget);
     expect(find.byKey(const Key('home-menu-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-new-chat-button')), findsOneWidget);
     expect(find.byKey(const Key('home-notifications-button')), findsOneWidget);
     expect(find.byKey(const Key('home-notifications-badge')), findsNothing);
     expect(find.byKey(const Key('home-add-friend-button')), findsOneWidget);
     expect(find.byKey(const Key('home-create-server-button')), findsOneWidget);
     expect(find.byKey(const Key('home-settings-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-chats-empty-state')), findsOneWidget);
+    expect(find.text('Henüz sohbet yok'), findsOneWidget);
     expect(find.byType(BackdropFilter), findsNothing);
 
     await tester.tap(find.byKey(const Key('home-create-server-button')));
@@ -75,13 +86,22 @@ void main() {
 
     expect(find.byKey(const Key('home-notifications-badge')), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
+    expect(friendsRepo.loadIncomingCountCalls, 1);
 
     await tester.tap(find.byKey(const Key('home-notifications-button')));
     await tester.pumpAndSettle();
     expect(find.text('Bildirimler'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('notification-accept-bob')));
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('1'), findsOneWidget);
+    expect(friendsRepo.loadIncomingCountCalls, 1);
   });
 
-  testWidgets('narrow 360px phone top bar fits menu, ENANO, and all 3 right buttons cleanly', (
+  testWidgets('narrow 360px phone top bar fits menu, ENANO, and all 4 right buttons cleanly', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 800);
@@ -104,10 +124,67 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('home-menu-button')), findsOneWidget);
+    expect(find.byKey(const Key('home-new-chat-button')), findsOneWidget);
     expect(find.byKey(const Key('home-notifications-button')), findsOneWidget);
     expect(find.byKey(const Key('home-add-friend-button')), findsOneWidget);
     expect(find.byKey(const Key('home-create-server-button')), findsOneWidget);
     expect(find.text('ENANO'), findsOneWidget);
+  });
+
+  testWidgets('home renders WhatsApp-style DM list with real presence dot and unread badge', (
+    tester,
+  ) async {
+    final now = DateTime(2026, 5, 10, 14, 30);
+    final profileRepo = _FakeProfileDataSource();
+    final chatRepo = _FakeChatDataSource(
+      threads: [
+        ChatThreadPreview(
+          thread: ChatThreadRecord(
+            path: 'directConversations/bob/threads/user-1',
+            firstUid: 'bob',
+            secondUid: 'user-1',
+            memberUids: const ['bob', 'user-1'],
+            createdByUid: 'bob',
+            lastMessageText: 'Selam, nasılsın?',
+            lastMessageSenderUid: 'bob',
+            lastMessageAt: now.subtract(const Duration(minutes: 2)),
+            updatedAt: now.subtract(const Duration(minutes: 2)),
+          ),
+          peer: const ProfileRecord(
+            uid: 'bob',
+            displayName: 'Bob',
+            username: 'bob_dev',
+          ),
+        ),
+      ],
+    );
+    final presenceRepo = _FakePresenceDataSource(
+      byUid: {
+        'bob': PresenceRecord(
+          uid: 'bob',
+          isOnline: true,
+          lastSeenAt: now.subtract(const Duration(seconds: 30)),
+        ),
+      },
+    );
+    addTearDown(profileRepo.dispose);
+
+    await tester.pumpWidget(
+      buildHome(
+        repository: profileRepo,
+        chatRepository: chatRepo,
+        presenceRepository: presenceRepo,
+        nowProvider: () => now,
+        onSignOut: () async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('home-chats-list')), findsOneWidget);
+    expect(find.byKey(const Key('chat-thread-bob')), findsOneWidget);
+    expect(find.text('Selam, nasılsın?'), findsOneWidget);
+    expect(find.byKey(const Key('chat-unread-badge-bob')), findsOneWidget);
+    expect(find.byKey(const Key('presence-dot-online-bob')), findsOneWidget);
   });
 
   testWidgets(
@@ -124,11 +201,17 @@ void main() {
           profileBadge: 'none',
         ),
       );
+      final friendsRepo = _FakeFriendsDataSource();
+      final chatRepo = _FakeChatDataSource();
+      final presenceRepo = _FakePresenceDataSource();
       addTearDown(repository.dispose);
       var signOutCount = 0;
       await tester.pumpWidget(
         buildHome(
           repository: repository,
+          friendsRepository: friendsRepo,
+          chatRepository: chatRepo,
+          presenceRepository: presenceRepo,
           onSignOut: () async => signOutCount += 1,
           versionLoader: () async => '2.4.0',
         ),
@@ -157,13 +240,16 @@ void main() {
 
       await tester.tap(find.byKey(const Key('drawer-chats-button')));
       await tester.pumpAndSettle();
-      expect(find.text('Yakında'), findsOneWidget);
+      expect(find.byKey(const Key('home-chats-empty-state')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('home-menu-button')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('drawer-sign-out-button')));
       await tester.pumpAndSettle();
       expect(signOutCount, 1);
+      expect(friendsRepo.clearCacheCalls, 1);
+      expect(chatRepo.clearCacheCalls, 1);
+      expect(presenceRepo.offlineCalls, greaterThanOrEqualTo(1));
     },
   );
 
@@ -307,13 +393,51 @@ class _FakeFriendsDataSource implements FriendsDataSource {
   _FakeFriendsDataSource({this.incomingCount = 0});
 
   final int incomingCount;
+  int loadIncomingCountCalls = 0;
+  int clearCacheCalls = 0;
+  final List<bool> forceRefreshFlags = <bool>[];
 
   @override
-  Future<FriendsSnapshot> loadOverview(String uid) async =>
-      const FriendsSnapshot();
+  void clearCache() {
+    clearCacheCalls += 1;
+  }
 
   @override
-  Future<int> loadIncomingCount(String uid) async => incomingCount;
+  Future<FriendsSnapshot> loadOverview(
+    String uid, {
+    bool forceRefresh = false,
+  }) async {
+    forceRefreshFlags.add(forceRefresh);
+    if (incomingCount == 3) {
+      return const FriendsSnapshot(
+        incoming: [
+          FriendPerson(
+            profile: ProfileRecord(
+              uid: 'bob',
+              displayName: 'Bob',
+              username: 'bob_dev',
+            ),
+            state: FriendRelationshipState.incomingPending,
+          ),
+          FriendPerson(
+            profile: ProfileRecord(
+              uid: 'cara',
+              displayName: 'Cara',
+              username: 'cara_dev',
+            ),
+            state: FriendRelationshipState.incomingPending,
+          ),
+        ],
+      );
+    }
+    return const FriendsSnapshot();
+  }
+
+  @override
+  Future<int> loadIncomingCount(String uid) async {
+    loadIncomingCountCalls += 1;
+    return incomingCount;
+  }
 
   @override
   Future<FriendPerson?> searchByUsername({
@@ -361,5 +485,119 @@ class _FakeFriendsDataSource implements FriendsDataSource {
   Future<void> unblockUser({
     required String currentUid,
     required String targetUid,
+  }) async {}
+}
+
+class _FakePresenceDataSource implements PresenceDataSource {
+  _FakePresenceDataSource({Map<String, PresenceRecord>? byUid})
+    : _byUid = byUid ?? const <String, PresenceRecord>{};
+
+  final Map<String, PresenceRecord> _byUid;
+  int onlineCalls = 0;
+  int offlineCalls = 0;
+
+  @override
+  Stream<PresenceRecord?> watchPresence(String uid) =>
+      Stream<PresenceRecord?>.value(_byUid[uid]);
+
+  @override
+  Future<void> setOnline(String uid) async {
+    onlineCalls += 1;
+  }
+
+  @override
+  Future<void> setOffline(String uid) async {
+    offlineCalls += 1;
+  }
+}
+
+class _FakeChatDataSource implements ChatDataSource {
+  _FakeChatDataSource({List<ChatThreadPreview>? threads})
+    : _threads = threads ?? const <ChatThreadPreview>[];
+
+  final List<ChatThreadPreview> _threads;
+  int clearCacheCalls = 0;
+
+  @override
+  void clearCache() {
+    clearCacheCalls += 1;
+  }
+
+  @override
+  Stream<List<ChatThreadPreview>> watchThreads(String uid) =>
+      Stream<List<ChatThreadPreview>>.value(_threads);
+
+  @override
+  Future<void> verifyCanMessage({
+    required String currentUid,
+    required String peerUid,
+  }) async {}
+
+  @override
+  Future<ChatThreadRecord> getOrCreateThread({
+    required String currentUid,
+    required String peerUid,
+  }) async => ChatThreadRecord(
+    path: 'directConversations/$currentUid/threads/$peerUid',
+    firstUid: currentUid,
+    secondUid: peerUid,
+    memberUids: [currentUid, peerUid],
+    createdByUid: currentUid,
+  );
+
+  @override
+  Stream<List<ChatMessageRecord>> watchMessages({
+    required String currentUid,
+    required String peerUid,
+    int limit = ChatFormatting.liveMessageLimit,
+  }) => Stream<List<ChatMessageRecord>>.value(const <ChatMessageRecord>[]);
+
+  @override
+  Future<List<ChatMessageRecord>> loadOlderMessages({
+    required String currentUid,
+    required String peerUid,
+    required ChatMessageRecord before,
+    int limit = ChatFormatting.liveMessageLimit,
+  }) async => const <ChatMessageRecord>[];
+
+  @override
+  Future<void> sendMessage({
+    required String currentUid,
+    required String peerUid,
+    required String text,
+  }) async {}
+
+  @override
+  Future<void> editMessage({
+    required String currentUid,
+    required String peerUid,
+    required String messageId,
+    required String text,
+  }) async {}
+
+  @override
+  Future<void> deleteMessage({
+    required String currentUid,
+    required String peerUid,
+    required String messageId,
+  }) async {}
+
+  @override
+  Future<void> markThreadRead({
+    required String currentUid,
+    required String peerUid,
+  }) async {}
+
+  @override
+  Stream<ChatTypingRecord?> watchTyping({
+    required String currentUid,
+    required String peerUid,
+  }) => Stream<ChatTypingRecord?>.value(null);
+
+  @override
+  Future<void> setTyping({
+    required String currentUid,
+    required String peerUid,
+    required bool isTyping,
   }) async {}
 }

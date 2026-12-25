@@ -147,9 +147,14 @@ class FriendsRules {
   static const int maxSearchQueryLimit = 1;
   static const int maxPendingCountLimit = 50;
 
-  /// Normalizes user input for exact `@tag` search (strips leading `@` and lowercases).
-  static String normalizeSearchTag(String raw) =>
-      ProfileUsernamePolicy.normalize(raw) ?? '';
+  static final RegExp _leadingAtAndWhitespace = RegExp(r'^[\s@]+');
+
+  /// Normalizes user input for exact `@tag` search (strips leading `@`/spaces, trims, and lowercases).
+  static String normalizeSearchTag(String raw) => raw
+      .trim()
+      .replaceFirst(_leadingAtAndWhitespace, '')
+      .trim()
+      .toLowerCase();
 
   /// Maps an optional canonical relationship and block flags to a UI/action state.
   static FriendRelationshipState relationshipStateFor({
@@ -214,16 +219,43 @@ class FriendsRules {
 }
 
 class FriendsOperationException implements Exception {
-  const FriendsOperationException(this.message);
+  const FriendsOperationException(this.message, {this.code});
 
   final String message;
+  final String? code;
+
+  String get diagnosticMessage {
+    final normalizedCode = code?.trim();
+    if (normalizedCode == null ||
+        normalizedCode.isEmpty ||
+        message.contains(normalizedCode)) {
+      return message;
+    }
+    return '$message (Kod: $normalizedCode)';
+  }
 
   @override
-  String toString() => message;
+  String toString() => diagnosticMessage;
+}
+
+/// Thrown when `sendRequest` discovers a conflicting relationship state
+/// (most notably a cross-request where the target user already requested us).
+class FriendRequestConflictException extends FriendsOperationException {
+  const FriendRequestConflictException({
+    required this.state,
+    required super.message,
+    this.relationship,
+  });
+
+  final FriendRelationshipState state;
+  final FriendshipRecord? relationship;
 }
 
 abstract interface class FriendsDataSource {
-  Future<FriendsSnapshot> loadOverview(String uid);
+  Future<FriendsSnapshot> loadOverview(
+    String uid, {
+    bool forceRefresh = false,
+  });
   Future<int> loadIncomingCount(String uid);
   Future<FriendPerson?> searchByUsername({
     required String currentUid,
@@ -257,4 +289,5 @@ abstract interface class FriendsDataSource {
     required String currentUid,
     required String targetUid,
   });
+  void clearCache();
 }

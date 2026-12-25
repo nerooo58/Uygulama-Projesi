@@ -349,22 +349,35 @@ class ProfileRepository implements ProfileDataSource {
       await reference.set({
         'uid': uid,
         'email': cleanEmail,
-        'profileVisibility': 'private',
+        'profileVisibility': PrivateProfileSettings.defaultProfileVisibility,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
-      return PrivateProfileSettings(email: cleanEmail, isPublic: false);
+      return PrivateProfileSettings(
+        email: cleanEmail,
+        isPublic: PrivateProfileSettings.defaultProfileVisibility == 'public',
+      );
     }
 
     final data = snapshot.data() ?? const <String, dynamic>{};
     final storedEmail = data['email'] as String? ?? cleanEmail;
-    if (storedEmail != cleanEmail) {
+    final hasVisibility =
+        data['profileVisibility'] == 'public' ||
+        data['profileVisibility'] == 'private';
+    if (storedEmail != cleanEmail || !hasVisibility) {
       await reference.update({
         'email': cleanEmail,
+        if (!hasVisibility)
+          'profileVisibility': PrivateProfileSettings.defaultProfileVisibility,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     }
-    return PrivateProfileSettings.fromData({...data, 'email': cleanEmail});
+    return PrivateProfileSettings.fromData({
+      ...data,
+      'email': cleanEmail,
+      if (!hasVisibility)
+        'profileVisibility': PrivateProfileSettings.defaultProfileVisibility,
+    });
   }
 
   @override
@@ -414,6 +427,7 @@ class ProfileRepository implements ProfileDataSource {
   Future<String> _currentVisibility(String uid) async {
     final privateSnapshot = await _privateReference(uid).get();
     final data = privateSnapshot.data();
-    return data?['profileVisibility'] == 'public' ? 'public' : 'private';
+    if (data?['profileVisibility'] == 'private') return 'private';
+    return PrivateProfileSettings.defaultProfileVisibility;
   }
 }

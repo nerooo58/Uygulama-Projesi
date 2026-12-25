@@ -84,6 +84,11 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/privateUsers/$(uid))
           && get(/databases/$(database)/documents/privateUsers/$(uid)).data.get('profileVisibility', 'private') == 'public'
         )
+        || (
+          !exists(/databases/$(database)/documents/privateUsers/$(uid))
+          && resource != null
+          && resource.data.get('profileVisibility', 'private') == 'public'
+        )
       );
     }
 
@@ -93,7 +98,7 @@ service cloud.firestore {
           data.profileVisibility in ['public', 'private']
           && (
             !exists(/databases/$(database)/documents/privateUsers/$(uid))
-            || getAfter(/databases/$(database)/documents/privateUsers/$(uid)).data.get('profileVisibility', 'private') == data.profileVisibility
+            || getAfter(/databases/$(database)/documents/privateUsers/$(uid)).data.get('profileVisibility', 'public') == data.profileVisibility
           )
         );
     }
@@ -147,6 +152,42 @@ service cloud.firestore {
 
     function neitherBlocked(uidA, uidB) {
       return !userIsBlocked(uidA, uidB) && !userIsBlocked(uidB, uidA);
+    }
+
+    function areFriends(uidA, uidB) {
+      let first = uidA < uidB ? uidA : uidB;
+      let second = uidA < uidB ? uidB : uidA;
+      return exists(/databases/$(database)/documents/friendships/$(first)/relationships/$(second))
+        && get(/databases/$(database)/documents/friendships/$(first)/relationships/$(second)).data.status == 'accepted';
+    }
+
+    function validLastReadUpdate(before, after, uid) {
+      return (!('lastReadAt' in after) && !('lastReadAt' in before))
+        || (
+          after.lastReadAt is map
+          && (
+            (!('lastReadAt' in before)
+              && after.lastReadAt.keys().hasOnly([uid])
+              && after.lastReadAt[uid] == request.time)
+            || (('lastReadAt' in before)
+              && after.lastReadAt.diff(before.lastReadAt).affectedKeys().hasOnly([uid])
+              && after.lastReadAt[uid] == request.time)
+          )
+        );
+    }
+
+    match /presence/{uid} {
+      allow get: if verifiedUser();
+      allow list: if false;
+
+      allow create, update: if self(uid)
+        && request.resource.data.keys().hasAll(['uid', 'isOnline', 'lastSeenAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'isOnline', 'lastSeenAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.isOnline is bool
+        && request.resource.data.lastSeenAt == request.time;
+
+      allow delete: if false;
     }
 
     match /publicProfiles/{uid} {
@@ -266,7 +307,15 @@ service cloud.firestore {
     }
 
     match /friendships/{firstUid}/relationships/{secondUid} {
-      allow get, list: if verifiedUser()
+      allow get: if verifiedUser()
+        && (
+          (resource == null
+            && firstUid < secondUid
+            && (request.auth.uid == firstUid || request.auth.uid == secondUid))
+          || (resource != null && request.auth.uid in resource.data.memberUids)
+        );
+      allow list: if verifiedUser()
+        && resource != null
         && request.auth.uid in resource.data.memberUids;
 
       allow create: if verifiedUser()
@@ -315,20 +364,80 @@ service cloud.firestore {
     }
 
     match /directConversations/{firstUid}/threads/{secondUid} {
-      allow get, list: if verifiedUser()
+      allow get: if verifiedUser()
+        && (
+          (resource == null
+            && firstUid < secondUid
+            && (request.auth.uid == firstUid || request.auth.uid == secondUid))
+          || (resource != null && request.auth.uid in resource.data.memberUids)
+        );
+      allow list: if verifiedUser()
+        && resource != null
         && request.auth.uid in resource.data.memberUids;
 
       allow create: if verifiedUser()
         && firstUid < secondUid
         && request.resource.data.keys().hasAll(['memberUids', 'createdByUid', 'createdAt', 'updatedAt'])
-        && request.resource.data.keys().hasOnly(['memberUids', 'createdByUid', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['memberUids', 'createdByUid', 'createdAt', 'updatedAt', 'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt', 'lastReadAt'])
         && request.resource.data.memberUids == [firstUid, secondUid]
         && request.resource.data.createdByUid == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
-        && neitherBlocked(firstUid, secondUid);
+        && validOptionalText(request.resource.data, 'lastMessageText', 160)
+        && (!('lastMessageSenderUid' in request.resource.data) || request.resource.data.lastMessageSenderUid == request.auth.uid)
+        && (!('lastMessageAt' in request.resource.data) || request.resource.data.lastMessageAt == request.time)
+        && (!('lastReadAt' in request.resource.data)
+          || (request.resource.data.lastReadAt is map
+            && request.resource.data.lastReadAt.keys().hasOnly([request.auth.uid])
+            && request.resource.data.lastReadAt[request.auth.uid] == request.time))
+        && neitherBlocked(firstUid, secondUid)
+        && areFriends(firstUid, secondUid);
 
-      allow update, delete: if false;
+      allow update: if verifiedUser()
+        && request.auth.uid in resource.data.memberUids
+        && (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReadAt'])
+            && validLastReadUpdate(resource.data, request.resource.data, request.auth.uid)
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderUid', 'lastMessageAt', 'updatedAt', 'lastReadAt'])
+            && neitherBlocked(firstUid, secondUid)
+            && areFriends(firstUid, secondUid)
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.lastMessageSenderUid == request.auth.uid
+            && request.resource.data.lastMessageAt == request.time
+            && validOptionalText(request.resource.data, 'lastMessageText', 160)
+            && validLastReadUpdate(resource.data, request.resource.data, request.auth.uid)
+          )
+        );
+
+      allow delete: if false;
+
+      match /typing/{typingUid} {
+        function typingParticipant() {
+          return verifiedUser()
+            && firstUid < secondUid
+            && (request.auth.uid == firstUid || request.auth.uid == secondUid)
+            && exists(/databases/$(database)/documents/directConversations/$(firstUid)/threads/$(secondUid))
+            && request.auth.uid in get(/databases/$(database)/documents/directConversations/$(firstUid)/threads/$(secondUid)).data.memberUids;
+        }
+
+        allow get: if typingParticipant()
+          && (typingUid == firstUid || typingUid == secondUid);
+        allow list: if false;
+
+        allow create, update: if typingParticipant()
+          && typingUid == request.auth.uid
+          && request.resource.data.keys().hasAll(['isTyping', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['isTyping', 'updatedAt'])
+          && request.resource.data.isTyping is bool
+          && request.resource.data.updatedAt == request.time
+          && (!request.resource.data.isTyping
+            || (neitherBlocked(firstUid, secondUid) && areFriends(firstUid, secondUid)));
+
+        allow delete: if typingParticipant() && typingUid == request.auth.uid;
+      }
 
       match /messages/{messageId} {
         function conversationMember() {
@@ -341,6 +450,7 @@ service cloud.firestore {
 
         allow create: if conversationMember()
           && neitherBlocked(firstUid, secondUid)
+          && areFriends(firstUid, secondUid)
           && request.resource.data.keys().hasAll(['senderUid', 'text', 'createdAt'])
           && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt'])
           && request.resource.data.senderUid == request.auth.uid

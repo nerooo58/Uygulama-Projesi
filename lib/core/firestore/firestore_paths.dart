@@ -7,6 +7,7 @@ abstract final class FirestorePaths {
   static const usernameReservations = 'usernameReservations';
   static const friendships = 'friendships';
   static const directConversations = 'directConversations';
+  static const presence = 'presence';
   static const groups = 'groups';
   static const servers = 'servers';
   static const reports = 'reports';
@@ -14,6 +15,7 @@ abstract final class FirestorePaths {
 
   static String publicProfile(String uid) => '$publicProfiles/$uid';
   static String privateUser(String uid) => '$privateUsers/$uid';
+  static String presenceDoc(String uid) => '$presence/$uid';
   static String usernameReservation(String normalizedUsername) =>
       '$usernameReservations/$normalizedUsername';
   static String friendship(String uidA, String uidB) {
@@ -25,6 +27,21 @@ abstract final class FirestorePaths {
     final pair = canonicalPairUids(uidA, uidB);
     return '$directConversations/${pair[0]}/threads/${pair[1]}';
   }
+
+  static String directConversationMessage(
+    String uidA,
+    String uidB,
+    String messageId,
+  ) => '${directConversation(uidA, uidB)}/messages/$messageId';
+
+  static String directConversationTyping(String uidA, String uidB) =>
+      '${directConversation(uidA, uidB)}/typing';
+
+  static String directConversationTypingDoc(
+    String uidA,
+    String uidB,
+    String typingUid,
+  ) => '${directConversationTyping(uidA, uidB)}/$typingUid';
 
   static String group(String groupId) => '$groups/$groupId';
   static String groupMember(String groupId, String uid) =>

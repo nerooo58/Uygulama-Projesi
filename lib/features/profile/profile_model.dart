@@ -431,12 +431,19 @@ abstract interface class ProfileDataSource {
 class PrivateProfileSettings {
   const PrivateProfileSettings({required this.email, required this.isPublic});
 
+  static const defaultProfileVisibility = 'public';
+
   final String email;
   final bool isPublic;
 
-  static PrivateProfileSettings fromData(Map<String, dynamic> data) =>
-      PrivateProfileSettings(
-        email: data['email'] as String? ?? '',
-        isPublic: data['profileVisibility'] == 'public',
-      );
+  static PrivateProfileSettings fromData(Map<String, dynamic> data) {
+    final rawVisibility = data['profileVisibility'];
+    final isPublic = rawVisibility == null
+        ? defaultProfileVisibility == 'public'
+        : rawVisibility == 'public';
+    return PrivateProfileSettings(
+      email: data['email'] as String? ?? '',
+      isPublic: isPublic,
+    );
+  }
 }

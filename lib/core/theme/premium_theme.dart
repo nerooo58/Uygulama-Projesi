@@ -230,6 +230,8 @@ class _EnanoLogoPainter extends CustomPainter {
     stops: [0.0, 0.48, 1.0],
   );
 
+  static final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
+
   @override
   void paint(Canvas canvas, Size size) {
     final sx = size.width / 108.0;
@@ -276,10 +278,8 @@ class _EnanoLogoPainter extends CustomPainter {
       )
       ..close();
 
-    final paint = Paint()
-      ..style = PaintingStyle.fill
-      ..shader = _gradient.createShader(Offset.zero & size);
-    canvas.drawPath(path, paint);
+    _fillPaint.shader = _gradient.createShader(Offset.zero & size);
+    canvas.drawPath(path, _fillPaint);
   }
 
   @override
@@ -494,27 +494,40 @@ class PremiumGradientButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final Widget child;
 
+  static const _enabledDecoration = BoxDecoration(
+    gradient: PremiumTheme.accentGradient,
+    borderRadius: BorderRadius.all(Radius.circular(16)),
+    boxShadow: [
+      BoxShadow(
+        color: Color(0x33FF4FCB),
+        blurRadius: 22,
+        offset: Offset(0, 8),
+      ),
+    ],
+  );
+
+  static const _disabledDecoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: [Color(0x85FF4FCB), Color(0x85B45DFF), Color(0x8555E6E0)],
+    ),
+    borderRadius: BorderRadius.all(Radius.circular(16)),
+  );
+
   @override
   Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    final foreground = enabled
+        ? PremiumTheme.midnight
+        : const Color(0x99090B1B);
     final button = Material(
       color: Colors.transparent,
       child: Ink(
-        decoration: BoxDecoration(
-          gradient: PremiumTheme.accentGradient,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: onPressed == null
-              ? const []
-              : [
-                  BoxShadow(
-                    color: PremiumTheme.pink.withValues(alpha: .20),
-                    blurRadius: 22,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-        ),
+        decoration: enabled ? _enabledDecoration : _disabledDecoration,
         child: InkWell(
           onTap: onPressed,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: const BorderRadius.all(Radius.circular(16)),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 54),
             child: Center(
@@ -524,12 +537,12 @@ class PremiumGradientButton extends StatelessWidget {
                   vertical: 14,
                 ),
                 child: DefaultTextStyle.merge(
-                  style: const TextStyle(
-                    color: PremiumTheme.midnight,
+                  style: TextStyle(
+                    color: foreground,
                     fontWeight: FontWeight.w800,
                   ),
                   child: IconTheme.merge(
-                    data: const IconThemeData(color: PremiumTheme.midnight),
+                    data: IconThemeData(color: foreground),
                     child: child,
                   ),
                 ),
@@ -539,8 +552,8 @@ class PremiumGradientButton extends StatelessWidget {
         ),
       ),
     );
-    if (onPressed == null) {
-      return Opacity(opacity: .52, child: button);
+    if (!enabled) {
+      return button;
     }
     return EnanoPressable(child: button);
   }

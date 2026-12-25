@@ -4,20 +4,26 @@ import 'package:uygulama_projesi/features/profile/profile_model.dart';
 
 void main() {
   group('PrivateProfileSettings', () {
-    test('defaults missing visibility to private', () {
+    test('defaults missing visibility to public', () {
       final settings = PrivateProfileSettings.fromData(const {
         'email': 'owner@example.com',
       });
       expect(settings.email, 'owner@example.com');
-      expect(settings.isPublic, isFalse);
+      expect(settings.isPublic, isTrue);
     });
 
-    test('recognizes public visibility only when explicitly set', () {
+    test('recognizes public visibility unless explicitly private or invalid', () {
       expect(
         PrivateProfileSettings.fromData(const {
           'profileVisibility': 'public',
         }).isPublic,
         isTrue,
+      );
+      expect(
+        PrivateProfileSettings.fromData(const {
+          'profileVisibility': 'private',
+        }).isPublic,
+        isFalse,
       );
       expect(
         PrivateProfileSettings.fromData(const {

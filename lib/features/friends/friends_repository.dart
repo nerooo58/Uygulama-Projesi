@@ -4,11 +4,106 @@ import '../../core/firestore/firestore_paths.dart';
 import '../profile/profile_model.dart';
 import 'friends_model.dart';
 
+/// Short-lived in-memory cache for `publicProfiles/{uid}` reads to conserve
+/// Firestore Spark quota across Friends and Notifications transitions.
+class FriendsProfileCache {
+  FriendsProfileCache({
+    this.ttl = const Duration(seconds: 60),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final Duration ttl;
+  final DateTime Function() _clock;
+  final Map<String, _CachedProfileEntry> _entries =
+      <String, _CachedProfileEntry>{};
+  final Map<String, Future<ProfileRecord?>> _inFlight =
+      <String, Future<ProfileRecord?>>{};
+
+  ProfileRecord? getFresh(String uid) {
+    final entry = _entries[uid];
+    if (entry == null) return null;
+    if (_clock().difference(entry.storedAt) >= ttl) {
+      _entries.remove(uid);
+      return null;
+    }
+    return entry.profile;
+  }
+
+  void put(ProfileRecord profile) {
+    _entries[profile.uid] = _CachedProfileEntry(
+      profile: profile,
+      storedAt: _clock(),
+    );
+  }
+
+  Future<ProfileRecord?> getOrLoad(
+    String uid,
+    Future<ProfileRecord?> Function() loader, {
+    bool forceRefresh = false,
+  }) {
+    if (!forceRefresh) {
+      final cached = getFresh(uid);
+      if (cached != null) return Future<ProfileRecord?>.value(cached);
+    }
+    final existingFlight = _inFlight[uid];
+    if (existingFlight != null) return existingFlight;
+
+    final future = () async {
+      try {
+        final loaded = await loader();
+        if (loaded != null) {
+          put(loaded);
+        } else if (forceRefresh) {
+          _entries.remove(uid);
+        }
+        return loaded;
+      } finally {
+        _inFlight.remove(uid);
+      }
+    }();
+    _inFlight[uid] = future;
+    return future;
+  }
+
+  void clear() {
+    _entries.clear();
+    _inFlight.clear();
+  }
+}
+
+class _CachedProfileEntry {
+  const _CachedProfileEntry({required this.profile, required this.storedAt});
+
+  final ProfileRecord profile;
+  final DateTime storedAt;
+}
+
 class FriendsRepository implements FriendsDataSource {
-  FriendsRepository({FirebaseFirestore? firestore})
-    : _firestore = firestore ?? FirebaseFirestore.instance;
+  FriendsRepository({
+    FirebaseFirestore? firestore,
+    FriendsProfileCache? profileCache,
+    Duration profileCacheTtl = const Duration(seconds: 60),
+    DateTime Function()? clock,
+  }) : _firestore = firestore ?? FirebaseFirestore.instance,
+       _profileCache =
+           profileCache ??
+           (firestore == null
+               ? _sharedProfileCache
+               : FriendsProfileCache(ttl: profileCacheTtl, clock: clock));
+
+  static final FriendsProfileCache _sharedProfileCache = FriendsProfileCache();
+
+  /// Clears the shared in-memory profile cache (e.g. on sign-out to prevent
+  /// cross-account data leaks).
+  static void clearSharedCache() => _sharedProfileCache.clear();
 
   final FirebaseFirestore _firestore;
+  final FriendsProfileCache _profileCache;
+
+  @override
+  void clearCache() {
+    _profileCache.clear();
+  }
 
   DocumentReference<Map<String, dynamic>> _relationshipDoc(
     String uidA,
@@ -21,16 +116,23 @@ class FriendsRepository implements FriendsDataSource {
   ) => _firestore.doc(FirestorePaths.blockedUser(ownerUid, blockedUid));
 
   @override
-  Future<FriendsSnapshot> loadOverview(String uid) async {
-    final results = await Future.wait<Object>([
-      _queryRelationships(uid: uid, status: RelationshipStatus.accepted),
-      _queryRelationships(uid: uid, status: RelationshipStatus.pending),
-      _loadBlockedUids(uid),
-    ]);
+  Future<FriendsSnapshot> loadOverview(
+    String uid, {
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) {
+      _profileCache.clear();
+    }
+    try {
+      final results = await Future.wait<Object>([
+        _queryRelationships(uid: uid, status: RelationshipStatus.accepted),
+        _queryRelationships(uid: uid, status: RelationshipStatus.pending),
+        _loadBlockedUids(uid),
+      ]);
 
-    final acceptedRecords = results[0] as List<FriendshipRecord>;
-    final pendingRecords = results[1] as List<FriendshipRecord>;
-    final blockedUids = results[2] as Set<String>;
+      final acceptedRecords = results[0] as List<FriendshipRecord>;
+      final pendingRecords = results[1] as List<FriendshipRecord>;
+      final blockedUids = results[2] as Set<String>;
 
     final incomingRecords = <FriendshipRecord>[];
     final outgoingRecords = <FriendshipRecord>[];
@@ -60,71 +162,79 @@ class FriendsRepository implements FriendsDataSource {
       uidsToHydrate.add(other);
     }
 
-    final profiles = await _loadProfilesByUid(uidsToHydrate);
-
-    final friends = <FriendPerson>[];
-    for (final record in acceptedRecords) {
-      final otherUid = record.otherUid(uid);
-      if (blockedUids.contains(otherUid)) continue;
-      final profile = profiles[otherUid] ?? _fallbackProfile(otherUid);
-      friends.add(
-        FriendPerson(
-          profile: profile,
-          state: FriendRelationshipState.friends,
-          relationship: record,
-        ),
+      final profiles = await _loadProfilesByUid(
+        uidsToHydrate,
+        forceRefresh: forceRefresh,
       );
-    }
 
-    final incoming = <FriendPerson>[];
-    for (final record in incomingRecords) {
-      final otherUid = record.otherUid(uid);
-      if (blockedUids.contains(otherUid)) continue;
-      final profile = profiles[otherUid] ?? _fallbackProfile(otherUid);
-      incoming.add(
-        FriendPerson(
-          profile: profile,
-          state: FriendRelationshipState.incomingPending,
-          relationship: record,
-        ),
-      );
-    }
-
-    final outgoing = <FriendPerson>[];
-    for (final record in outgoingRecords) {
-      final otherUid = record.otherUid(uid);
-      if (blockedUids.contains(otherUid)) continue;
-      final profile = profiles[otherUid] ?? _fallbackProfile(otherUid);
-      outgoing.add(
-        FriendPerson(
-          profile: profile,
-          state: FriendRelationshipState.outgoingPending,
-          relationship: record,
-        ),
-      );
-    }
-
-    final blocked = blockedUids
-        .map(
-          (blockedUid) => FriendPerson(
-            profile: profiles[blockedUid] ?? _fallbackProfile(blockedUid),
-            state: FriendRelationshipState.blockedByMe,
+      final friends = <FriendPerson>[];
+      for (final record in acceptedRecords) {
+        final otherUid = record.otherUid(uid);
+        if (blockedUids.contains(otherUid)) continue;
+        final profile = profiles[otherUid] ?? _fallbackProfile(otherUid);
+        friends.add(
+          FriendPerson(
+            profile: profile,
+            state: FriendRelationshipState.friends,
+            relationship: record,
           ),
-        )
-        .toList(growable: false);
+        );
+      }
 
-    final suggestions = await _loadSuggestions(
-      currentUid: uid,
-      excludedUids: excludedFromSuggestions,
-    );
+      final incoming = <FriendPerson>[];
+      for (final record in incomingRecords) {
+        final otherUid = record.otherUid(uid);
+        if (blockedUids.contains(otherUid)) continue;
+        final profile = profiles[otherUid] ?? _fallbackProfile(otherUid);
+        incoming.add(
+          FriendPerson(
+            profile: profile,
+            state: FriendRelationshipState.incomingPending,
+            relationship: record,
+          ),
+        );
+      }
 
-    return FriendsSnapshot(
-      friends: friends,
-      incoming: incoming,
-      outgoing: outgoing,
-      blocked: blocked,
-      suggestions: suggestions,
-    );
+      final outgoing = <FriendPerson>[];
+      for (final record in outgoingRecords) {
+        final otherUid = record.otherUid(uid);
+        if (blockedUids.contains(otherUid)) continue;
+        final profile = profiles[otherUid] ?? _fallbackProfile(otherUid);
+        outgoing.add(
+          FriendPerson(
+            profile: profile,
+            state: FriendRelationshipState.outgoingPending,
+            relationship: record,
+          ),
+        );
+      }
+
+      final blocked = blockedUids
+          .map(
+            (blockedUid) => FriendPerson(
+              profile: profiles[blockedUid] ?? _fallbackProfile(blockedUid),
+              state: FriendRelationshipState.blockedByMe,
+            ),
+          )
+          .toList(growable: false);
+
+      final suggestions = await _loadSuggestions(
+        currentUid: uid,
+        excludedUids: excludedFromSuggestions,
+      );
+
+      return FriendsSnapshot(
+        friends: friends,
+        incoming: incoming,
+        outgoing: outgoing,
+        blocked: blocked,
+        suggestions: suggestions,
+      );
+    } on FriendsOperationException {
+      rethrow;
+    } on FirebaseException catch (error) {
+      throw FriendsOperationException(_friendlyError(error), code: error.code);
+    }
   }
 
   @override
@@ -162,59 +272,59 @@ class FriendsRepository implements FriendsDataSource {
       );
     }
 
-    QuerySnapshot<Map<String, dynamic>> querySnapshot;
     try {
-      querySnapshot = await _firestore
+      final querySnapshot = await _firestore
           .collection(FirestorePaths.publicProfiles)
           .where('profileVisibility', isEqualTo: 'public')
           .where('username', isEqualTo: normalized)
           .limit(FriendsRules.maxSearchQueryLimit)
           .get();
-    } on FirebaseException catch (error) {
-      if (error.code == 'permission-denied') {
+
+      if (querySnapshot.docs.isEmpty) {
         return null;
       }
-      throw FriendsOperationException(_friendlyError(error));
-    }
 
-    if (querySnapshot.docs.isEmpty) {
-      return null;
-    }
+      final doc = querySnapshot.docs.first;
+      final profile = _safeParseProfile(doc);
+      if (profile == null) return null;
+      _profileCache.put(profile);
 
-    final doc = querySnapshot.docs.first;
-    final profile = ProfileRecord.fromSnapshot(doc);
-    if (profile == null) return null;
+      if (profile.uid == currentUid) {
+        return FriendPerson(
+          profile: profile,
+          state: FriendRelationshipState.self,
+        );
+      }
 
-    if (profile.uid == currentUid) {
+      final results = await Future.wait<DocumentSnapshot<Map<String, dynamic>>>(
+        [
+          _relationshipDoc(currentUid, profile.uid).get(),
+          _blockedDoc(currentUid, profile.uid).get(),
+        ],
+      );
+
+      final relSnapshot = results[0];
+      final blockedSnapshot = results[1];
+      final relationship = _safeParseRelationship(relSnapshot);
+      final blockedByMe = blockedSnapshot.exists;
+
+      final state = FriendsRules.relationshipStateFor(
+        currentUid: currentUid,
+        targetUid: profile.uid,
+        relationship: relationship,
+        blockedByMe: blockedByMe,
+      );
+
       return FriendPerson(
         profile: profile,
-        state: FriendRelationshipState.self,
+        state: state,
+        relationship: relationship,
       );
+    } on FriendsOperationException {
+      rethrow;
+    } on FirebaseException catch (error) {
+      throw FriendsOperationException(_friendlyError(error), code: error.code);
     }
-
-    final results = await Future.wait<Object?>([
-      _relationshipDoc(currentUid, profile.uid).get(),
-      _blockedDoc(currentUid, profile.uid).get(),
-    ]);
-
-    final relSnapshot = results[0] as DocumentSnapshot<Map<String, dynamic>>;
-    final blockedSnapshot =
-        results[1] as DocumentSnapshot<Map<String, dynamic>>;
-    final relationship = FriendshipRecord.fromSnapshot(relSnapshot);
-    final blockedByMe = blockedSnapshot.exists;
-
-    final state = FriendsRules.relationshipStateFor(
-      currentUid: currentUid,
-      targetUid: profile.uid,
-      relationship: relationship,
-      blockedByMe: blockedByMe,
-    );
-
-    return FriendPerson(
-      profile: profile,
-      state: state,
-      relationship: relationship,
-    );
   }
 
   @override
@@ -235,7 +345,7 @@ class FriendsRepository implements FriendsDataSource {
         [ref.get(), _blockedDoc(currentUid, targetUid).get()],
       );
 
-      final existing = FriendshipRecord.fromSnapshot(results[0]);
+      final existing = _safeParseRelationship(results[0]);
       final blockedByMe = results[1].exists;
       final state = FriendsRules.relationshipStateFor(
         currentUid: currentUid,
@@ -245,18 +355,57 @@ class FriendsRepository implements FriendsDataSource {
       );
 
       if (state != FriendRelationshipState.none) {
+        if (state == FriendRelationshipState.incomingPending ||
+            state == FriendRelationshipState.friends ||
+            state == FriendRelationshipState.outgoingPending) {
+          throw FriendRequestConflictException(
+            state: state,
+            relationship: existing,
+            message: state == FriendRelationshipState.incomingPending
+                ? 'Bu kişi size zaten istek göndermiş. Kabul Et veya Reddet seçeneğini kullanabilirsiniz.'
+                : FriendsRules.actionErrorMessage(state),
+          );
+        }
         throw FriendsOperationException(FriendsRules.actionErrorMessage(state));
       }
 
       if (existing == null) {
-        await ref.set(<String, Object?>{
-          'memberUids': pair,
-          'requesterUid': currentUid,
-          'recipientUid': targetUid,
-          'status': RelationshipStatus.pending.value,
-          'createdAt': FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
+        try {
+          await ref.set(<String, Object?>{
+            'memberUids': pair,
+            'requesterUid': currentUid,
+            'recipientUid': targetUid,
+            'status': RelationshipStatus.pending.value,
+            'createdAt': FieldValue.serverTimestamp(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } on FirebaseException catch (writeError) {
+          if (writeError.code == 'already-exists' ||
+              writeError.code == 'permission-denied') {
+            final reloaded = await _tryReadRelationship(ref);
+            if (reloaded != null) {
+              final reloadedState = FriendsRules.relationshipStateFor(
+                currentUid: currentUid,
+                targetUid: targetUid,
+                relationship: reloaded,
+                blockedByMe: false,
+              );
+              if (reloadedState == FriendRelationshipState.incomingPending ||
+                  reloadedState == FriendRelationshipState.friends ||
+                  reloadedState == FriendRelationshipState.outgoingPending) {
+                throw FriendRequestConflictException(
+                  state: reloadedState,
+                  relationship: reloaded,
+                  message:
+                      reloadedState == FriendRelationshipState.incomingPending
+                      ? 'Bu kişi size zaten istek göndermiş. Kabul Et veya Reddet seçeneğini kullanabilirsiniz.'
+                      : FriendsRules.actionErrorMessage(reloadedState),
+                );
+              }
+            }
+          }
+          rethrow;
+        }
       } else {
         await ref.update(<String, Object?>{
           'requesterUid': currentUid,
@@ -268,7 +417,7 @@ class FriendsRepository implements FriendsDataSource {
     } on FriendsOperationException {
       rethrow;
     } on FirebaseException catch (error) {
-      throw FriendsOperationException(_friendlyError(error));
+      throw FriendsOperationException(_friendlyError(error), code: error.code);
     }
   }
 
@@ -322,14 +471,22 @@ class FriendsRepository implements FriendsDataSource {
     }
     try {
       final relRef = _relationshipDoc(currentUid, targetUid);
-      final relSnapshot = await relRef.get();
-      final existing = FriendshipRecord.fromSnapshot(relSnapshot);
+      final blockedRef = _blockedDoc(currentUid, targetUid);
+      final results = await Future.wait<DocumentSnapshot<Map<String, dynamic>>>(
+        [relRef.get(), blockedRef.get()],
+      );
+      final existing = _safeParseRelationship(results[0]);
+      final alreadyBlocked = results[1].exists;
 
       final batch = _firestore.batch();
-      batch.set(_blockedDoc(currentUid, targetUid), <String, Object?>{
-        'uid': targetUid,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      var hasWrites = false;
+      if (!alreadyBlocked) {
+        batch.set(blockedRef, <String, Object?>{
+          'uid': targetUid,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        hasWrites = true;
+      }
 
       if (existing != null) {
         if (existing.status == RelationshipStatus.accepted) {
@@ -337,6 +494,7 @@ class FriendsRepository implements FriendsDataSource {
             'status': RelationshipStatus.removed.value,
             'updatedAt': FieldValue.serverTimestamp(),
           });
+          hasWrites = true;
         } else if (existing.status == RelationshipStatus.pending) {
           final nextStatus = existing.requesterUid == currentUid
               ? RelationshipStatus.cancelled
@@ -345,12 +503,15 @@ class FriendsRepository implements FriendsDataSource {
             'status': nextStatus.value,
             'updatedAt': FieldValue.serverTimestamp(),
           });
+          hasWrites = true;
         }
       }
 
-      await batch.commit();
+      if (hasWrites) {
+        await batch.commit();
+      }
     } on FirebaseException catch (error) {
-      throw FriendsOperationException(_friendlyError(error));
+      throw FriendsOperationException(_friendlyError(error), code: error.code);
     }
   }
 
@@ -362,7 +523,7 @@ class FriendsRepository implements FriendsDataSource {
     try {
       await _blockedDoc(currentUid, targetUid).delete();
     } on FirebaseException catch (error) {
-      throw FriendsOperationException(_friendlyError(error));
+      throw FriendsOperationException(_friendlyError(error), code: error.code);
     }
   }
 
@@ -377,7 +538,7 @@ class FriendsRepository implements FriendsDataSource {
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } on FirebaseException catch (error) {
-      throw FriendsOperationException(_friendlyError(error));
+      throw FriendsOperationException(_friendlyError(error), code: error.code);
     }
   }
 
@@ -393,7 +554,7 @@ class FriendsRepository implements FriendsDataSource {
         .get();
 
     return snapshot.docs
-        .map(FriendshipRecord.fromSnapshot)
+        .map(_safeParseRelationship)
         .whereType<FriendshipRecord>()
         .toList(growable: false);
   }
@@ -408,21 +569,24 @@ class FriendsRepository implements FriendsDataSource {
   }
 
   Future<Map<String, ProfileRecord>> _loadProfilesByUid(
-    Set<String> uids,
-  ) async {
+    Set<String> uids, {
+    bool forceRefresh = false,
+  }) async {
     if (uids.isEmpty) return const <String, ProfileRecord>{};
 
     final entries = await Future.wait<MapEntry<String, ProfileRecord>?>(
       uids.map((uid) async {
-        try {
-          final snap = await _firestore
-              .doc(FirestorePaths.publicProfile(uid))
-              .get();
-          final profile = ProfileRecord.fromSnapshot(snap);
-          return profile == null ? null : MapEntry(uid, profile);
-        } on FirebaseException {
-          return null;
-        }
+        final profile = await _profileCache.getOrLoad(uid, () async {
+          try {
+            final snap = await _firestore
+                .doc(FirestorePaths.publicProfile(uid))
+                .get();
+            return _safeParseProfile(snap);
+          } catch (_) {
+            return null;
+          }
+        }, forceRefresh: forceRefresh);
+        return profile == null ? null : MapEntry(uid, profile);
       }),
     );
 
@@ -449,8 +613,9 @@ class FriendsRepository implements FriendsDataSource {
       final suggestions = <FriendPerson>[];
       for (final doc in snapshot.docs) {
         if (excludedUids.contains(doc.id)) continue;
-        final profile = ProfileRecord.fromSnapshot(doc);
+        final profile = _safeParseProfile(doc);
         if (profile == null || profile.uid == currentUid) continue;
+        _profileCache.put(profile);
         suggestions.add(
           FriendPerson(profile: profile, state: FriendRelationshipState.none),
         );
@@ -462,15 +627,51 @@ class FriendsRepository implements FriendsDataSource {
     }
   }
 
+  Future<FriendshipRecord?> _tryReadRelationship(
+    DocumentReference<Map<String, dynamic>> ref,
+  ) async {
+    try {
+      final snap = await ref.get();
+      return _safeParseRelationship(snap);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  ProfileRecord? _safeParseProfile(
+    DocumentSnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    try {
+      return ProfileRecord.fromSnapshot(snapshot);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  FriendshipRecord? _safeParseRelationship(
+    DocumentSnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    try {
+      return FriendshipRecord.fromSnapshot(snapshot);
+    } catch (_) {
+      return null;
+    }
+  }
+
   ProfileRecord _fallbackProfile(String uid) =>
       ProfileRecord(uid: uid, displayName: 'Kullanıcı');
 
-  String _friendlyError(FirebaseException error) => switch (error.code) {
-    'permission-denied' =>
-      'Bu işlem gerçekleştirilemiyor. Gizlilik veya engel ayarlarını kontrol edin.',
-    'not-found' => 'Kayıt bulunamadı.',
-    'unavailable' ||
-    'deadline-exceeded' => 'Bağlantı sorunu oluştu. Lütfen tekrar deneyin.',
-    _ => 'İşlem tamamlanamadı. Lütfen tekrar deneyin.',
-  };
+  String _friendlyError(FirebaseException error) {
+    final base = switch (error.code) {
+      'permission-denied' =>
+        'Bu işlem gerçekleştirilemiyor. Gizlilik veya engel ayarlarını kontrol edin.',
+      'failed-precondition' =>
+        'Sunucu dizini veya işlem ön koşulu henüz hazır değil.',
+      'not-found' => 'Kayıt bulunamadı.',
+      'unavailable' ||
+      'deadline-exceeded' => 'Bağlantı sorunu oluştu. Lütfen tekrar deneyin.',
+      _ => 'İşlem tamamlanamadı. Lütfen tekrar deneyin.',
+    };
+    return '$base (Kod: ${error.code})';
+  }
 }

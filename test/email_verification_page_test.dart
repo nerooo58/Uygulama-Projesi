@@ -166,4 +166,9 @@ class _FakeAuthService implements AuthService {
 
   @override
   Future<void> signOut() async {}
+
+  @override
+  void dispose() {
+    initialVerificationNotifier.dispose();
+  }
 }
