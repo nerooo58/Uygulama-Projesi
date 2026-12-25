@@ -233,6 +233,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('new-chat-empty-friends')), findsNothing);
     expect(find.byKey(const Key('new-chat-select-bob')), findsOneWidget);
   });
 
@@ -300,6 +301,7 @@ void main() {
 
     await tester.tap(find.byKey(const Key('chat-peer-profile-button')));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
     expect(find.byType(UserProfilePage), findsOneWidget);
     expect(find.byKey(const Key('profile-report-button')), findsOneWidget);
   });

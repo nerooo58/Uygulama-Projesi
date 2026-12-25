@@ -545,6 +545,8 @@ class _UserProfilePageState extends State<UserProfilePage> {
                                     child: Text(
                                       statusLabel,
                                       key: const Key('user-profile-status'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         color: isOnline
                                             ? const Color(0xFF34D399)
@@ -617,6 +619,8 @@ class _UserProfilePageState extends State<UserProfilePage> {
             icon: const Icon(Icons.edit_outlined, size: 20),
             label: const Text(
               'Profili Düzenle',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(fontWeight: FontWeight.w800),
             ),
           ),
@@ -845,6 +849,8 @@ class _PrimaryActionButton extends StatelessWidget {
           : Icon(icon, size: 20),
       label: Text(
         label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
       ),
     ),
@@ -894,31 +900,38 @@ class _SecondaryActionButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           child: SizedBox(
             height: 46,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (loading)
-                  SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: foreground,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (loading)
+                    SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: foreground,
+                      ),
+                    )
+                  else
+                    Icon(icon, size: 19, color: foreground),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: onPressed == null
+                            ? foreground.withValues(alpha: .6)
+                            : foreground,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  )
-                else
-                  Icon(icon, size: 19, color: foreground),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: TextStyle(
-                    color: onPressed == null
-                        ? foreground.withValues(alpha: .6)
-                        : foreground,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

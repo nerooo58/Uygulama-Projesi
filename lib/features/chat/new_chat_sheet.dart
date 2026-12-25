@@ -60,9 +60,9 @@ class NewChatFriendPickerSheet extends StatefulWidget {
 }
 
 class _NewChatFriendPickerSheetState extends State<NewChatFriendPickerSheet> {
-  late final FriendsDataSource _friendsRepository;
-  late final ChatDataSource _chatRepository;
-  late final PresenceDataSource _presenceRepository;
+  late FriendsDataSource _friendsRepository;
+  late ChatDataSource _chatRepository;
+  late PresenceDataSource _presenceRepository;
 
   List<FriendPerson> _friends = const <FriendPerson>[];
   bool _isLoading = true;
@@ -76,6 +76,26 @@ class _NewChatFriendPickerSheetState extends State<NewChatFriendPickerSheet> {
     _chatRepository = widget.chatRepository ?? ChatRepository();
     _presenceRepository = widget.presenceRepository ?? PresenceRepository();
     unawaited(_loadFriends());
+  }
+
+  @override
+  void didUpdateWidget(covariant NewChatFriendPickerSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final friendsChanged =
+        oldWidget.currentUid != widget.currentUid ||
+        oldWidget.friendsRepository != widget.friendsRepository;
+    if (oldWidget.friendsRepository != widget.friendsRepository) {
+      _friendsRepository = widget.friendsRepository ?? FriendsRepository();
+    }
+    if (oldWidget.chatRepository != widget.chatRepository) {
+      _chatRepository = widget.chatRepository ?? ChatRepository();
+    }
+    if (oldWidget.presenceRepository != widget.presenceRepository) {
+      _presenceRepository = widget.presenceRepository ?? PresenceRepository();
+    }
+    if (friendsChanged) {
+      unawaited(_loadFriends());
+    }
   }
 
   Future<void> _loadFriends({bool forceRefresh = false}) async {

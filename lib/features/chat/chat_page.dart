@@ -499,6 +499,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _openPeerProfile() {
+    ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
     final initialState =
         _peerRelationshipState ??
         (_initError == null ? FriendRelationshipState.friends : null);
@@ -524,7 +525,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _showCallComingSoon(String label) {
     ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
+      ?..removeCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text('$label bir sonraki güncellemede aktif olacak.'),
@@ -549,6 +550,7 @@ class _ChatPageState extends State<ChatPage> {
         appBar: AppBar(
           backgroundColor: const Color(0xCC0D1024),
           surfaceTintColor: Colors.transparent,
+          centerTitle: false,
           titleSpacing: 0,
           title: Material(
             color: Colors.transparent,
@@ -942,21 +944,23 @@ class _HeaderIconButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => EnanoPressable(
-    child: Tooltip(
-      message: tooltip,
-      child: Material(
-        color: const Color(0x14FFFFFF),
-        shape: const CircleBorder(),
-        child: InkWell(
-          onTap: onTap,
-          customBorder: const CircleBorder(),
-          child: SizedBox.square(
-            dimension: 36,
-            child: Icon(
-              icon,
-              size: 19,
-              color: const Color(0xFFE6E9F8),
+  Widget build(BuildContext context) => Center(
+    child: EnanoPressable(
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: const Color(0x14FFFFFF),
+          shape: const CircleBorder(),
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: SizedBox.square(
+              dimension: 36,
+              child: Icon(
+                icon,
+                size: 19,
+                color: const Color(0xFFE6E9F8),
+              ),
             ),
           ),
         ),
