@@ -50,7 +50,7 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos
       - name: Unit and widget tests
-        run: flutter test
+        run: flutter test --timeout 60s --reporter expanded
 
   signed-test-apk:
     name: Build release-signed install-over test APK
