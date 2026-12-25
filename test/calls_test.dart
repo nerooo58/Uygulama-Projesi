@@ -334,13 +334,10 @@ void main() {
 }
 
 class _FakeCallPermissions implements CallPermissionService {
-  const _FakeCallPermissions({
-    this.micGranted = true,
-    this.camGranted = true,
-  });
+  const _FakeCallPermissions({this.micGranted = true});
 
   final bool micGranted;
-  final bool camGranted;
+  final bool camGranted = true;
 
   @override
   Future<CallPermissionResult> ensureMicrophone() async => micGranted

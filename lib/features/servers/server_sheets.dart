@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/theme/premium_theme.dart';
 import '../chat/chat_model.dart';
 import '../profile/profile_image.dart';
+import '../profile/profile_model.dart';
 import '../profile/report_user_sheet.dart';
 import 'server_model.dart';
 import 'server_widgets.dart';

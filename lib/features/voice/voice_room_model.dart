@@ -2,7 +2,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/widgets.dart';
 
 import '../calls/call_model.dart';
-import '../profile/profile_image.dart';
 import '../profile/profile_model.dart';
 
 abstract final class VoiceRoomLimits {

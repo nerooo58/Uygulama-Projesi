@@ -498,7 +498,7 @@ class _FakeFriendsDataSource implements FriendsDataSource {
   @override
   Future<void> acceptRequest({
     required String currentUid,
-    required String otherUid,
+    required String targetUid,
   }) async {}
 
   @override
@@ -508,40 +508,34 @@ class _FakeFriendsDataSource implements FriendsDataSource {
   }) async {}
 
   @override
-  Future<void> cancelOutgoingRequest({
+  Future<void> cancelRequest({
     required String currentUid,
-    required String otherUid,
+    required String targetUid,
   }) async {}
 
   @override
   Future<void> declineRequest({
     required String currentUid,
-    required String otherUid,
+    required String targetUid,
   }) async {}
 
   @override
   Future<int> loadIncomingCount(String uid) async => 0;
 
   @override
-  Future<FriendRelationshipState> loadRelationshipState({
-    required String currentUid,
-    required String targetUid,
-  }) async => FriendRelationshipState.none;
-
-  @override
   Future<void> removeFriend({
     required String currentUid,
-    required String otherUid,
+    required String targetUid,
   }) async {}
 
   @override
-  Future<List<FriendPerson>> searchByUsername({
+  Future<FriendPerson?> searchByUsername({
     required String currentUid,
-    required String rawQuery,
-  }) async => const <FriendPerson>[];
+    required String rawTag,
+  }) async => null;
 
   @override
-  Future<void> sendFriendRequest({
+  Future<void> sendRequest({
     required String currentUid,
     required String targetUid,
   }) async {}
