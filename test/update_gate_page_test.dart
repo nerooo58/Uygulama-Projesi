@@ -10,6 +10,20 @@ import 'package:uygulama_projesi/core/update/update_manifest.dart';
 import 'package:uygulama_projesi/core/update/update_service.dart';
 import 'package:uygulama_projesi/features/update/update_gate_page.dart';
 
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  int maxTicks = 300,
+}) async {
+  for (var i = 0; i < maxTicks; i++) {
+    if (condition()) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
+}
+
 void main() {
   late Directory tempRoot;
   late Directory supportDirectory;
@@ -77,12 +91,7 @@ void main() {
         ),
       );
 
-      await tester.runAsync(() async {
-        for (var i = 0; i < 40; i++) {
-          if (service.downloadController.state.isReady) break;
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
+      await _pumpUntil(tester, () => service.downloadController.state.isReady);
       await tester.pumpAndSettle();
 
       expect(networkCalls, 0);
@@ -112,9 +121,11 @@ void main() {
       );
 
       final chunkController = StreamController<List<int>>();
+      final streamOpened = Completer<void>();
       var networkCalls = 0;
       final client = MockClient.streaming((request, bodyStream) async {
         networkCalls += 1;
+        if (!streamOpened.isCompleted) streamOpened.complete();
         return http.StreamedResponse(
           chunkController.stream,
           HttpStatus.ok,
@@ -147,44 +158,38 @@ void main() {
         ),
       );
 
-      await tester.runAsync(() async {
-        for (var i = 0; i < 40; i++) {
-          if (!await corruptApk.exists()) break;
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
+      await _pumpUntil(
+        tester,
+        () => service.downloadController.state.versionCode == 7,
+      );
       await tester.pumpAndSettle();
 
       expect(await tester.runAsync(() => corruptApk.exists()), isFalse);
       expect(find.text('Güncellemeyi İndir'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('start-download-button')));
+      final downloadButton = find.byKey(const Key('start-download-button'));
+      await tester.ensureVisible(downloadButton);
+      await tester.pumpAndSettle();
+      await tester.tap(downloadButton);
       await tester.pump();
 
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        chunkController.add(chunk1);
-        for (var i = 0; i < 40; i++) {
-          if (service.downloadController.state.receivedBytes == chunk1.length) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
+      await _pumpUntil(tester, () => streamOpened.isCompleted);
+
+      chunkController.add(chunk1);
+      await _pumpUntil(
+        tester,
+        () => service.downloadController.state.receivedBytes == chunk1.length,
+      );
       await tester.pump();
 
       expect(find.byKey(const Key('update-progress-bar')), findsOneWidget);
       expect(find.text('%50'), findsOneWidget);
       expect(find.text('0.5 / 1.0 MB'), findsOneWidget);
 
-      await tester.runAsync(() async {
-        chunkController.add(chunk2);
-        await chunkController.close();
-        for (var i = 0; i < 60; i++) {
-          if (service.downloadController.state.isReady) break;
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
+      chunkController.add(chunk2);
+      final closeFuture = chunkController.close();
+      await _pumpUntil(tester, () => service.downloadController.state.isReady);
+      await closeFuture;
       await tester.pumpAndSettle();
 
       expect(networkCalls, 1);
@@ -210,9 +215,11 @@ void main() {
       );
 
       final chunkController = StreamController<List<int>>();
+      final streamOpened = Completer<void>();
       var networkCalls = 0;
       final client = MockClient.streaming((request, bodyStream) async {
         networkCalls += 1;
+        if (!streamOpened.isCompleted) streamOpened.complete();
         return http.StreamedResponse(
           chunkController.stream,
           HttpStatus.ok,
@@ -236,21 +243,25 @@ void main() {
           ),
         ),
       );
+      await _pumpUntil(
+        tester,
+        () => service.downloadController.state.versionCode == 7,
+      );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('start-download-button')));
+      final downloadButton = find.byKey(const Key('start-download-button'));
+      await tester.ensureVisible(downloadButton);
+      await tester.pumpAndSettle();
+      await tester.tap(downloadButton);
       await tester.pump();
 
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        chunkController.add(chunk1);
-        for (var i = 0; i < 40; i++) {
-          if (service.downloadController.state.receivedBytes == chunk1.length) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
+      await _pumpUntil(tester, () => streamOpened.isCompleted);
+
+      chunkController.add(chunk1);
+      await _pumpUntil(
+        tester,
+        () => service.downloadController.state.receivedBytes == chunk1.length,
+      );
       await tester.pump();
       expect(find.text('%50'), findsOneWidget);
 
@@ -260,14 +271,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.runAsync(() async {
-        chunkController.add(chunk2);
-        await chunkController.close();
-        for (var i = 0; i < 60; i++) {
-          if (service.downloadController.state.isReady) break;
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
+      chunkController.add(chunk2);
+      final closeFuture = chunkController.close();
+      await _pumpUntil(tester, () => service.downloadController.state.isReady);
+      await closeFuture;
 
       // Return to UpdateGatePage: should show ready immediately without re-downloading.
       await tester.pumpWidget(
@@ -281,6 +288,7 @@ void main() {
           ),
         ),
       );
+      await _pumpUntil(tester, () => service.downloadController.state.isReady);
       await tester.pumpAndSettle();
 
       expect(networkCalls, 1);

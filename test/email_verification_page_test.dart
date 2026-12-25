@@ -26,16 +26,17 @@ void main() {
       );
       expect(find.text('Tekrar Gönder'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('resend-verification-button')));
+      final resendButton = find.byKey(const Key('resend-verification-button'));
+      await tester.ensureVisible(resendButton);
+      await tester.pump();
+      await tester.tap(resendButton);
       await tester.pumpAndSettle();
 
       expect(auth.resendCalls, 1);
       expect(find.textContaining('Doğrulama bağlantısı gönderildi'), findsOneWidget);
       expect(find.text('Tekrar Gönder (60 sn)'), findsOneWidget);
 
-      final cooldownButton = tester.widget<OutlinedButton>(
-        find.byKey(const Key('resend-verification-button')),
-      );
+      final cooldownButton = tester.widget<OutlinedButton>(resendButton);
       expect(cooldownButton.onPressed, isNull);
 
       await tester.pump(const Duration(seconds: 60));
@@ -58,7 +59,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('resend-verification-button')));
+      final resendButton = find.byKey(const Key('resend-verification-button'));
+      await tester.ensureVisible(resendButton);
+      await tester.pump();
+      await tester.tap(resendButton);
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('verification-error-box')), findsOneWidget);

@@ -110,7 +110,10 @@ void main() {
       await tester.pumpAndSettle();
 
       // Dismiss optional update on cold start to enter the app.
-      await tester.tap(find.text('Daha sonra'));
+      final laterButton = find.text('Daha sonra');
+      await tester.ensureVisible(laterButton);
+      await tester.pumpAndSettle();
+      await tester.tap(laterButton);
       await tester.pumpAndSettle();
       expect(find.text('Sayı: 0'), findsOneWidget);
 
@@ -214,7 +217,10 @@ void main() {
 
       expect(find.text('Devam etmek için güncelleyin'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('start-download-button')));
+      final downloadButton = find.byKey(const Key('start-download-button'));
+      await tester.ensureVisible(downloadButton);
+      await tester.pumpAndSettle();
+      await tester.tap(downloadButton);
       await tester.pump();
 
       expect(find.text('%50'), findsOneWidget);

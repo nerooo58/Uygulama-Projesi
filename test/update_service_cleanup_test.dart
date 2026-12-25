@@ -211,7 +211,10 @@ void main() {
       );
 
       final chunkController = StreamController<List<int>>();
+      final streamOpened = Completer<void>();
+      final chunk1Received = Completer<void>();
       final streamingClient = MockClient.streaming((request, bodyStream) async {
+        if (!streamOpened.isCompleted) streamOpened.complete();
         return http.StreamedResponse(
           chunkController.stream,
           HttpStatus.ok,
@@ -229,16 +232,19 @@ void main() {
         final s = progressService.downloadController.state;
         if (s.phase == UpdateDownloadPhase.downloading) {
           progressEvents.add((s.receivedBytes, s.totalBytes, s.percent));
+          if (s.receivedBytes == 40 && !chunk1Received.isCompleted) {
+            chunk1Received.complete();
+          }
         }
       });
 
       final future = progressService.downloadController.startOrAttachDownload(
         streamManifest,
       );
-      await Future<void>.delayed(Duration.zero);
+      await streamOpened.future;
 
       chunkController.add(chunk1);
-      await Future<void>.delayed(Duration.zero);
+      await chunk1Received.future;
       expect(progressService.downloadController.state.receivedBytes, 40);
       expect(progressService.downloadController.state.totalBytes, 100);
       expect(progressService.downloadController.state.percent, 40);
