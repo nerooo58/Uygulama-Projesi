@@ -243,9 +243,10 @@ class FriendsOperationException implements Exception {
 class FriendRequestConflictException extends FriendsOperationException {
   const FriendRequestConflictException({
     required this.state,
-    required super.message,
+    required String message,
     this.relationship,
-  });
+    super.code,
+  }) : super(message);
 
   final FriendRelationshipState state;
   final FriendshipRecord? relationship;

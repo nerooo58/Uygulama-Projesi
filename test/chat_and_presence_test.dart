@@ -308,7 +308,7 @@ void main() {
 class _FakePresenceRepository implements PresenceDataSource {
   _FakePresenceRepository({PresenceRecord? initial}) : _current = initial;
 
-  PresenceRecord? _current;
+  final PresenceRecord? _current;
   final _controller = StreamController<PresenceRecord?>.broadcast();
 
   Future<void> dispose() => _controller.close();
