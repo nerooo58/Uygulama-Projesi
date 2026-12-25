@@ -202,6 +202,18 @@ void main() {
       contains('Mikrofon izni'),
     );
 
+    final cameraDeniedController = CallController(
+      signaling: signaling,
+      permissions: const _FakeCallPermissions(camGranted: false),
+      mediaEngineFactory: _FakeCallEngine.new,
+    )..bindUser('alice');
+    addTearDown(cameraDeniedController.dispose);
+
+    await cameraDeniedController.startCall(peer: bob, type: CallType.video);
+    expect(cameraDeniedController.phase, CallPhase.idle);
+    expect(signaling.createdCount, 0);
+    expect(cameraDeniedController.errorMessage, 'Kamera izni reddedildi.');
+
     final engine = _FakeCallEngine(failScreenShare: true);
     final activeController = CallController(
       signaling: signaling,
