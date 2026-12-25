@@ -284,8 +284,13 @@ void main() {
       addTearDown(voiceController.dispose);
 
       // Phone layout (360x800)
-      await tester.binding.setSurfaceSize(const Size(360, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      // Use tester.view so MediaQuery matches the layout surface;
+      // setSurfaceSize does not update MediaQuery, which squeezed the
+      // tablet layout into the 360px phone surface and overflowed.
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
       await tester.pumpWidget(
         VoiceRoomScope(
@@ -334,7 +339,8 @@ void main() {
       expect(find.byKey(const Key('active-voice-mini-bar')), findsOneWidget);
 
       // Tablet layout (1024x768) shows docked sidebar with occupied badge + quick mute/deafen controls
-      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      tester.view.physicalSize = const Size(1024, 768);
+      tester.view.devicePixelRatio = 1;
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('server-sidebar-home-button')), findsOneWidget);

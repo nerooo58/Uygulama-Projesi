@@ -152,7 +152,13 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final tempDir = await Directory.systemTemp.createTemp('enano_ui_');
+      // Real IO never completes inside the fake-async test zone, so the
+      // temp directory must be created via runAsync (as in
+      // update_gate_page_test.dart) or the test hangs until timeout.
+      final tempDir =
+          (await tester.runAsync(
+            () => Directory.systemTemp.createTemp('enano_ui_'),
+          ))!;
       addTearDown(() async {
         if (await tempDir.exists()) {
           await tempDir.delete(recursive: true);
@@ -334,7 +340,11 @@ void main() {
   testWidgets('Manual update check opens UpdateGatePage, handles up-to-date, and confirms sign out', (
     tester,
   ) async {
-    final tempDir = await Directory.systemTemp.createTemp('enano_upd_');
+    // See above: real IO must run via runAsync in a testWidgets body.
+    final tempDir =
+        (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('enano_upd_'),
+        ))!;
     addTearDown(() async {
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
