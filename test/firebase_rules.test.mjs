@@ -1835,21 +1835,45 @@ test('3D salon rules enforce 5-user cap, seat ownership, and owner-only cinema p
   // Non-member cannot read salon.
   await assertFails(getDoc(doc(outsiderDb, 'servers', 'srv-salon', 'salons', 'cinema-1')));
 
-  // Bob can join activeUids and claim empty seat 0.
+  // Bob can join activeUids, reserve unique character human_1, and claim empty seat 0.
   await assertSucceeds(updateDoc(salonRefBob, {
     activeUids: ['bob'],
     seatOwners: { '0': 'bob' },
+    characterOwners: { human_1: 'bob' },
     updatedAt: serverTimestamp(),
   }));
 
-  // Cara cannot steal Bob's occupied seat 0, nor join if activeUids exceeds 5.
+  // Cara cannot steal Bob's occupied seat 0, steal human_1, or join if activeUids exceeds 5.
   await assertFails(updateDoc(salonRefCara, {
     activeUids: ['bob', 'cara'],
     seatOwners: { '0': 'cara' },
+    characterOwners: { human_1: 'bob', human_2: 'cara' },
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(salonRefCara, {
+    activeUids: ['bob', 'cara'],
+    characterOwners: { human_1: 'cara' },
     updatedAt: serverTimestamp(),
   }));
   await assertFails(updateDoc(salonRefCara, {
     activeUids: ['alice', 'bob', 'cara', 'dave', 'eva', 'finn'],
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Bob cannot hold two characters at once, but can switch from human_1 to human_3.
+  await assertFails(updateDoc(salonRefBob, {
+    characterOwners: { human_1: 'bob', human_3: 'bob' },
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(salonRefBob, {
+    characterOwners: { human_1: null, human_3: 'bob' },
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Cara can now take the released human_1.
+  await assertSucceeds(updateDoc(salonRefCara, {
+    activeUids: ['bob', 'cara'],
+    characterOwners: { human_1: 'cara', human_3: 'bob' },
     updatedAt: serverTimestamp(),
   }));
 
@@ -1864,6 +1888,34 @@ test('3D salon rules enforce 5-user cap, seat ownership, and owner-only cinema p
     videoId: 'dQw4w9WgXcQ',
     isPlaying: true,
     positionSec: 0,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Heartbeat and stale-member eviction: active members cannot be evicted, stale ones can.
+  const nowMs = Date.now();
+  await assertSucceeds(updateDoc(salonRefBob, {
+    memberHeartbeats: { bob: nowMs },
+    updatedAt: serverTimestamp(),
+  }));
+  // Active Bob cannot be evicted by Cara.
+  await assertFails(updateDoc(salonRefCara, {
+    activeUids: ['cara'],
+    characterOwners: { human_1: 'cara', human_3: null },
+    memberHeartbeats: {},
+    updatedAt: serverTimestamp(),
+  }));
+  // Seed Bob as stale (> 75s old heartbeat) and confirm Cara can evict Bob cleanly.
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'servers', 'srv-salon', 'salons', 'cinema-1'), {
+      seatOwners: { '0': 'bob' },
+      memberHeartbeats: { bob: nowMs - 90000, cara: nowMs },
+    });
+  });
+  await assertSucceeds(updateDoc(salonRefCara, {
+    activeUids: ['cara'],
+    seatOwners: { '0': null },
+    characterOwners: { human_1: 'cara', human_3: null },
+    memberHeartbeats: { cara: nowMs },
     updatedAt: serverTimestamp(),
   }));
 });

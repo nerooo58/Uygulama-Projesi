@@ -25,6 +25,8 @@ abstract final class SalonLimits {
   static const int maxSalonsPerServer = 5;
   static const int minNameLength = 2;
   static const int maxNameLength = 40;
+  static const Duration heartbeatInterval = Duration(seconds: 25);
+  static const Duration staleMemberTimeout = Duration(seconds: 80);
 }
 
 enum SalonVenueType {
@@ -131,6 +133,8 @@ class SalonRecord {
     required this.ownerUid,
     this.activeUids = const <String>[],
     this.seatOwners = const <String, String>{},
+    this.characterOwners = const <String, String>{},
+    this.memberHeartbeats = const <String, int>{},
     this.videoId = '',
     this.isPlaying = false,
     this.positionSec = 0.0,
@@ -145,6 +149,8 @@ class SalonRecord {
   final String ownerUid;
   final List<String> activeUids;
   final Map<String, String> seatOwners;
+  final Map<String, String> characterOwners;
+  final Map<String, int> memberHeartbeats;
   final String videoId;
   final bool isPlaying;
   final double positionSec;
@@ -170,6 +176,57 @@ class SalonRecord {
     return null;
   }
 
+  String? characterOwner(String characterKey) {
+    final val = characterOwners[characterKey]?.trim();
+    if (val == null || val.isEmpty) return null;
+    return val;
+  }
+
+  String? characterKeyForUid(String uid) {
+    for (final option in SalonCharacterCatalog.options) {
+      if (characterOwner(option.key) == uid) return option.key;
+    }
+    return null;
+  }
+
+  bool isMemberStale(String uid, int nowMs) {
+    final beat = memberHeartbeats[uid];
+    if (beat == null || beat <= 0) return false;
+    return nowMs - beat > SalonLimits.staleMemberTimeout.inMilliseconds;
+  }
+
+  List<String> staleUidsAt(int nowMs, {String? excludeUid}) => activeUids
+      .where((uid) => uid != excludeUid && isMemberStale(uid, nowMs))
+      .toList(growable: false);
+
+  bool isCharacterTakenByOther(String characterKey, String uid) {
+    final owner = characterOwner(characterKey);
+    return owner != null && owner != uid;
+  }
+
+  SalonCharacterOption? firstAvailableCharacterFor(
+    String uid, {
+    String? preferredKey,
+  }) {
+    final ownKey = characterKeyForUid(uid);
+    if (preferredKey != null &&
+        !isCharacterTakenByOther(
+          SalonCharacterCatalog.resolve(preferredKey).key,
+          uid,
+        )) {
+      return SalonCharacterCatalog.resolve(preferredKey);
+    }
+    if (ownKey != null) {
+      return SalonCharacterCatalog.resolve(ownKey);
+    }
+    for (final option in SalonCharacterCatalog.options) {
+      if (!isCharacterTakenByOther(option.key, uid)) {
+        return option;
+      }
+    }
+    return null;
+  }
+
   static SalonRecord? fromSnapshot(
     DocumentSnapshot<Map<String, dynamic>> snapshot, {
     required String serverId,
@@ -182,7 +239,10 @@ class SalonRecord {
 
     final rawActive = data['activeUids'];
     final activeUids = rawActive is List
-        ? rawActive.whereType<String>().where((u) => u.isNotEmpty).toList(growable: false)
+        ? rawActive
+              .whereType<String>()
+              .where((u) => u.isNotEmpty)
+              .toList(growable: false)
         : const <String>[];
 
     final rawSeats = data['seatOwners'];
@@ -191,6 +251,29 @@ class SalonRecord {
       rawSeats.forEach((key, value) {
         if (key is String && value is String && value.trim().isNotEmpty) {
           seatOwners[key] = value.trim();
+        }
+      });
+    }
+
+    final rawChars = data['characterOwners'];
+    final characterOwners = <String, String>{};
+    if (rawChars is Map) {
+      rawChars.forEach((key, value) {
+        if (key is String &&
+            value is String &&
+            value.trim().isNotEmpty &&
+            SalonCharacterCatalog.options.any((opt) => opt.key == key)) {
+          characterOwners[key] = value.trim();
+        }
+      });
+    }
+
+    final rawBeats = data['memberHeartbeats'];
+    final memberHeartbeats = <String, int>{};
+    if (rawBeats is Map) {
+      rawBeats.forEach((key, value) {
+        if (key is String && value is num && value > 0) {
+          memberHeartbeats[key] = value.toInt();
         }
       });
     }
@@ -209,6 +292,8 @@ class SalonRecord {
       ownerUid: ownerUid,
       activeUids: activeUids,
       seatOwners: Map<String, String>.unmodifiable(seatOwners),
+      characterOwners: Map<String, String>.unmodifiable(characterOwners),
+      memberHeartbeats: Map<String, int>.unmodifiable(memberHeartbeats),
       videoId: rawVideo is String ? rawVideo.trim() : '',
       isPlaying: rawPlaying is bool ? rawPlaying : false,
       positionSec: rawPos is num ? rawPos.toDouble().clamp(0.0, 86400.0) : 0.0,

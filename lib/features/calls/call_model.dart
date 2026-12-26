@@ -99,6 +99,12 @@ class CallIceCandidateData {
   final String? sdpMid;
   final int? sdpMLineIndex;
 
+  Map<String, Object?> toMap() => <String, Object?>{
+    'candidate': candidate,
+    if (sdpMid != null) 'sdpMid': sdpMid,
+    if (sdpMLineIndex != null) 'sdpMLineIndex': sdpMLineIndex,
+  };
+
   static CallIceCandidateData? fromMap(Object? raw) {
     if (raw is! Map) {
       return null;

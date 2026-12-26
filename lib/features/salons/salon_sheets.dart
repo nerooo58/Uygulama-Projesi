@@ -229,7 +229,10 @@ class _CreateSalonSheetState extends State<_CreateSalonSheet> {
 Future<SalonCharacterOption?> showSalonCharacterPickerSheet({
   required BuildContext context,
   required SalonRecord salon,
+  required String currentUid,
   String initialKey = SalonCharacterCatalog.defaultKey,
+  Stream<SalonRecord?>? salonStream,
+  Map<String, String> memberNames = const <String, String>{},
 }) => showModalBottomSheet<SalonCharacterOption>(
   context: context,
   isScrollControlled: true,
@@ -239,35 +242,80 @@ Future<SalonCharacterOption?> showSalonCharacterPickerSheet({
   ),
   builder: (_) => _CharacterPickerSheet(
     salon: salon,
+    currentUid: currentUid,
     initialKey: initialKey,
+    salonStream: salonStream,
+    memberNames: memberNames,
   ),
 );
 
 class _CharacterPickerSheet extends StatefulWidget {
   const _CharacterPickerSheet({
     required this.salon,
+    required this.currentUid,
     required this.initialKey,
+    this.salonStream,
+    this.memberNames = const <String, String>{},
   });
 
   final SalonRecord salon;
+  final String currentUid;
   final String initialKey;
+  final Stream<SalonRecord?>? salonStream;
+  final Map<String, String> memberNames;
 
   @override
   State<_CharacterPickerSheet> createState() => _CharacterPickerSheetState();
 }
 
 class _CharacterPickerSheetState extends State<_CharacterPickerSheet> {
+  late SalonRecord _salon;
   late String _selectedKey;
+  StreamSubscription<SalonRecord?>? _salonSub;
 
   @override
   void initState() {
     super.initState();
-    _selectedKey = SalonCharacterCatalog.resolve(widget.initialKey).key;
+    _salon = widget.salon;
+    final initial = _salon.firstAvailableCharacterFor(
+      widget.currentUid,
+      preferredKey: widget.initialKey,
+    );
+    _selectedKey = initial?.key ?? SalonCharacterCatalog.defaultKey;
+
+    _salonSub = widget.salonStream?.listen((record) {
+      if (!mounted || record == null) return;
+      setState(() {
+        _salon = record;
+        if (_salon.isCharacterTakenByOther(_selectedKey, widget.currentUid)) {
+          final fallback = _salon.firstAvailableCharacterFor(widget.currentUid);
+          if (fallback != null) {
+            _selectedKey = fallback.key;
+          }
+        }
+      });
+    }, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    unawaited(_salonSub?.cancel());
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final selectedOption = SalonCharacterCatalog.resolve(_selectedKey);
+    final availableSelected = !_salon.isCharacterTakenByOther(
+      _selectedKey,
+      widget.currentUid,
+    );
+    final selectedOption = availableSelected
+        ? SalonCharacterCatalog.resolve(_selectedKey)
+        : _salon.firstAvailableCharacterFor(widget.currentUid);
+    final salonFullForMe =
+        _salon.isFull && !_salon.containsUid(widget.currentUid);
+    final canEnter = selectedOption != null && !salonFullForMe;
+
     return Theme(
       data: PremiumTheme.darkTheme,
       child: SafeArea(
@@ -291,7 +339,7 @@ class _CharacterPickerSheetState extends State<_CharacterPickerSheet> {
                   ),
                 ),
                 Text(
-                  widget.salon.name,
+                  _salon.name,
                   style: const TextStyle(
                     color: Color(0xFFF4F5FF),
                     fontSize: 18,
@@ -300,98 +348,198 @@ class _CharacterPickerSheetState extends State<_CharacterPickerSheet> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'İnsan karakterini seç • ${widget.salon.occupancy}/${SalonLimits.maxOccupancy} kişi içeride',
+                  'Benzersiz karakterini seç • ${_salon.occupancy}/${SalonLimits.maxOccupancy} kişi içeride • Yatay oyun modu',
                   style: const TextStyle(
                     color: PremiumTheme.mutedText,
-                    fontSize: 12.5,
+                    fontSize: 12.2,
                   ),
                 ),
                 const SizedBox(height: 14),
-              for (final option in SalonCharacterCatalog.options) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 9),
-                  child: EnanoPressable(
-                    child: Material(
-                      color: option.key == _selectedKey
-                          ? const Color(0xFF1A2447)
-                          : const Color(0xB8151A34),
-                      borderRadius: BorderRadius.circular(16),
-                      child: InkWell(
-                        key: Key('salon-char-${option.key}'),
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () => setState(() => _selectedKey = option.key),
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: option.key == _selectedKey
-                                  ? option.accentColor
-                                  : const Color(0x28FFFFFF),
-                              width: option.key == _selectedKey ? 1.5 : 1.0,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: option.accentColor.withValues(alpha: 0.18),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: option.accentColor.withValues(alpha: 0.65),
+                for (final option in SalonCharacterCatalog.options) ...[
+                  Builder(
+                    builder: (context) {
+                      final ownerUid = _salon.characterOwner(option.key);
+                      final takenByOther =
+                          ownerUid != null && ownerUid != widget.currentUid;
+                      final ownedByMe = ownerUid == widget.currentUid;
+                      final isSelected =
+                          !takenByOther && selectedOption?.key == option.key;
+                      final ownerLabel = ownerUid != null
+                          ? (widget.memberNames[ownerUid]?.trim().isNotEmpty ==
+                                    true
+                                ? widget.memberNames[ownerUid]!.trim()
+                                : 'Başka oyuncu')
+                          : null;
+
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 9),
+                        child: Opacity(
+                          opacity: takenByOther ? 0.56 : 1.0,
+                          child: EnanoPressable(
+                            enabled: !takenByOther,
+                            child: Material(
+                              color: isSelected
+                                  ? const Color(0xFF1A2447)
+                                  : const Color(0xB8151A34),
+                              borderRadius: BorderRadius.circular(16),
+                              child: InkWell(
+                                key: Key('salon-char-${option.key}'),
+                                borderRadius: BorderRadius.circular(16),
+                                onTap: takenByOther
+                                    ? null
+                                    : () => setState(
+                                        () => _selectedKey = option.key,
+                                      ),
+                                child: Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? option.accentColor
+                                          : const Color(0x28FFFFFF),
+                                      width: isSelected ? 1.5 : 1.0,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 42,
+                                        height: 42,
+                                        decoration: BoxDecoration(
+                                          color: option.accentColor.withValues(
+                                            alpha: takenByOther ? 0.08 : 0.18,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          border: Border.all(
+                                            color: option.accentColor
+                                                .withValues(
+                                                  alpha: takenByOther
+                                                      ? 0.28
+                                                      : 0.65,
+                                                ),
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          takenByOther
+                                              ? Icons.lock_rounded
+                                              : option.icon,
+                                          color: takenByOther
+                                              ? PremiumTheme.mutedText
+                                              : option.accentColor,
+                                          size: 21,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              option.label,
+                                              style: const TextStyle(
+                                                color: Color(0xFFF4F5FF),
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            Text(
+                                              takenByOther
+                                                  ? 'Kullanımda • ${ownerLabel ?? 'Başka oyuncu'}'
+                                                  : ownedByMe
+                                                  ? 'Senin seçili karakterin'
+                                                  : option.subtitle,
+                                              style: TextStyle(
+                                                color: takenByOther
+                                                    ? const Color(0xFFFF8AA1)
+                                                    : ownedByMe
+                                                    ? PremiumTheme.cyan
+                                                    : PremiumTheme.mutedText,
+                                                fontSize: 12,
+                                                fontWeight:
+                                                    takenByOther || ownedByMe
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w400,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (takenByOther)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0x28FF718A),
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                            border: Border.all(
+                                              color: const Color(0x55FF718A),
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'Dolu',
+                                            style: TextStyle(
+                                              color: Color(0xFFFF8AA1),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        )
+                                      else if (isSelected)
+                                        Icon(
+                                          Icons.check_circle_rounded,
+                                          color: option.accentColor,
+                                          size: 22,
+                                        ),
+                                    ],
                                   ),
                                 ),
-                                child: Icon(
-                                  option.icon,
-                                  color: option.accentColor,
-                                  size: 22,
-                                ),
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      option.label,
-                                      style: const TextStyle(
-                                        color: Color(0xFFF4F5FF),
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    Text(
-                                      option.subtitle,
-                                      style: const TextStyle(
-                                        color: PremiumTheme.mutedText,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (option.key == _selectedKey)
-                                Icon(
-                                  Icons.check_circle_rounded,
-                                  color: option.accentColor,
-                                  size: 22,
-                                ),
-                            ],
+                            ),
                           ),
                         ),
-                      ),
+                      );
+                    },
+                  ),
+                ],
+                if (salonFullForMe) ...[
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Salon şu an dolu (5/5).',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFFFF8AA1),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
+                ] else if (selectedOption == null) ...[
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Tüm karakterler şu an kullanımda.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFFFF8AA1),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                PremiumGradientButton(
+                  onPressed: canEnter
+                      ? () => Navigator.of(context).pop(selectedOption)
+                      : null,
+                  child: const Text('Salona Gir'),
                 ),
               ],
-              const SizedBox(height: 8),
-              PremiumGradientButton(
-                onPressed: () => Navigator.of(context).pop(selectedOption),
-                child: const Text('Salona Gir'),
-              ),
-            ],
             ),
           ),
         ),

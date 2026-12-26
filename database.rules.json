@@ -10,6 +10,21 @@
             ".write": "auth != null && auth.uid === $uid",
             ".validate": "!newData.exists() || (newData.hasChildren(['x', 'z', 'rotY', 'animState', 'characterKey', 'displayName', 'updatedAt']) && newData.child('x').isNumber() && newData.child('z').isNumber() && newData.child('rotY').isNumber() && (newData.child('animState').val() === 'idle' || newData.child('animState').val() === 'walk' || newData.child('animState').val() === 'sit') && (newData.child('characterKey').val() === 'human_1' || newData.child('characterKey').val() === 'human_2' || newData.child('characterKey').val() === 'human_3' || newData.child('characterKey').val() === 'human_4' || newData.child('characterKey').val() === 'human_5') && newData.child('displayName').isString() && newData.child('displayName').val().length <= 80 && (!newData.hasChild('seatIndex') || newData.child('seatIndex').val() == null || (newData.child('seatIndex').isNumber() && newData.child('seatIndex').val() >= 0 && newData.child('seatIndex').val() <= 4)))"
           }
+        },
+        "voiceParticipants": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'isMuted', 'isSpeaking', 'updatedAt']) && newData.child('uid').val() === $uid && newData.child('isMuted').isBoolean() && newData.child('isSpeaking').isBoolean())"
+          }
+        },
+        "voiceSignals": {
+          "$toUid": {
+            ".read": "auth != null && auth.uid === $toUid",
+            "$signalId": {
+              ".write": "auth != null && ((!newData.exists() && (auth.uid === $toUid || data.child('fromUid').val() === auth.uid)) || (newData.exists() && !data.exists() && newData.child('fromUid').val() === auth.uid && newData.child('toUid').val() === $toUid && newData.hasChildren(['fromUid', 'toUid', 'type', 'payload', 'createdAt']) && (newData.child('type').val() === 'offer' || newData.child('type').val() === 'answer' || newData.child('type').val() === 'ice')))"
+            }
+          }
         }
       }
     }

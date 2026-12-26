@@ -312,6 +312,7 @@ function buildHumanRig(characterKey) {
   nose.position.set(0, 0.115, 0.125);
   head.add(nose);
 
+  const eyelids = [];
   for (const side of [-1, 1]) {
     const eyeWhite = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.032, 0.014), scleraMat);
     eyeWhite.position.set(side * 0.052, 0.15, 0.114);
@@ -320,6 +321,12 @@ function buildHumanRig(characterKey) {
     const pupil = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.026, 0.016), irisMat);
     pupil.position.set(side * 0.052, 0.15, 0.116);
     head.add(pupil);
+
+    const eyelid = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.038, 0.019), skinMat);
+    eyelid.position.set(side * 0.052, 0.15, 0.117);
+    eyelid.scale.y = 0.01;
+    head.add(eyelid);
+    eyelids.push(eyelid);
 
     const brow = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.015, 0.018), hairMat);
     brow.position.set(side * 0.052, 0.18, 0.116);
@@ -413,9 +420,12 @@ function buildHumanRig(characterKey) {
 
   return {
     phaseOffset: preset.phaseOffset,
+    blinkTimer: 1.8 + Math.random() * 2.8,
+    blinkProgress: 0,
     hips,
     torso,
     head,
+    eyelids,
     leftShoulder: leftArm.shoulder,
     leftElbow: leftArm.elbow,
     rightShoulder: rightArm.shoulder,
@@ -592,80 +602,158 @@ export class SalonAvatarInstance {
     const r = this.rig;
     const t = elapsedSec + r.phaseOffset;
 
+    // Natural eye blinking
+    r.blinkTimer -= dt;
+    if (r.blinkTimer <= 0 && r.blinkProgress <= 0) {
+      r.blinkProgress = 0.001;
+      r.blinkTimer = 2.6 + Math.random() * 3.2;
+    }
+    let eyelidScale = 0.01;
+    if (r.blinkProgress > 0) {
+      r.blinkProgress += dt * 7.8;
+      if (r.blinkProgress >= Math.PI) {
+        r.blinkProgress = 0;
+        eyelidScale = 0.01;
+      } else {
+        eyelidScale = Math.max(0.01, Math.sin(r.blinkProgress));
+      }
+    }
+    if (r.eyelids) {
+      for (const lid of r.eyelids) {
+        lid.scale.y = eyelidScale;
+      }
+    }
+
+    let targetHipsX = 0;
     let targetHipsY = 0.86;
     let targetHipsZ = 0;
+    let targetHipsRotZ = 0;
+    let targetHipsRotY = 0;
     let targetTorsoX = 0;
     let targetTorsoY = 0;
+    let targetTorsoZ = 0;
     let targetHeadX = 0;
     let targetHeadY = 0;
+    let targetHeadZ = 0;
     let targetShoulderLX = 0;
-    let targetElbowLX = -0.18;
+    let targetShoulderLZ = 0.05;
+    let targetElbowLX = -0.2;
     let targetShoulderRX = 0;
-    let targetElbowRX = -0.18;
+    let targetShoulderRZ = -0.05;
+    let targetElbowRX = -0.2;
     let targetHipLX = 0;
     let targetKneeLX = 0.04;
     let targetHipRX = 0;
     let targetKneeRX = 0.04;
 
     if (this.animState === 'walk') {
-      this.walkPhase += dt * 9.4;
+      this.walkPhase += dt * 9.8;
       const swing = Math.sin(this.walkPhase);
-      targetHipsY = 0.86 + Math.abs(swing) * 0.042;
-      targetTorsoX = 0.07;
-      targetTorsoY = -swing * 0.07;
+      const doubleStep = Math.abs(swing);
+      const strideCos = Math.cos(this.walkPhase);
 
-      targetHipLX = swing * 0.58;
-      targetHipRX = -swing * 0.58;
-      targetKneeLX = Math.max(0, -swing * 0.52) + 0.08;
-      targetKneeRX = Math.max(0, swing * 0.52) + 0.08;
+      targetHipsX = swing * 0.024;
+      targetHipsY = 0.855 + doubleStep * 0.052;
+      targetHipsRotZ = -swing * 0.055;
+      targetHipsRotY = swing * 0.085;
+      targetTorsoX = 0.085 + doubleStep * 0.025;
+      targetTorsoY = -swing * 0.11;
+      targetTorsoZ = swing * 0.03;
+      targetHeadX = -0.04 + Math.sin(this.walkPhase * 2) * 0.018;
+      targetHeadY = swing * 0.04;
 
-      targetShoulderLX = -swing * 0.48;
-      targetShoulderRX = swing * 0.48;
-      targetElbowLX = -0.34 - Math.max(0, swing * 0.28);
-      targetElbowRX = -0.34 - Math.max(0, -swing * 0.28);
+      // Natural asymmetric stride with crisp knee lift
+      targetHipLX = swing * 0.62;
+      targetHipRX = -swing * 0.62;
+      targetKneeLX = Math.max(0, -strideCos * 0.68) + Math.max(0, -swing * 0.34) + 0.08;
+      targetKneeRX = Math.max(0, strideCos * 0.68) + Math.max(0, swing * 0.34) + 0.08;
+
+      // Natural counter-swinging arms with relaxed elbows
+      targetShoulderLX = -swing * 0.54;
+      targetShoulderRX = swing * 0.54;
+      targetShoulderLZ = 0.09;
+      targetShoulderRZ = -0.09;
+      targetElbowLX = -0.32 - Math.max(0, -swing * 0.34);
+      targetElbowRX = -0.32 - Math.max(0, swing * 0.34);
     } else if (this.animState === 'sit') {
-      // Hips flush onto seat cushion (top 0.46); thighs +90deg forward (+Z), knees bend down (-Y)
-      targetHipsY = 0.5;
+      // Relaxed grounded cinema posture with subtle watching drift
+      const breath = Math.sin(t * 1.65);
+      targetHipsY = 0.5 + breath * 0.006;
       targetHipsZ = -0.06;
-      targetTorsoX = -0.07;
-      targetHeadX = 0.04;
-      targetHeadY = Math.sin(t * 0.6) * 0.06;
+      targetTorsoX = -0.09 + breath * 0.014;
+      targetTorsoZ = Math.sin(t * 0.55) * 0.015;
+      targetHeadX = 0.045 + Math.sin(t * 0.9) * 0.022;
+      targetHeadY = Math.sin(t * 0.48) * 0.085;
+      targetHeadZ = Math.sin(t * 0.4) * 0.025;
 
-      targetHipLX = -Math.PI / 2;
-      targetHipRX = -Math.PI / 2;
-      targetKneeLX = Math.PI / 2 - 0.1;
-      targetKneeRX = Math.PI / 2 - 0.1;
+      targetHipLX = -Math.PI / 2 + 0.05;
+      targetHipRX = -Math.PI / 2 + 0.05;
+      targetKneeLX = Math.PI / 2 - 0.14;
+      targetKneeRX = Math.PI / 2 - 0.14;
 
-      targetShoulderLX = -0.44;
-      targetShoulderRX = -0.44;
-      targetElbowLX = -0.78 + Math.sin(t * 1.2) * 0.04;
-      targetElbowRX = -0.78 - Math.sin(t * 1.2) * 0.04;
+      // Hands resting naturally forward near thighs/armrests
+      targetShoulderLX = -0.46 + breath * 0.012;
+      targetShoulderRX = -0.46 + breath * 0.012;
+      targetShoulderLZ = 0.18;
+      targetShoulderRZ = -0.18;
+      targetElbowLX = -0.82 + Math.sin(t * 0.95) * 0.045;
+      targetElbowRX = -0.82 - Math.sin(t * 0.95) * 0.045;
     } else {
-      const breath = Math.sin(t * 2.0);
-      targetHipsY = 0.86 + breath * 0.012;
-      targetTorsoX = breath * 0.015;
-      targetHeadY = Math.sin(t * 0.85) * 0.08;
-      targetShoulderLX = Math.sin(t * 1.5) * 0.04;
-      targetShoulderRX = -Math.sin(t * 1.5) * 0.04;
-      targetElbowLX = -0.22 + Math.sin(t * 1.8) * 0.03;
-      targetElbowRX = -0.22 - Math.sin(t * 1.8) * 0.03;
+      // Alive breathing idle with gentle weight shift between feet
+      const breath = Math.sin(t * 1.85);
+      const sway = Math.sin(t * 0.62);
+      targetHipsX = sway * 0.028;
+      targetHipsY = 0.86 + breath * 0.015;
+      targetHipsRotZ = -sway * 0.032;
+      targetTorsoX = breath * 0.022;
+      targetTorsoY = Math.sin(t * 0.45) * 0.045;
+      targetTorsoZ = sway * 0.018;
+      targetHeadX = Math.sin(t * 0.72) * 0.03;
+      targetHeadY = Math.sin(t * 0.58) * 0.13;
+      targetHeadZ = Math.sin(t * 0.41) * 0.035;
+
+      targetShoulderLX = Math.sin(t * 1.35) * 0.045 - breath * 0.02;
+      targetShoulderRX = -Math.sin(t * 1.35) * 0.045 - breath * 0.02;
+      targetShoulderLZ = 0.08 + breath * 0.02;
+      targetShoulderRZ = -0.08 - breath * 0.02;
+      targetElbowLX = -0.24 + Math.sin(t * 1.5) * 0.04;
+      targetElbowRX = -0.24 - Math.sin(t * 1.5) * 0.04;
+
+      // Subtle relaxed stance compensation
+      targetHipLX = Math.max(0, -sway * 0.05);
+      targetHipRX = Math.max(0, sway * 0.05);
+      targetKneeLX = Math.max(0, sway * 0.08) + 0.03;
+      targetKneeRX = Math.max(0, -sway * 0.08) + 0.03;
     }
 
     if (this.isSpeaking) {
-      targetHeadY += Math.sin(elapsedSec * 5.2) * 0.08;
-      targetHeadX += Math.sin(elapsedSec * 7.4) * 0.035;
+      targetHeadY += Math.sin(elapsedSec * 4.8) * 0.11;
+      targetHeadX += Math.sin(elapsedSec * 7.6) * 0.05;
+      targetTorsoX += 0.035 + Math.sin(elapsedSec * 3.8) * 0.022;
+      targetElbowLX -= 0.14 + Math.sin(elapsedSec * 5.2) * 0.08;
+      targetElbowRX -= 0.14 - Math.sin(elapsedSec * 5.2) * 0.08;
     }
 
-    r.hips.position.y = THREE.MathUtils.damp(r.hips.position.y, targetHipsY, 12, dt);
-    r.hips.position.z = THREE.MathUtils.damp(r.hips.position.z, targetHipsZ, 12, dt);
-    r.torso.rotation.x = THREE.MathUtils.damp(r.torso.rotation.x, targetTorsoX, 12, dt);
-    r.torso.rotation.y = THREE.MathUtils.damp(r.torso.rotation.y, targetTorsoY, 12, dt);
+    const blend = 11.5;
+    r.hips.position.x = THREE.MathUtils.damp(r.hips.position.x, targetHipsX, blend, dt);
+    r.hips.position.y = THREE.MathUtils.damp(r.hips.position.y, targetHipsY, blend, dt);
+    r.hips.position.z = THREE.MathUtils.damp(r.hips.position.z, targetHipsZ, blend, dt);
+    r.hips.rotation.y = THREE.MathUtils.damp(r.hips.rotation.y, targetHipsRotY, blend, dt);
+    r.hips.rotation.z = THREE.MathUtils.damp(r.hips.rotation.z, targetHipsRotZ, blend, dt);
+
+    r.torso.rotation.x = THREE.MathUtils.damp(r.torso.rotation.x, targetTorsoX, blend, dt);
+    r.torso.rotation.y = THREE.MathUtils.damp(r.torso.rotation.y, targetTorsoY, blend, dt);
+    r.torso.rotation.z = THREE.MathUtils.damp(r.torso.rotation.z, targetTorsoZ, blend, dt);
+
     r.head.rotation.x = THREE.MathUtils.damp(r.head.rotation.x, targetHeadX, 10, dt);
     r.head.rotation.y = THREE.MathUtils.damp(r.head.rotation.y, targetHeadY, 10, dt);
+    r.head.rotation.z = THREE.MathUtils.damp(r.head.rotation.z, targetHeadZ, 10, dt);
 
     r.leftShoulder.rotation.x = THREE.MathUtils.damp(r.leftShoulder.rotation.x, targetShoulderLX, 13, dt);
+    r.leftShoulder.rotation.z = THREE.MathUtils.damp(r.leftShoulder.rotation.z, targetShoulderLZ, 13, dt);
     r.leftElbow.rotation.x = THREE.MathUtils.damp(r.leftElbow.rotation.x, targetElbowLX, 13, dt);
     r.rightShoulder.rotation.x = THREE.MathUtils.damp(r.rightShoulder.rotation.x, targetShoulderRX, 13, dt);
+    r.rightShoulder.rotation.z = THREE.MathUtils.damp(r.rightShoulder.rotation.z, targetShoulderRZ, 13, dt);
     r.rightElbow.rotation.x = THREE.MathUtils.damp(r.rightElbow.rotation.x, targetElbowRX, 13, dt);
 
     r.leftHip.rotation.x = THREE.MathUtils.damp(r.leftHip.rotation.x, targetHipLX, 13, dt);

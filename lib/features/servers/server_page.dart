@@ -875,10 +875,21 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
     final myProfile = widget.currentProfile ?? myMember?.profile;
     final defaultCharacter =
         myProfile?.avatarCharacter ?? SalonCharacterCatalog.defaultKey;
+    final memberNames = <String, String>{
+      for (final member in _members)
+        if (member.displayName.trim().isNotEmpty)
+          member.uid: member.displayName.trim(),
+    };
     final chosen = await showSalonCharacterPickerSheet(
       context: context,
       salon: salon,
+      currentUid: widget.currentUid,
       initialKey: defaultCharacter,
+      salonStream: salonRepo.watchSalon(
+        serverId: _server.id,
+        salonId: salon.id,
+      ),
+      memberNames: memberNames,
     );
     if (chosen == null || !mounted) return;
 
@@ -890,8 +901,8 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         salon.ownerUid == widget.currentUid ||
         _server.ownerUid == widget.currentUid;
 
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final exitAction = await Navigator.of(context).push<String?>(
+      MaterialPageRoute<String?>(
         builder: (_) => Salon3dPage(
           serverId: _server.id,
           initialSalon: salon,
@@ -899,10 +910,20 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
           displayName: displayName,
           character: chosen,
           canManageVideo: canManageVideo,
+          memberNames: memberNames,
           repository: salonRepo,
         ),
       ),
     );
+    if (exitAction == 'change_character' && mounted) {
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      if (!mounted) return;
+      final latestSalon = _salons.firstWhere(
+        (s) => s.id == salon.id,
+        orElse: () => salon,
+      );
+      unawaited(_enterSalon(latestSalon));
+    }
   }
 
   Future<void> _confirmDeleteSalon(SalonRecord salon) async {

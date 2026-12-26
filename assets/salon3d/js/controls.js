@@ -21,7 +21,7 @@ export function createSalonControls({
   let lastLookY = 0;
   let joyCenterX = 0;
   let joyCenterY = 0;
-  const maxRadius = 42;
+  const maxRadius = 36;
   const deadzone = 0.14;
 
   function updateJoystickVisual(nx, ny) {
@@ -117,8 +117,8 @@ export function createSalonControls({
     const dy = e.clientY - lastLookY;
     lastLookX = e.clientX;
     lastLookY = e.clientY;
-    state.yaw -= dx * 0.0046;
-    state.pitch = THREE.MathUtils.clamp(state.pitch - dy * 0.0038, -1.05, 1.05);
+    state.yaw -= dx * 0.0044;
+    state.pitch = THREE.MathUtils.clamp(state.pitch - dy * 0.0036, -1.05, 1.05);
   });
 
   function releaseLook(e) {

@@ -92,10 +92,10 @@
     }
     #joystick-zone {
       position: fixed;
-      left: max(18px, env(safe-area-inset-left, 18px));
-      bottom: max(22px, env(safe-area-inset-bottom, 22px));
-      width: 132px;
-      height: 132px;
+      left: max(22px, env(safe-area-inset-left, 22px));
+      bottom: max(18px, env(safe-area-inset-bottom, 18px));
+      width: 116px;
+      height: 116px;
       pointer-events: auto;
       touch-action: none;
     }
@@ -103,50 +103,50 @@
       width: 100%;
       height: 100%;
       border-radius: 999px;
-      background: radial-gradient(circle at center, rgba(22, 27, 54, 0.42), rgba(11, 14, 31, 0.72));
-      border: 1.5px solid rgba(85, 230, 224, 0.32);
-      box-shadow: inset 0 0 16px rgba(85, 230, 224, 0.12), 0 8px 24px rgba(0, 0, 0, 0.45);
+      background: radial-gradient(circle at center, rgba(22, 27, 54, 0.36), rgba(11, 14, 31, 0.68));
+      border: 1.5px solid rgba(85, 230, 224, 0.36);
+      box-shadow: inset 0 0 16px rgba(85, 230, 224, 0.14), 0 8px 24px rgba(0, 0, 0, 0.45);
       position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
     }
     #joystick-knob {
-      width: 52px;
-      height: 52px;
+      width: 46px;
+      height: 46px;
       border-radius: 999px;
-      background: linear-gradient(135deg, rgba(255, 79, 203, 0.85), rgba(85, 230, 224, 0.92));
-      border: 2px solid rgba(255, 255, 255, 0.65);
+      background: linear-gradient(135deg, rgba(255, 79, 203, 0.88), rgba(85, 230, 224, 0.94));
+      border: 2px solid rgba(255, 255, 255, 0.68);
       box-shadow: 0 0 16px rgba(85, 230, 224, 0.45);
       transform: translate3d(0, 0, 0);
       will-change: transform;
     }
     #action-stack {
       position: fixed;
-      right: max(18px, env(safe-area-inset-right, 18px));
-      bottom: max(28px, env(safe-area-inset-bottom, 28px));
+      right: max(22px, env(safe-area-inset-right, 22px));
+      bottom: max(22px, env(safe-area-inset-bottom, 22px));
       display: flex;
       flex-direction: column;
       align-items: flex-end;
-      gap: 10px;
+      gap: 9px;
       pointer-events: none;
     }
     .salon-action-btn {
       pointer-events: auto;
       border: 1.5px solid rgba(85, 230, 224, 0.72);
-      background: linear-gradient(135deg, rgba(20, 25, 52, 0.92), rgba(17, 21, 45, 0.95));
+      background: linear-gradient(135deg, rgba(20, 25, 52, 0.9), rgba(17, 21, 45, 0.94));
       color: #f4f5ff;
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 800;
       letter-spacing: 0.2px;
-      padding: 12px 18px;
-      border-radius: 16px;
-      min-width: 112px;
+      padding: 10px 18px;
+      border-radius: 14px;
+      min-width: 106px;
       box-shadow: 0 6px 22px rgba(0, 0, 0, 0.5), 0 0 16px rgba(85, 230, 224, 0.24);
       display: none;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: 7px;
       cursor: pointer;
     }
     .salon-action-btn.visible {
@@ -197,6 +197,15 @@
     #status-pill.visible {
       display: block;
     }
+    body.focus-mode #joystick-zone,
+    body.focus-mode #action-stack,
+    body.focus-mode #crosshair,
+    body.focus-mode #target-hint,
+    body.focus-mode #look-surface {
+      opacity: 0;
+      pointer-events: none !important;
+      transition: opacity 220ms ease;
+    }
   </style>
   <script type="importmap">
     {
@@ -231,6 +240,28 @@
       <div id="status-pill"></div>
     </div>
   </div>
+  <script>
+    (function () {
+      function reportSceneError(msg) {
+        try {
+          if (window.EnanoBridge && typeof window.EnanoBridge.postMessage === 'function') {
+            window.EnanoBridge.postMessage(JSON.stringify({ type: 'scene_error', message: String(msg || 'Bilinmeyen hata') }));
+          }
+        } catch (e) {}
+      }
+      window.addEventListener('error', function (evt) {
+        if (!window.__enanoSceneReady) {
+          reportSceneError(evt && evt.message ? evt.message : 'Sahne başlatma hatası');
+        }
+      });
+      window.addEventListener('unhandledrejection', function (evt) {
+        if (!window.__enanoSceneReady) {
+          var reason = evt && evt.reason;
+          reportSceneError(reason && reason.message ? reason.message : reason);
+        }
+      });
+    })();
+  </script>
   <script src="https://www.youtube.com/iframe_api" async></script>
   <script type="module" src="./js/app.js"></script>
 </body>

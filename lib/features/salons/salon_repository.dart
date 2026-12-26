@@ -26,6 +26,7 @@ abstract interface class SalonDataSource {
     required String serverId,
     required String salonId,
     required String uid,
+    required String characterKey,
   });
 
   Future<void> leaveSalon({
@@ -72,6 +73,23 @@ abstract interface class SalonDataSource {
     required SalonAvatarState state,
   });
 
+  Future<void> sendHeartbeat({
+    required String serverId,
+    required String salonId,
+    required String uid,
+    int? serverTimeOffsetMs,
+  });
+
+  Future<void> evictStaleMember({
+    required String serverId,
+    required String salonId,
+    required String actorUid,
+    required String staleUid,
+    int? serverTimeOffsetMs,
+  });
+
+  Stream<int> watchServerTimeOffsetMs();
+
   Future<void> removeMyAvatar({
     required String salonId,
     required String uid,
@@ -95,16 +113,33 @@ class FirebaseSalonRepository implements SalonDataSource {
   FirebaseFirestore get _firestore =>
       _firestoreOverride ?? FirebaseFirestore.instance;
 
+  static String resolveDatabaseUrl(FirebaseApp app) {
+    final envUrl = _envDatabaseUrl.trim();
+    if (envUrl.isNotEmpty) return envUrl;
+    final configured = app.options.databaseURL?.trim();
+    if (configured != null && configured.isNotEmpty) return configured;
+    return 'https://${app.options.projectId}-default-rtdb.firebaseio.com';
+  }
+
+  static Future<void> bestEffortDeleteRtdbSalon(String salonId) async {
+    try {
+      final app = Firebase.app();
+      final db = FirebaseDatabase.instanceFor(
+        app: app,
+        databaseURL: resolveDatabaseUrl(app),
+      );
+      await db.ref('salons/$salonId').remove().timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
   FirebaseDatabase get _database {
     final override = _databaseOverride;
     if (override != null) return override;
     final app = Firebase.app();
-    final configuredUrl = _envDatabaseUrl.trim().isNotEmpty
-        ? _envDatabaseUrl.trim()
-        : (app.options.databaseURL?.trim().isNotEmpty == true
-              ? app.options.databaseURL!.trim()
-              : 'https://${app.options.projectId}-default-rtdb.firebaseio.com');
-    return FirebaseDatabase.instanceFor(app: app, databaseURL: configuredUrl);
+    return FirebaseDatabase.instanceFor(
+      app: app,
+      databaseURL: resolveDatabaseUrl(app),
+    );
   }
 
   CollectionReference<Map<String, dynamic>> _salonsCol(String serverId) =>
@@ -171,6 +206,8 @@ class FirebaseSalonRepository implements SalonDataSource {
         'ownerUid': ownerUid,
         'activeUids': const <String>[],
         'seatOwners': const <String, String>{},
+        'characterOwners': const <String, String>{},
+        'memberHeartbeats': const <String, int>{},
         'videoId': '',
         'isPlaying': false,
         'positionSec': 0.0,
@@ -200,33 +237,75 @@ class FirebaseSalonRepository implements SalonDataSource {
     required String serverId,
     required String salonId,
     required String uid,
+    required String characterKey,
   }) async {
+    final normalizedChar = SalonCharacterCatalog.resolve(characterKey).key;
     final docRef = _salonDoc(serverId, salonId);
     try {
-      await _firestore.runTransaction((tx) async {
-        final snap = await tx.get(docRef);
-        final salon = SalonRecord.fromSnapshot(snap, serverId: serverId);
-        if (salon == null) {
-          throw const SalonOperationException(
-            'Salon bulunamadı.',
-            code: 'not-found',
-          );
-        }
-        if (salon.activeUids.contains(uid)) {
-          return;
-        }
-        if (salon.activeUids.length >= SalonLimits.maxOccupancy) {
-          throw const SalonOperationException(
-            'Salon dolu (5/5). Daha sonra tekrar deneyin.',
-            code: 'salon-full',
-          );
-        }
-        final updatedUids = <String>[...salon.activeUids, uid];
-        tx.update(docRef, <String, Object?>{
-          'activeUids': updatedUids,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-      });
+      await _firestore
+          .runTransaction((tx) async {
+            final snap = await tx.get(docRef);
+            final salon = SalonRecord.fromSnapshot(snap, serverId: serverId);
+            if (salon == null) {
+              throw const SalonOperationException(
+                'Salon bulunamadı.',
+                code: 'not-found',
+              );
+            }
+            final alreadyInside = salon.activeUids.contains(uid);
+            if (!alreadyInside &&
+                salon.activeUids.length >= SalonLimits.maxOccupancy) {
+              throw const SalonOperationException(
+                'Salon dolu (5/5). Daha sonra tekrar deneyin.',
+                code: 'salon-full',
+              );
+            }
+            final currentCharOwner = salon.characterOwner(normalizedChar);
+            if (currentCharOwner != null && currentCharOwner != uid) {
+              throw const SalonOperationException(
+                'Bu karakter başka bir oyuncu tarafından seçilmiş. Lütfen başka bir karakter seçin.',
+                code: 'character-taken',
+              );
+            }
+
+            final updatedUids = alreadyInside
+                ? salon.activeUids
+                : <String>[...salon.activeUids, uid];
+            final updatedChars = Map<String, Object?>.from(
+              salon.characterOwners,
+            );
+            var changedChars = false;
+            for (final key in salon.characterOwners.keys) {
+              if (salon.characterOwners[key] == uid && key != normalizedChar) {
+                updatedChars[key] = null;
+                changedChars = true;
+              }
+            }
+            if (currentCharOwner != uid) {
+              updatedChars[normalizedChar] = uid;
+              changedChars = true;
+            }
+
+            if (alreadyInside && !changedChars) {
+              return;
+            }
+            final updatedBeats = Map<String, Object?>.from(
+              salon.memberHeartbeats,
+            );
+            updatedBeats[uid] = DateTime.now().millisecondsSinceEpoch;
+            tx.update(docRef, <String, Object?>{
+              'activeUids': updatedUids,
+              'characterOwners': updatedChars,
+              'memberHeartbeats': updatedBeats,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          })
+          .timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      throw const SalonOperationException(
+        'Salona bağlanırken zaman aşımı oluştu. İnternet bağlantınızı kontrol edip tekrar deneyin.',
+        code: 'timeout',
+      );
     } on SalonOperationException {
       rethrow;
     } on FirebaseException catch (error) {
@@ -242,31 +321,54 @@ class FirebaseSalonRepository implements SalonDataSource {
   }) async {
     final docRef = _salonDoc(serverId, salonId);
     try {
-      await _firestore.runTransaction((tx) async {
-        final snap = await tx.get(docRef);
-        final salon = SalonRecord.fromSnapshot(snap, serverId: serverId);
-        if (salon == null) return;
+      await _firestore
+          .runTransaction((tx) async {
+            final snap = await tx.get(docRef);
+            final salon = SalonRecord.fromSnapshot(snap, serverId: serverId);
+            if (salon == null) return;
 
-        final updatedUids = salon.activeUids
-            .where((id) => id != uid)
-            .toList(growable: false);
-        final updatedSeats = Map<String, Object?>.from(salon.seatOwners);
-        var changedSeats = false;
-        for (final key in salon.seatOwners.keys) {
-          if (salon.seatOwners[key] == uid) {
-            updatedSeats[key] = null;
-            changedSeats = true;
-          }
-        }
-        if (updatedUids.length == salon.activeUids.length && !changedSeats) {
-          return;
-        }
-        tx.update(docRef, <String, Object?>{
-          'activeUids': updatedUids,
-          'seatOwners': updatedSeats,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-      });
+            final updatedUids = salon.activeUids
+                .where((id) => id != uid)
+                .toList(growable: false);
+            final updatedSeats = Map<String, Object?>.from(salon.seatOwners);
+            var changedSeats = false;
+            for (final key in salon.seatOwners.keys) {
+              if (salon.seatOwners[key] == uid) {
+                updatedSeats[key] = null;
+                changedSeats = true;
+              }
+            }
+            final updatedChars = Map<String, Object?>.from(
+              salon.characterOwners,
+            );
+            var changedChars = false;
+            for (final key in salon.characterOwners.keys) {
+              if (salon.characterOwners[key] == uid) {
+                updatedChars[key] = null;
+                changedChars = true;
+              }
+            }
+            final updatedBeats = Map<String, Object?>.from(
+              salon.memberHeartbeats,
+            );
+            final changedBeats = updatedBeats.remove(uid) != null;
+            if (updatedUids.length == salon.activeUids.length &&
+                !changedSeats &&
+                !changedChars &&
+                !changedBeats) {
+              return;
+            }
+            tx.update(docRef, <String, Object?>{
+              'activeUids': updatedUids,
+              'seatOwners': updatedSeats,
+              'characterOwners': updatedChars,
+              'memberHeartbeats': updatedBeats,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          })
+          .timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      // Best-effort cleanup on exit should never trap the user.
     } on FirebaseException catch (error) {
       throw SalonOperationException(_friendlyError(error), code: error.code);
     }
@@ -291,6 +393,12 @@ class FirebaseSalonRepository implements SalonDataSource {
           throw const SalonOperationException(
             'Salon bulunamadı.',
             code: 'not-found',
+          );
+        }
+        if (!salon.activeUids.contains(uid)) {
+          throw const SalonOperationException(
+            'Koltuk almak için önce salonda olmalısınız.',
+            code: 'not-in-salon',
           );
         }
         final currentHolder = salon.seatOwner(seatIndex);
@@ -382,9 +490,111 @@ class FirebaseSalonRepository implements SalonDataSource {
   }) async {
     try {
       await _salonDoc(serverId, salonId).delete();
-      await _database.ref('salons/$salonId').remove().catchError((_) {});
+      await _database
+          .ref('salons/$salonId')
+          .remove()
+          .timeout(const Duration(seconds: 3))
+          .catchError((_) {});
     } on FirebaseException catch (error) {
       throw SalonOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> sendHeartbeat({
+    required String serverId,
+    required String salonId,
+    required String uid,
+    int? serverTimeOffsetMs,
+  }) async {
+    final nowMs =
+        DateTime.now().millisecondsSinceEpoch + (serverTimeOffsetMs ?? 0);
+    try {
+      await _salonDoc(serverId, salonId)
+          .update(<String, Object?>{
+            'memberHeartbeats.$uid': nowMs,
+            'updatedAt': FieldValue.serverTimestamp(),
+          })
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> evictStaleMember({
+    required String serverId,
+    required String salonId,
+    required String actorUid,
+    required String staleUid,
+    int? serverTimeOffsetMs,
+  }) async {
+    if (staleUid == actorUid) return;
+    final docRef = _salonDoc(serverId, salonId);
+    final nowMs =
+        DateTime.now().millisecondsSinceEpoch + (serverTimeOffsetMs ?? 0);
+    try {
+      await _firestore
+          .runTransaction((tx) async {
+            final snap = await tx.get(docRef);
+            final salon = SalonRecord.fromSnapshot(snap, serverId: serverId);
+            if (salon == null) return;
+            if (!salon.isMemberStale(staleUid, nowMs)) return;
+
+            final updatedUids = salon.activeUids
+                .where((id) => id != staleUid)
+                .toList(growable: false);
+            final updatedSeats = Map<String, Object?>.from(salon.seatOwners);
+            for (final key in salon.seatOwners.keys) {
+              if (salon.seatOwners[key] == staleUid) {
+                updatedSeats[key] = null;
+              }
+            }
+            final updatedChars = Map<String, Object?>.from(
+              salon.characterOwners,
+            );
+            for (final key in salon.characterOwners.keys) {
+              if (salon.characterOwners[key] == staleUid) {
+                updatedChars[key] = null;
+              }
+            }
+            final updatedBeats = Map<String, Object?>.from(
+              salon.memberHeartbeats,
+            );
+            updatedBeats.remove(staleUid);
+            updatedBeats[actorUid] = nowMs;
+
+            tx.update(docRef, <String, Object?>{
+              'activeUids': updatedUids,
+              'seatOwners': updatedSeats,
+              'characterOwners': updatedChars,
+              'memberHeartbeats': updatedBeats,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          })
+          .timeout(const Duration(seconds: 6));
+      await Future.wait<void>(<Future<void>>[
+        _database
+            .ref('salons/$salonId/avatars/$staleUid')
+            .remove()
+            .timeout(const Duration(seconds: 2))
+            .catchError((_) {}),
+        _database
+            .ref('salons/$salonId/voiceParticipants/$staleUid')
+            .remove()
+            .timeout(const Duration(seconds: 2))
+            .catchError((_) {}),
+      ]);
+    } catch (_) {}
+  }
+
+  @override
+  Stream<int> watchServerTimeOffsetMs() {
+    try {
+      return _database.ref('.info/serverTimeOffset').onValue.map((event) {
+        final raw = event.snapshot.value;
+        return raw is num ? raw.toInt() : 0;
+      });
+    } catch (_) {
+      return Stream<int>.value(0);
     }
   }
 
@@ -409,7 +619,10 @@ class FirebaseSalonRepository implements SalonDataSource {
     required String uid,
   }) async {
     try {
-      await _avatarRef(salonId, uid).onDisconnect().remove();
+      await _avatarRef(salonId, uid)
+          .onDisconnect()
+          .remove()
+          .timeout(const Duration(seconds: 4));
     } catch (_) {}
   }
 
@@ -419,16 +632,18 @@ class FirebaseSalonRepository implements SalonDataSource {
     required SalonAvatarState state,
   }) async {
     try {
-      await _avatarRef(salonId, state.uid).set(<String, Object?>{
-        'x': state.x,
-        'z': state.z,
-        'rotY': state.rotY,
-        'animState': state.animState,
-        'characterKey': state.characterKey,
-        'seatIndex': state.seatIndex,
-        'displayName': state.displayName,
-        'updatedAt': ServerValue.timestamp,
-      });
+      await _avatarRef(salonId, state.uid)
+          .set(<String, Object?>{
+            'x': state.x,
+            'z': state.z,
+            'rotY': state.rotY,
+            'animState': state.animState,
+            'characterKey': state.characterKey,
+            'seatIndex': state.seatIndex,
+            'displayName': state.displayName,
+            'updatedAt': ServerValue.timestamp,
+          })
+          .timeout(const Duration(seconds: 4));
     } catch (_) {}
   }
 
@@ -438,7 +653,9 @@ class FirebaseSalonRepository implements SalonDataSource {
     required String uid,
   }) async {
     try {
-      await _avatarRef(salonId, uid).remove();
+      await _avatarRef(salonId, uid)
+          .remove()
+          .timeout(const Duration(seconds: 3));
     } catch (_) {}
   }
 

@@ -1210,6 +1210,11 @@ service cloud.firestore {
       }
 
       match /salons/{salonId} {
+        function isStaleSalonMember(targetUid) {
+          let beat = resource.data.get('memberHeartbeats', {}).get(targetUid, 0);
+          return beat is int && beat > 0 && beat < request.time.toMillis() - 75000;
+        }
+
         function validSalonSeatOwnersMap(seats) {
           return seats is map
             && seats.keys().hasOnly(['0', '1', '2', '3', '4']);
@@ -1220,7 +1225,7 @@ service cloud.firestore {
           let newVal = afterSeats.get(slot, null);
           return newVal == oldVal
             || ((oldVal == null || oldVal == '') && newVal == uid)
-            || (oldVal == uid && (newVal == null || newVal == ''));
+            || ((oldVal == uid || (oldVal is string && isStaleSalonMember(oldVal))) && (newVal == null || newVal == ''));
         }
 
         function validSalonSeatTransition(beforeSeats, afterSeats, uid) {
@@ -1232,13 +1237,74 @@ service cloud.firestore {
             && validSeatSlotChange(beforeSeats, afterSeats, '4', uid);
         }
 
+        function validSalonCharacterOwnersMap(chars) {
+          return chars is map
+            && chars.keys().hasOnly(['human_1', 'human_2', 'human_3', 'human_4', 'human_5']);
+        }
+
+        function validCharacterSlotChange(beforeChars, afterChars, slot, uid) {
+          let oldVal = beforeChars.get(slot, null);
+          let newVal = afterChars.get(slot, null);
+          return newVal == oldVal
+            || ((oldVal == null || oldVal == '') && newVal == uid)
+            || ((oldVal == uid || (oldVal is string && isStaleSalonMember(oldVal))) && (newVal == null || newVal == ''));
+        }
+
+        function ownedCharacterCount(chars, uid) {
+          return (chars.get('human_1', null) == uid ? 1 : 0)
+            + (chars.get('human_2', null) == uid ? 1 : 0)
+            + (chars.get('human_3', null) == uid ? 1 : 0)
+            + (chars.get('human_4', null) == uid ? 1 : 0)
+            + (chars.get('human_5', null) == uid ? 1 : 0);
+        }
+
+        function validSalonCharacterTransition(beforeChars, afterChars, uid) {
+          return validSalonCharacterOwnersMap(afterChars)
+            && validCharacterSlotChange(beforeChars, afterChars, 'human_1', uid)
+            && validCharacterSlotChange(beforeChars, afterChars, 'human_2', uid)
+            && validCharacterSlotChange(beforeChars, afterChars, 'human_3', uid)
+            && validCharacterSlotChange(beforeChars, afterChars, 'human_4', uid)
+            && validCharacterSlotChange(beforeChars, afterChars, 'human_5', uid)
+            && ownedCharacterCount(afterChars, uid) <= 1;
+        }
+
         function validSalonActiveUidsSelfUpdate(beforeList, afterList, uid) {
+          let removed = beforeList.removeAll(afterList);
           return afterList is list
             && afterList.size() <= 5
             && (
               afterList == beforeList
               || (uid in afterList && !(uid in beforeList) && afterList.size() == beforeList.size() + 1 && afterList.hasAll(beforeList))
-              || (!(uid in afterList) && uid in beforeList && beforeList.size() == afterList.size() + 1 && beforeList.hasAll(afterList))
+              || (removed.size() == 1 && afterList.size() == beforeList.size() - 1 && (removed[0] == uid || isStaleSalonMember(removed[0])))
+              || (
+                removed.size() > 0
+                && afterList.size() == beforeList.size() - removed.size()
+                && (resource.data.ownerUid == uid || isServerOwner(serverId, uid))
+              )
+            );
+        }
+
+        function validSalonHeartbeatUpdate(beforeMap, afterMap, beforeList, afterList, uid) {
+          let removed = beforeList.removeAll(afterList);
+          let changed = afterMap.diff(beforeMap).affectedKeys();
+          return afterMap is map
+            && afterMap.size() <= 10
+            && (
+              changed.size() == 0
+              || (
+                changed.hasOnly([uid])
+                && (afterMap.get(uid, null) == null || afterMap.get(uid, 0) is int)
+              )
+              || (
+                removed.size() == 1
+                && (removed[0] == uid || isStaleSalonMember(removed[0]))
+                && changed.hasOnly([uid, removed[0]])
+                && afterMap.get(removed[0], null) == null
+              )
+              || (
+                (resource.data.ownerUid == uid || isServerOwner(serverId, uid))
+                && removed.size() > 0
+              )
             );
         }
 
@@ -1249,13 +1315,16 @@ service cloud.firestore {
           && hasServerMember(serverId, request.auth.uid)
           && (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageChannels'))
           && request.resource.data.keys().hasAll(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'characterOwners', 'memberHeartbeats', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
           && validText(request.resource.data.name, 48)
           && request.resource.data.venueType in ['cinema']
           && request.resource.data.ownerUid == request.auth.uid
           && request.resource.data.activeUids is list
           && request.resource.data.activeUids.size() == 0
           && validSalonSeatOwnersMap(request.resource.data.seatOwners)
+          && validSalonCharacterOwnersMap(request.resource.data.get('characterOwners', {}))
+          && request.resource.data.get('memberHeartbeats', {}) is map
+          && request.resource.data.get('memberHeartbeats', {}).size() == 0
           && request.resource.data.videoId is string
           && request.resource.data.videoId.size() <= 32
           && request.resource.data.isPlaying is bool
@@ -1267,7 +1336,7 @@ service cloud.firestore {
         allow update: if verifiedUser()
           && hasServerMember(serverId, request.auth.uid)
           && request.resource.data.keys().hasAll(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'characterOwners', 'memberHeartbeats', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.venueType == resource.data.venueType
           && request.resource.data.createdAt == resource.data.createdAt
@@ -1280,6 +1349,8 @@ service cloud.firestore {
           && request.resource.data.positionSec >= 0
           && validSalonActiveUidsSelfUpdate(resource.data.activeUids, request.resource.data.activeUids, request.auth.uid)
           && validSalonSeatTransition(resource.data.seatOwners, request.resource.data.seatOwners, request.auth.uid)
+          && validSalonCharacterTransition(resource.data.get('characterOwners', {}), request.resource.data.get('characterOwners', {}), request.auth.uid)
+          && validSalonHeartbeatUpdate(resource.data.get('memberHeartbeats', {}), request.resource.data.get('memberHeartbeats', {}), resource.data.activeUids, request.resource.data.activeUids, request.auth.uid)
           && (
             !request.resource.data.diff(resource.data).affectedKeys().hasAny(['videoId', 'isPlaying', 'positionSec', 'name'])
             || resource.data.ownerUid == request.auth.uid

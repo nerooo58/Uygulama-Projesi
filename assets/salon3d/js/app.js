@@ -83,9 +83,14 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 webglLayer.appendChild(renderer.domElement);
 
 // PMREM Environment lighting for sleek metallic/glossy cinema surfaces
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.55;
+if (!softGl) {
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.52;
+    pmrem.dispose();
+  } catch {}
+}
 
 // Base illumination: soft purple/indigo ambient + directional overhead cinema light
 const hemiLight = new THREE.HemisphereLight(0x6e85ff, 0x17142e, 0.72);
@@ -120,6 +125,11 @@ cssScene.add(cssScreenObject);
 // YouTube IFrame Player API integration
 let ytPlayer = null;
 let ytReady = false;
+let serverClockOffsetMs = 0;
+let isLocalMuted = false;
+let isAppPaused = false;
+let isFocusMode = false;
+let preFocusCamera = { x: 0, y: 1.62, z: 5.8, yaw: 0, pitch: -0.04 };
 let currentVideoState = {
   videoId: '',
   isPlaying: false,
@@ -128,12 +138,44 @@ let currentVideoState = {
 };
 let pendingVideoState = null;
 
+function serverNowMs() {
+  return Date.now() + serverClockOffsetMs;
+}
+
+function friendlyYouTubeError(code) {
+  switch (Number(code)) {
+    case 2:
+      return 'Geçersiz YouTube bağlantısı. Başka bir video deneyin.';
+    case 5:
+      return 'Video bu oynatıcıda görüntülenemedi.';
+    case 100:
+      return 'Bu video kaldırılmış veya gizli yapılmış.';
+    case 101:
+    case 150:
+    case 153:
+      return 'Bu video sahibi tarafından harici oynatıcılarda engellenmiş. Başka bir YouTube bağlantısı deneyin.';
+    default:
+      return 'Video oynatılamadı. İnternet bağlantınızı kontrol edin.';
+  }
+}
+
+function applyLocalMuteState() {
+  if (!ytReady || !ytPlayer) return;
+  try {
+    if (isLocalMuted && typeof ytPlayer.mute === 'function') {
+      ytPlayer.mute();
+    } else if (!isLocalMuted && typeof ytPlayer.unMute === 'function') {
+      ytPlayer.unMute();
+    }
+  } catch {}
+}
+
 function applyYouTubeState(state) {
   currentVideoState = {
     videoId: (state && state.videoId) || '',
     isPlaying: Boolean(state && state.isPlaying),
     positionSec: Number((state && state.positionSec) || 0),
-    updatedAtMs: Number((state && state.updatedAtMs) || Date.now()),
+    updatedAtMs: Number((state && state.updatedAtMs) || serverNowMs()),
   };
   const hasVideo = currentVideoState.videoId.length > 0;
   room.setScreenActive(hasVideo, hasVideo ? null : 'Salon sahibi henüz bir video açmadı');
@@ -158,29 +200,31 @@ function applyYouTubeState(state) {
 
   let desiredPos = Math.max(0, currentVideoState.positionSec);
   if (currentVideoState.isPlaying && currentVideoState.updatedAtMs > 0) {
-    desiredPos += Math.max(0, (Date.now() - currentVideoState.updatedAtMs) / 1000);
+    desiredPos += Math.max(0, (serverNowMs() - currentVideoState.updatedAtMs) / 1000);
   }
 
   const loadedData = typeof ytPlayer.getVideoData === 'function' ? ytPlayer.getVideoData() : null;
   const loadedId = (loadedData && loadedData.video_id) || '';
 
   if (loadedId !== currentVideoState.videoId) {
-    if (currentVideoState.isPlaying) {
+    if (currentVideoState.isPlaying && !isAppPaused) {
       ytPlayer.loadVideoById({ videoId: currentVideoState.videoId, startSeconds: desiredPos });
     } else {
       ytPlayer.cueVideoById({ videoId: currentVideoState.videoId, startSeconds: desiredPos });
     }
+    applyLocalMuteState();
     return;
   }
 
   if (typeof ytPlayer.getCurrentTime === 'function') {
     const currentPos = Number(ytPlayer.getCurrentTime() || 0);
-    if (Math.abs(currentPos - desiredPos) > 1.8) {
+    if (Math.abs(currentPos - desiredPos) > 1.5) {
       ytPlayer.seekTo(desiredPos, true);
     }
   }
 
-  if (currentVideoState.isPlaying) {
+  applyLocalMuteState();
+  if (currentVideoState.isPlaying && !isAppPaused) {
     ytPlayer.playVideo();
   } else {
     ytPlayer.pauseVideo();
@@ -206,6 +250,7 @@ function initYouTubePlayer() {
     events: {
       onReady: () => {
         ytReady = true;
+        applyLocalMuteState();
         if (pendingVideoState) {
           const st = pendingVideoState;
           pendingVideoState = null;
@@ -215,7 +260,9 @@ function initYouTubePlayer() {
         }
       },
       onError: (evt) => {
-        showStatusPill(`Video oynatılamadı (Kod: ${evt ? evt.data : '?'})`);
+        const msg = friendlyYouTubeError(evt ? evt.data : -1);
+        showStatusPill(msg, 4600);
+        postToFlutter({ type: 'video_error', message: msg });
       },
     },
   });
@@ -242,9 +289,26 @@ camera.position.set(localPlayer.x, 1.62, localPlayer.z);
 const avatars = new Map();
 let speakingUids = new Set();
 
+function normalizeAvatarPayload(item) {
+  if (item && item.useSeatAnchor && typeof item.seatIndex === 'number') {
+    const seat = room.seats[item.seatIndex];
+    if (seat) {
+      return {
+        ...item,
+        x: seat.sitX,
+        z: seat.sitZ,
+        rotY: seat.rotY,
+        animState: 'sit',
+      };
+    }
+  }
+  return item;
+}
+
 function syncAvatarsMap(avatarList) {
   const seen = new Set();
-  for (const item of avatarList || []) {
+  for (const rawItem of avatarList || []) {
+    const item = normalizeAvatarPayload(rawItem);
     if (!item || !item.uid || item.uid === localPlayer.uid) continue;
     seen.add(item.uid);
     let inst = avatars.get(item.uid);
@@ -387,6 +451,54 @@ window.enanoSalon = {
   showNotice(text) {
     showStatusPill(text);
   },
+  setServerTimeOffset(offsetMs) {
+    serverClockOffsetMs = Number(offsetMs || 0);
+  },
+  setMuted(muted) {
+    isLocalMuted = Boolean(muted);
+    applyLocalMuteState();
+  },
+  setFocusMode(enabled) {
+    const next = Boolean(enabled);
+    if (next === isFocusMode) return;
+    isFocusMode = next;
+    document.body.classList.toggle('focus-mode', isFocusMode);
+    if (isFocusMode) {
+      preFocusCamera = {
+        x: camera.position.x,
+        y: camera.position.y,
+        z: camera.position.z,
+        yaw: controls.yaw,
+        pitch: controls.pitch,
+      };
+      controls.exitPointerLockIfNeeded();
+    } else {
+      controls.yaw = preFocusCamera.yaw;
+      controls.pitch = preFocusCamera.pitch;
+    }
+  },
+  setAppPaused(paused) {
+    isAppPaused = Boolean(paused);
+    if (isAppPaused) {
+      if (ytReady && ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
+        try {
+          ytPlayer.pauseVideo();
+        } catch {}
+      }
+    } else {
+      clock.getDelta(); // prevent huge dt jump on resume
+      if (currentVideoState.videoId) {
+        applyYouTubeState(currentVideoState);
+      }
+    }
+  },
+  seekTo(seconds) {
+    if (ytReady && ytPlayer && typeof ytPlayer.seekTo === 'function') {
+      try {
+        ytPlayer.seekTo(Math.max(0, Number(seconds || 0)), true);
+      } catch {}
+    }
+  },
   dispose() {
     if (ytPlayer && typeof ytPlayer.destroy === 'function') {
       try {
@@ -494,24 +606,59 @@ function maybeEmitLocalTransform(nowMs) {
   });
 }
 
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+function handleViewportResize() {
+  const w = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+  const h = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  cssRenderer.setSize(window.innerWidth, window.innerHeight);
-});
+  renderer.setSize(w, h);
+  cssRenderer.setSize(w, h);
+}
+
+window.addEventListener('resize', handleViewportResize);
+if (typeof ResizeObserver !== 'undefined') {
+  const rootEl = document.getElementById('scene-root');
+  if (rootEl) {
+    new ResizeObserver(handleViewportResize).observe(rootEl);
+  }
+}
 
 const clock = new THREE.Clock();
 let headBobPhase = 0;
 let lastRayAtMs = 0;
+let lastProgressAtMs = 0;
+
+function computeFocusCameraPose() {
+  const aspect = Math.max(1.0, camera.aspect || 1.77);
+  const vFovRad = THREE.MathUtils.degToRad(camera.fov);
+  const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
+  // Fit 12.8m x 5.2m screen snugly inside landscape viewport
+  const distH = 6.7 / Math.tan(hFovRad / 2);
+  const distV = 2.85 / Math.tan(vFovRad / 2);
+  const dist = Math.max(distH, distV);
+  return {
+    x: 0,
+    y: room.screenCenter.y,
+    z: room.screenCenter.z + dist,
+  };
+}
 
 function animate() {
   requestAnimationFrame(animate);
+  if (isAppPaused) return;
+
   const dt = Math.min(clock.getDelta(), 0.05);
   const elapsed = clock.elapsedTime;
   const nowMs = performance.now();
 
-  if (localPlayer.seatIndex !== null) {
+  if (isFocusMode) {
+    const targetPose = computeFocusCameraPose();
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, targetPose.x, 8, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, targetPose.y, 8, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, targetPose.z, 8, dt);
+    camera.rotation.y = THREE.MathUtils.damp(camera.rotation.y, 0, 8, dt);
+    camera.rotation.x = THREE.MathUtils.damp(camera.rotation.x, 0, 8, dt);
+  } else if (localPlayer.seatIndex !== null) {
     const seat = room.seats[localPlayer.seatIndex];
     if (seat) {
       camera.position.x = THREE.MathUtils.damp(camera.position.x, seat.eyeX, 12, dt);
@@ -522,6 +669,8 @@ function animate() {
       localPlayer.rotY = seat.rotY;
       localPlayer.animState = 'sit';
     }
+    camera.rotation.y = controls.yaw;
+    camera.rotation.x = controls.pitch;
   } else {
     const move = controls.getMoveInput();
     const speed = 3.65;
@@ -549,21 +698,35 @@ function animate() {
     camera.position.x = THREE.MathUtils.damp(camera.position.x, localPlayer.x, 16, dt);
     camera.position.y = THREE.MathUtils.damp(camera.position.y, targetEyeY, 12, dt);
     camera.position.z = THREE.MathUtils.damp(camera.position.z, localPlayer.z, 16, dt);
+    camera.rotation.y = controls.yaw;
+    camera.rotation.x = controls.pitch;
   }
-
-  camera.rotation.y = controls.yaw;
-  camera.rotation.x = controls.pitch;
 
   for (const inst of avatars.values()) {
     inst.update(dt, elapsed);
   }
 
-  if (nowMs - lastRayAtMs >= 50) {
+  if (!isFocusMode && nowMs - lastRayAtMs >= 50) {
     lastRayAtMs = nowMs;
     updateCrosshairTarget();
   }
 
-  maybeEmitLocalTransform(nowMs);
+  if (!isFocusMode) {
+    maybeEmitLocalTransform(nowMs);
+  }
+
+  if (ytReady && ytPlayer && currentVideoState.videoId && nowMs - lastProgressAtMs >= 1000) {
+    lastProgressAtMs = nowMs;
+    try {
+      const pos = Number(ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0);
+      const dur = Number(ytPlayer.getDuration ? ytPlayer.getDuration() : 0);
+      postToFlutter({
+        type: 'video_progress',
+        positionSec: Number.isFinite(pos) ? pos : 0,
+        durationSec: Number.isFinite(dur) ? dur : 0,
+      });
+    } catch {}
+  }
 
   // Prevent CSS3D behind-camera projection inversion when looking away from screen
   camera.getWorldDirection(camForwardVec);
@@ -578,5 +741,7 @@ function animate() {
 }
 
 // Signal Flutter that Three.js scene is initialized and ready for payloads
+window.__enanoSceneReady = true;
+handleViewportResize();
 postToFlutter({ type: 'scene_ready' });
 animate();

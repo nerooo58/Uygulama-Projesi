@@ -66,6 +66,34 @@ void main() {
       expect(salon.seatIndexForUid('cara'), isNull);
     });
 
+    test('character ownership blocks duplicate picks and picks first free human', () {
+      const salon = SalonRecord(
+        id: 'sal-2',
+        serverId: 'srv-1',
+        name: 'Oyun Sineması',
+        venueType: SalonVenueType.cinema,
+        ownerUid: 'alice',
+        activeUids: <String>['alice', 'bob'],
+        characterOwners: <String, String>{
+          'human_1': 'alice',
+          'human_2': 'bob',
+        },
+      );
+
+      expect(salon.characterOwner('human_1'), 'alice');
+      expect(salon.characterKeyForUid('bob'), 'human_2');
+      expect(salon.isCharacterTakenByOther('human_1', 'bob'), isTrue);
+      expect(salon.isCharacterTakenByOther('human_1', 'alice'), isFalse);
+      expect(
+        salon.firstAvailableCharacterFor('cara', preferredKey: 'human_1')?.key,
+        'human_3',
+      );
+      expect(
+        salon.firstAvailableCharacterFor('alice', preferredKey: 'human_1')?.key,
+        'human_1',
+      );
+    });
+
     test('character catalog defines 5 human models and maps custom GLB paths', () {
       expect(SalonCharacterCatalog.options.length, 5);
       for (var i = 1; i <= 5; i++) {
@@ -102,6 +130,28 @@ void main() {
     test('FirestorePaths defines serverSalons and serverSalon paths', () {
       expect(FirestorePaths.serverSalons('s1'), 'servers/s1/salons');
       expect(FirestorePaths.serverSalon('s1', 'sal1'), 'servers/s1/salons/sal1');
+    });
+
+    test('heartbeat staleness detects ghost members without touching active or legacy entries', () {
+      const nowMs = 1700000200000;
+      final salon = SalonRecord(
+        id: 'sal-hb',
+        serverId: 'srv-1',
+        name: 'Heartbeat Test',
+        venueType: SalonVenueType.cinema,
+        ownerUid: 'alice',
+        activeUids: const <String>['alice', 'ghost', 'legacy', 'self'],
+        memberHeartbeats: <String, int>{
+          'alice': nowMs - 20000,
+          'ghost': nowMs - (SalonLimits.staleMemberTimeout.inMilliseconds + 5000),
+          'self': nowMs - 120000,
+        },
+      );
+
+      expect(salon.isMemberStale('alice', nowMs), isFalse);
+      expect(salon.isMemberStale('ghost', nowMs), isTrue);
+      expect(salon.isMemberStale('legacy', nowMs), isFalse);
+      expect(salon.staleUidsAt(nowMs, excludeUid: 'self'), <String>['ghost']);
     });
   });
 }

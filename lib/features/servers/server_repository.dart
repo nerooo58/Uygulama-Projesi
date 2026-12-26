@@ -12,6 +12,7 @@ import '../../core/notifications/push_notification_service.dart';
 import '../chat/chat_model.dart';
 import '../friends/friends_repository.dart';
 import '../profile/profile_model.dart';
+import '../salons/salon_repository.dart';
 import 'server_model.dart';
 
 class ServerRepository implements ServerDataSource {
@@ -1143,9 +1144,13 @@ class ServerRepository implements ServerDataSource {
       }
 
       await _deleteCollectionInChunks(_rolesCol(server.id));
-      await _deleteCollectionInChunks(
-        _serverDoc(server.id).collection('salons'),
-      );
+      final salonsCol = _serverDoc(server.id).collection('salons');
+      final salonsSnap = await salonsCol.get();
+      final salonIds = salonsSnap.docs.map((doc) => doc.id).toList(growable: false);
+      await _deleteRefsInChunks(salonsSnap.docs.map((doc) => doc.reference).toList(growable: false));
+      for (final salonId in salonIds) {
+        unawaited(FirebaseSalonRepository.bestEffortDeleteRtdbSalon(salonId));
+      }
 
       final membersSnap = await _membersCol(server.id).get();
       final otherMemberRefs = membersSnap.docs

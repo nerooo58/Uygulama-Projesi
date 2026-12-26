@@ -3,14 +3,24 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../../core/theme/premium_theme.dart';
+import '../calls/call_controller.dart';
 import '../voice/voice_room_controller.dart';
 import 'salon_asset_server.dart';
 import 'salon_model.dart';
 import 'salon_repository.dart';
+import 'salon_voice_controller.dart';
+
+class _CinemaProgress {
+  const _CinemaProgress({required this.positionSec, required this.durationSec});
+
+  final double positionSec;
+  final double durationSec;
+}
 
 class Salon3dPage extends StatefulWidget {
   const Salon3dPage({
@@ -20,7 +30,9 @@ class Salon3dPage extends StatefulWidget {
     required this.displayName,
     required this.character,
     required this.canManageVideo,
+    this.memberNames = const <String, String>{},
     this.repository,
+    this.voiceController,
     super.key,
   });
 
@@ -30,34 +42,116 @@ class Salon3dPage extends StatefulWidget {
   final String displayName;
   final SalonCharacterOption character;
   final bool canManageVideo;
+  final Map<String, String> memberNames;
   final SalonDataSource? repository;
+  final SalonVoiceController? voiceController;
 
   @override
   State<Salon3dPage> createState() => _Salon3dPageState();
 }
 
-class _Salon3dPageState extends State<Salon3dPage> {
+class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
+  static const Duration _sceneReadyTimeout = Duration(seconds: 14);
+
   late final SalonDataSource _repository;
+  late final SalonVoiceController _salonVoice;
+  late final bool _ownsSalonVoice;
   final SalonAssetServer _assetServer = SalonAssetServer();
   late SalonRecord _salon;
+  late final ValueNotifier<SalonRecord> _salonNotifier;
+  final ValueNotifier<_CinemaProgress> _videoProgress =
+      ValueNotifier<_CinemaProgress>(
+        const _CinemaProgress(positionSec: 0, durationSec: 0),
+      );
 
   WebViewController? _webController;
   StreamSubscription<SalonRecord?>? _salonSub;
   StreamSubscription<List<SalonAvatarState>>? _avatarsSub;
+  StreamSubscription<int>? _timeOffsetSub;
   VoiceRoomController? _voiceController;
+  Timer? _sceneReadyTimer;
+  Timer? _heartbeatTimer;
 
+  final Set<String> _evictingUids = <String>{};
   List<SalonAvatarState> _latestAvatars = const <SalonAvatarState>[];
+  int _serverTimeOffsetMs = 0;
+  String _lastVideoKey = '';
+  int _videoAnchorMs = 0;
   bool _sceneReady = false;
   bool _isBootstrapping = true;
   bool _hasLeftCleanup = false;
+  bool _orientationRestored = false;
+  bool _isFocusMode = false;
+  bool _isLocalMuted = false;
+  String _loadingStage = 'Salona bağlanılıyor...';
   String? _bootError;
+  String? _bootErrorCode;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _repository = widget.repository ?? FirebaseSalonRepository();
     _salon = widget.initialSalon;
+    _salonNotifier = ValueNotifier<SalonRecord>(_salon);
+    _lastVideoKey = _buildVideoKey(_salon);
+    _videoAnchorMs =
+        _salon.updatedAt?.millisecondsSinceEpoch ??
+        DateTime.now().millisecondsSinceEpoch;
+    if (widget.voiceController != null) {
+      _salonVoice = widget.voiceController!;
+      _ownsSalonVoice = false;
+    } else {
+      _salonVoice = SalonVoiceController(
+        salonId: _salon.id,
+        currentUid: widget.currentUid,
+      );
+      _ownsSalonVoice = true;
+    }
+    _salonVoice.addListener(_onSalonVoiceChanged);
+    unawaited(_enterLandscapeMode());
     unawaited(_bootstrap());
+  }
+
+  String _buildVideoKey(SalonRecord record) =>
+      '${record.videoId}|${record.isPlaying}|${record.positionSec.toStringAsFixed(2)}';
+
+  int _serverNowMs() =>
+      DateTime.now().millisecondsSinceEpoch + _serverTimeOffsetMs;
+
+  double _estimatedVideoPosition(SalonRecord record) {
+    if (!record.hasVideo) return 0;
+    var pos = record.positionSec;
+    if (record.isPlaying && _videoAnchorMs > 0) {
+      final elapsedSec = (_serverNowMs() - _videoAnchorMs) / 1000.0;
+      if (elapsedSec > 0) {
+        pos += elapsedSec;
+      }
+    }
+    final dur = _videoProgress.value.durationSec;
+    if (dur > 0) {
+      return pos.clamp(0.0, dur);
+    }
+    return pos.clamp(0.0, 86400.0);
+  }
+
+  Future<void> _enterLandscapeMode() async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } catch (_) {}
+  }
+
+  Future<void> _restoreOrientation() async {
+    if (_orientationRestored) return;
+    _orientationRestored = true;
+    try {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]);
+    } catch (_) {}
   }
 
   @override
@@ -73,37 +167,154 @@ class _Salon3dPageState extends State<Salon3dPage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (!_sceneReady) return;
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        _evalJs('window.enanoSalon && window.enanoSalon.setAppPaused(true);');
+      case AppLifecycleState.resumed:
+        _evalJs('window.enanoSalon && window.enanoSalon.setAppPaused(false);');
+        unawaited(
+          _repository.sendHeartbeat(
+            serverId: widget.serverId,
+            salonId: _salon.id,
+            uid: widget.currentUid,
+            serverTimeOffsetMs: _serverTimeOffsetMs,
+          ),
+        );
+        _pushRoomState(includeVideo: true);
+        _pushAvatars();
+        _pushSpeakingUids();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _sceneReadyTimer?.cancel();
+    _heartbeatTimer?.cancel();
     _voiceController?.removeListener(_onVoiceChanged);
+    _salonVoice.removeListener(_onSalonVoiceChanged);
+    if (_ownsSalonVoice) {
+      _salonVoice.dispose();
+    }
+    _salonNotifier.dispose();
+    _videoProgress.dispose();
+    unawaited(_restoreOrientation());
     unawaited(_cleanupOnExit());
     super.dispose();
   }
 
+  void _onSalonVoiceChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+    _pushSpeakingUids();
+  }
+
+  void _startSceneReadyWatchdog() {
+    _sceneReadyTimer?.cancel();
+    _sceneReadyTimer = Timer(_sceneReadyTimeout, () {
+      if (!mounted || _sceneReady || _bootError != null) return;
+      setState(() {
+        _isBootstrapping = false;
+        _bootErrorCode = 'scene-timeout';
+        _bootError =
+            '3D sahne zamanında açılamadı. Cihaz grafik desteğini veya bağlantıyı kontrol edip tekrar deneyin.';
+      });
+    });
+  }
+
+  void _startHeartbeatTimer() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(SalonLimits.heartbeatInterval, (_) {
+      if (!mounted) return;
+      unawaited(
+        _repository.sendHeartbeat(
+          serverId: widget.serverId,
+          salonId: _salon.id,
+          uid: widget.currentUid,
+          serverTimeOffsetMs: _serverTimeOffsetMs,
+        ),
+      );
+      _evictAnyStaleMembers(_salon);
+    });
+  }
+
+  void _evictAnyStaleMembers(SalonRecord record) {
+    final staleUids = record.staleUidsAt(
+      _serverNowMs(),
+      excludeUid: widget.currentUid,
+    );
+    for (final staleUid in staleUids) {
+      if (!_evictingUids.add(staleUid)) continue;
+      unawaited(
+        _repository
+            .evictStaleMember(
+              serverId: widget.serverId,
+              salonId: record.id,
+              actorUid: widget.currentUid,
+              staleUid: staleUid,
+              serverTimeOffsetMs: _serverTimeOffsetMs,
+            )
+            .whenComplete(() => _evictingUids.remove(staleUid)),
+      );
+    }
+  }
+
+  Future<void> _retryBootstrap() async {
+    _sceneReadyTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    await _salonSub?.cancel();
+    await _avatarsSub?.cancel();
+    await _timeOffsetSub?.cancel();
+    _salonSub = null;
+    _avatarsSub = null;
+    _timeOffsetSub = null;
+    if (!mounted) return;
+    setState(() {
+      _sceneReady = false;
+      _isBootstrapping = true;
+      _bootError = null;
+      _bootErrorCode = null;
+      _loadingStage = 'Salona tekrar bağlanılıyor...';
+    });
+    await _bootstrap();
+  }
+
   Future<void> _bootstrap() async {
     try {
+      if (mounted) {
+        setState(() {
+          _loadingStage = 'Karakter ayrılıyor...';
+          _bootError = null;
+          _bootErrorCode = null;
+        });
+      }
       await _repository.joinSalon(
         serverId: widget.serverId,
         salonId: _salon.id,
         uid: widget.currentUid,
-      );
-      await _repository.registerAvatarDisconnectCleanup(
-        salonId: _salon.id,
-        uid: widget.currentUid,
-      );
-      await _repository.updateMyAvatar(
-        salonId: _salon.id,
-        state: SalonAvatarState(
-          uid: widget.currentUid,
-          x: 0.0,
-          z: 5.8,
-          rotY: 3.1416,
-          animState: 'idle',
-          characterKey: widget.character.key,
-          displayName: widget.displayName,
-        ),
+        characterKey: widget.character.key,
       );
 
-      final entryUri = await _assetServer.start();
+      if (!mounted) return;
+      setState(() {
+        _loadingStage = '3D sinema sahnesi yükleniyor...';
+      });
+
+      final entryUri = await _assetServer.start().timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => throw const SalonOperationException(
+          'Yerel 3D sahne sunucusu başlatılamadı.',
+          code: 'asset-server-timeout',
+        ),
+      );
       if (!mounted) {
         await _assetServer.stop();
         return;
@@ -124,6 +335,16 @@ class _Salon3dPageState extends State<Salon3dPage> {
                 return NavigationDecision.navigate;
               }
               return NavigationDecision.prevent;
+            },
+            onWebResourceError: (error) {
+              if (error.isForMainFrame == true && mounted && !_sceneReady) {
+                _sceneReadyTimer?.cancel();
+                setState(() {
+                  _isBootstrapping = false;
+                  _bootErrorCode = 'webview-error';
+                  _bootError = '3D sahne yüklenemedi (${error.description}).';
+                });
+              }
             },
           ),
         )
@@ -146,23 +367,60 @@ class _Salon3dPageState extends State<Salon3dPage> {
         _isBootstrapping = false;
       });
 
+      _startSceneReadyWatchdog();
       _subscribeStreams();
+      _startHeartbeatTimer();
+      // Never block opening the 3D scene on Realtime Database connectivity.
+      unawaited(_initializeRealtimeAvatar());
     } on SalonOperationException catch (error) {
       if (!mounted) return;
+      _sceneReadyTimer?.cancel();
       setState(() {
         _isBootstrapping = false;
+        _bootErrorCode = error.code;
         _bootError = error.diagnosticMessage;
       });
     } catch (_) {
       if (!mounted) return;
+      _sceneReadyTimer?.cancel();
       setState(() {
         _isBootstrapping = false;
+        _bootErrorCode = 'init-failed';
         _bootError = '3D Sinema Salonu başlatılamadı.';
       });
     }
   }
 
+  Future<void> _initializeRealtimeAvatar() async {
+    try {
+      await _repository.registerAvatarDisconnectCleanup(
+        salonId: _salon.id,
+        uid: widget.currentUid,
+      );
+      await _repository.updateMyAvatar(
+        salonId: _salon.id,
+        state: SalonAvatarState(
+          uid: widget.currentUid,
+          x: 0.0,
+          z: 5.8,
+          rotY: 3.1416,
+          animState: 'idle',
+          characterKey: widget.character.key,
+          displayName: widget.displayName,
+        ),
+      );
+    } catch (_) {}
+  }
+
   void _subscribeStreams() {
+    _timeOffsetSub = _repository.watchServerTimeOffsetMs().listen((offsetMs) {
+      if (!mounted) return;
+      _serverTimeOffsetMs = offsetMs;
+      _evalJs(
+        'window.enanoSalon && window.enanoSalon.setServerTimeOffset($_serverTimeOffsetMs);',
+      );
+    }, onError: (_) {});
+
     _salonSub = _repository
         .watchSalon(serverId: widget.serverId, salonId: _salon.id)
         .listen((record) {
@@ -172,8 +430,31 @@ class _Salon3dPageState extends State<Salon3dPage> {
             unawaited(_exitSalon());
             return;
           }
+
+          final prev = _salon;
+          final nextVideoKey = _buildVideoKey(record);
+          final nonVideoChanged =
+              !listEquals(prev.activeUids, record.activeUids) ||
+              !mapEquals(prev.seatOwners, record.seatOwners) ||
+              !mapEquals(prev.characterOwners, record.characterOwners) ||
+              !mapEquals(prev.memberHeartbeats, record.memberHeartbeats);
+          final videoFieldsChanged = nextVideoKey != _lastVideoKey;
+          final videoTimestampRefreshed =
+              !nonVideoChanged &&
+              record.updatedAt != null &&
+              record.updatedAt != prev.updatedAt;
+          final shouldPushVideo = videoFieldsChanged || videoTimestampRefreshed;
+          if (shouldPushVideo) {
+            _lastVideoKey = nextVideoKey;
+            _videoAnchorMs =
+                record.updatedAt?.millisecondsSinceEpoch ?? _serverNowMs();
+          }
+
           setState(() => _salon = record);
-          _pushRoomState();
+          _salonNotifier.value = record;
+          _pushRoomState(includeVideo: shouldPushVideo);
+          _pushAvatars();
+          _evictAnyStaleMembers(record);
         }, onError: (_) {});
 
     _avatarsSub = _repository.watchAvatars(_salon.id).listen((avatars) {
@@ -193,11 +474,38 @@ class _Salon3dPageState extends State<Salon3dPage> {
       if (decoded is! Map<String, dynamic>) return;
       final type = decoded['type'];
       if (type == 'scene_ready') {
-        _sceneReady = true;
+        _sceneReadyTimer?.cancel();
+        if (mounted && !_sceneReady) {
+          setState(() {
+            _sceneReady = true;
+            _bootError = null;
+            _bootErrorCode = null;
+          });
+        } else {
+          _sceneReady = true;
+        }
         _pushSelfIdentity();
-        _pushRoomState();
+        _evalJs(
+          'window.enanoSalon && window.enanoSalon.setServerTimeOffset($_serverTimeOffsetMs);',
+        );
+        _evalJs('window.enanoSalon && window.enanoSalon.setMuted($_isLocalMuted);');
+        _pushRoomState(includeVideo: true);
         _pushAvatars();
         _pushSpeakingUids();
+      } else if (type == 'scene_error') {
+        _sceneReadyTimer?.cancel();
+        final detail = decoded['message'] is String
+            ? (decoded['message'] as String).trim()
+            : '';
+        if (mounted && !_sceneReady) {
+          setState(() {
+            _isBootstrapping = false;
+            _bootErrorCode = 'scene-error';
+            _bootError = detail.isNotEmpty
+                ? '3D sahne hatası: $detail'
+                : '3D sahne başlatılırken bir hata oluştu.';
+          });
+        }
       } else if (type == 'avatar_state') {
         final x = decoded['x'];
         final z = decoded['z'];
@@ -230,6 +538,20 @@ class _Salon3dPageState extends State<Salon3dPage> {
         unawaited(_standSeat());
       } else if (type == 'open_screen_controls') {
         unawaited(_openCinemaControls());
+      } else if (type == 'video_progress') {
+        final pos = decoded['positionSec'];
+        final dur = decoded['durationSec'];
+        if (pos is num && dur is num) {
+          _videoProgress.value = _CinemaProgress(
+            positionSec: pos.toDouble().clamp(0.0, 86400.0),
+            durationSec: dur.toDouble().clamp(0.0, 86400.0),
+          );
+        }
+      } else if (type == 'video_error') {
+        final msg = decoded['message'];
+        if (msg is String && msg.trim().isNotEmpty) {
+          _showNotice(msg.trim());
+        }
       }
     } catch (_) {}
   }
@@ -250,36 +572,103 @@ class _Salon3dPageState extends State<Salon3dPage> {
     _evalJs('window.enanoSalon && window.enanoSalon.initSelf($payload);');
   }
 
-  void _pushRoomState() {
-    final payload = jsonEncode(<String, Object?>{
+  void _pushRoomState({bool includeVideo = false}) {
+    final map = <String, Object?>{
       'seatOwners': _salon.seatOwners,
-      'video': <String, Object?>{
+      'characterOwners': _salon.characterOwners,
+    };
+    if (includeVideo) {
+      map['video'] = <String, Object?>{
         'videoId': _salon.videoId,
         'isPlaying': _salon.isPlaying,
         'positionSec': _salon.positionSec,
-        'updatedAtMs': _salon.updatedAt?.millisecondsSinceEpoch ?? 0,
-      },
-    });
+        'updatedAtMs': _videoAnchorMs,
+      };
+    }
+    final payload = jsonEncode(map);
     _evalJs('window.enanoSalon && window.enanoSalon.updateRoomState($payload);');
   }
 
   void _pushAvatars() {
-    final payload = jsonEncode(
-      _latestAvatars.map((a) => a.toJsonForBridge()).toList(growable: false),
-    );
+    final mergedByUid = <String, Map<String, Object?>>{};
+    for (final avatar in _latestAvatars) {
+      final assignedChar = _salon.characterKeyForUid(avatar.uid);
+      final map = avatar.toJsonForBridge();
+      if (assignedChar != null) {
+        map['characterKey'] = assignedChar;
+      }
+      final knownName = widget.memberNames[avatar.uid]?.trim();
+      if (knownName != null && knownName.isNotEmpty) {
+        map['displayName'] = knownName;
+      }
+      mergedByUid[avatar.uid] = map;
+    }
+
+    // Fallback: display seated players from Firestore even if RTDB is unavailable.
+    for (var i = 0; i < SalonLimits.seatCount; i++) {
+      final uid = _salon.seatOwner(i);
+      if (uid == null || uid == widget.currentUid) continue;
+      if (mergedByUid.containsKey(uid)) continue;
+      final assignedChar =
+          _salon.characterKeyForUid(uid) ?? SalonCharacterCatalog.options[i].key;
+      final label = widget.memberNames[uid]?.trim().isNotEmpty == true
+          ? widget.memberNames[uid]!.trim()
+          : 'Oyuncu';
+      mergedByUid[uid] = <String, Object?>{
+        'uid': uid,
+        'displayName': label,
+        'characterKey': assignedChar,
+        'seatIndex': i,
+        'animState': 'sit',
+        'useSeatAnchor': true,
+      };
+    }
+
+    final payload = jsonEncode(mergedByUid.values.toList(growable: false));
     _evalJs('window.enanoSalon && window.enanoSalon.updateAvatars($payload);');
   }
 
   void _pushSpeakingUids() {
-    final participants =
-        _voiceController?.activeParticipants ?? const [];
-    final speaking = participants
-        .where((p) => p.isSpeaking)
-        .map((p) => p.uid)
-        .toList(growable: false);
-    final payload = jsonEncode(speaking);
+    final speaking = <String>{..._salonVoice.speakingUids};
+    final serverParticipants = _voiceController?.activeParticipants ?? const [];
+    for (final p in serverParticipants) {
+      if (p.isSpeaking) {
+        speaking.add(p.uid);
+      }
+    }
+    final payload = jsonEncode(speaking.toList(growable: false));
     _evalJs(
       'window.enanoSalon && window.enanoSalon.updateSpeakingUids($payload);',
+    );
+  }
+
+  Future<void> _toggleSalonMic() async {
+    final callCtrl = CallScope.maybeOf(context);
+    if (callCtrl != null && callCtrl.hasCall) {
+      _showNotice('Aktif bir 1-1 aramanız varken salon mikrofonu açılamaz.');
+      return;
+    }
+    if (!_salonVoice.isJoined &&
+        _voiceController != null &&
+        _voiceController!.isInRoom) {
+      await _voiceController!.leaveRoom();
+    }
+    final ok = await _salonVoice.toggleMicrophone();
+    if (!mounted) return;
+    if (!ok && _salonVoice.lastError != null) {
+      _showNotice(_salonVoice.lastError!);
+    }
+  }
+
+  void _toggleLocalMute() {
+    setState(() => _isLocalMuted = !_isLocalMuted);
+    _evalJs('window.enanoSalon && window.enanoSalon.setMuted($_isLocalMuted);');
+  }
+
+  void _toggleFocusMode() {
+    setState(() => _isFocusMode = !_isFocusMode);
+    _evalJs(
+      'window.enanoSalon && window.enanoSalon.setFocusMode($_isFocusMode);',
     );
   }
 
@@ -310,6 +699,28 @@ class _Salon3dPageState extends State<Salon3dPage> {
     }
   }
 
+  Future<void> _seekVideo(double seconds) async {
+    if (!_salon.hasVideo) return;
+    final dur = _videoProgress.value.durationSec;
+    final maxSec = dur > 0 ? dur : 86400.0;
+    final target = seconds.clamp(0.0, maxSec);
+    _videoAnchorMs = _serverNowMs();
+    _videoProgress.value = _CinemaProgress(
+      positionSec: target,
+      durationSec: dur,
+    );
+    _evalJs(
+      'window.enanoSalon && window.enanoSalon.seekTo(${target.toStringAsFixed(2)});',
+    );
+    await _repository.updateCinemaPlayback(
+      serverId: widget.serverId,
+      salonId: _salon.id,
+      videoId: _salon.videoId,
+      isPlaying: _salon.isPlaying,
+      positionSec: target,
+    );
+  }
+
   Future<void> _openCinemaControls() async {
     if (!mounted) return;
     if (!widget.canManageVideo) {
@@ -325,8 +736,14 @@ class _Salon3dPageState extends State<Salon3dPage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => _CinemaOwnerControlsSheet(
-        salon: _salon,
+        salonListenable: _salonNotifier,
+        progressListenable: _videoProgress,
         onSaveUrl: (videoId) async {
+          _videoAnchorMs = _serverNowMs();
+          _videoProgress.value = const _CinemaProgress(
+            positionSec: 0,
+            durationSec: 0,
+          );
           await _repository.updateCinemaPlayback(
             serverId: widget.serverId,
             salonId: _salon.id,
@@ -337,11 +754,10 @@ class _Salon3dPageState extends State<Salon3dPage> {
         },
         onTogglePlayPause: () async {
           if (!_salon.hasVideo) return;
-          final elapsed = _salon.isPlaying && _salon.updatedAt != null
-              ? DateTime.now().difference(_salon.updatedAt!).inMilliseconds /
-                    1000.0
-              : 0.0;
-          final currentPos = (_salon.positionSec + elapsed).clamp(0.0, 86400.0);
+          final currentPos = _videoProgress.value.positionSec > 0
+              ? _videoProgress.value.positionSec
+              : _estimatedVideoPosition(_salon);
+          _videoAnchorMs = _serverNowMs();
           await _repository.updateCinemaPlayback(
             serverId: widget.serverId,
             salonId: _salon.id,
@@ -352,6 +768,12 @@ class _Salon3dPageState extends State<Salon3dPage> {
         },
         onRestart: () async {
           if (!_salon.hasVideo) return;
+          _videoAnchorMs = _serverNowMs();
+          _videoProgress.value = _CinemaProgress(
+            positionSec: 0,
+            durationSec: _videoProgress.value.durationSec,
+          );
+          _evalJs('window.enanoSalon && window.enanoSalon.seekTo(0);');
           await _repository.updateCinemaPlayback(
             serverId: widget.serverId,
             salonId: _salon.id,
@@ -360,7 +782,13 @@ class _Salon3dPageState extends State<Salon3dPage> {
             positionSec: 0,
           );
         },
+        onSeek: _seekVideo,
         onClear: () async {
+          _videoAnchorMs = _serverNowMs();
+          _videoProgress.value = const _CinemaProgress(
+            positionSec: 0,
+            durationSec: 0,
+          );
           await _repository.updateCinemaPlayback(
             serverId: widget.serverId,
             salonId: _salon.id,
@@ -376,32 +804,37 @@ class _Salon3dPageState extends State<Salon3dPage> {
   Future<void> _cleanupOnExit() async {
     if (_hasLeftCleanup) return;
     _hasLeftCleanup = true;
-    await _salonSub?.cancel();
-    await _avatarsSub?.cancel();
+    _sceneReadyTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    unawaited(_salonSub?.cancel());
+    unawaited(_avatarsSub?.cancel());
+    unawaited(_timeOffsetSub?.cancel());
     _salonSub = null;
     _avatarsSub = null;
-    try {
-      await _repository.removeMyAvatar(
-        salonId: _salon.id,
-        uid: widget.currentUid,
-      );
-    } catch (_) {}
-    try {
-      await _repository.leaveSalon(
-        serverId: widget.serverId,
-        salonId: _salon.id,
-        uid: widget.currentUid,
-      );
-    } catch (_) {}
-    await _assetServer.stop();
+    _timeOffsetSub = null;
+    await Future.wait<void>(<Future<void>>[
+      _salonVoice.leave().catchError((_) {}),
+      _repository
+          .removeMyAvatar(salonId: _salon.id, uid: widget.currentUid)
+          .catchError((_) {}),
+      _repository
+          .leaveSalon(
+            serverId: widget.serverId,
+            salonId: _salon.id,
+            uid: widget.currentUid,
+          )
+          .catchError((_) {}),
+      _assetServer.stop().catchError((_) {}),
+    ]).timeout(const Duration(seconds: 4), onTimeout: () => const <void>[]);
   }
 
-  Future<void> _exitSalon() async {
-    await _cleanupOnExit();
+  Future<void> _exitSalon({String? result}) async {
+    await _restoreOrientation();
+    unawaited(_cleanupOnExit());
     if (!mounted) return;
     final nav = Navigator.of(context);
     if (nav.canPop()) {
-      nav.pop();
+      nav.pop<String?>(result);
     }
   }
 
@@ -421,11 +854,19 @@ class _Salon3dPageState extends State<Salon3dPage> {
 
   @override
   Widget build(BuildContext context) {
+    final showLoader = _bootError == null && (_isBootstrapping || !_sceneReady);
+    final isMicActive = _salonVoice.isMicActive;
+    final isSpeaking = _salonVoice.isLocalSpeaking;
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
-          unawaited(_exitSalon());
+          if (_isFocusMode) {
+            _toggleFocusMode();
+          } else {
+            unawaited(_exitSalon());
+          }
         }
       },
       child: Theme(
@@ -435,211 +876,296 @@ class _Salon3dPageState extends State<Salon3dPage> {
           body: Stack(
             fit: StackFit.expand,
             children: [
-              if (_bootError != null)
-                Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.error_outline_rounded,
-                          size: 46,
-                          color: Color(0xFFFF718A),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          _bootError!,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Color(0xFFF4F5FF),
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        FilledButton(
-                          onPressed: () => unawaited(_exitSalon()),
-                          child: const Text('Geri Dön'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              else if (_isBootstrapping || _webController == null)
-                const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(color: PremiumTheme.cyan),
-                      SizedBox(height: 14),
-                      Text(
-                        '3D Sinema Salonu hazırlanıyor...',
-                        style: TextStyle(
-                          color: Color(0xFFE6E9F8),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
+              if (_webController != null && _bootError == null)
                 WebViewWidget(controller: _webController!),
 
-              // Minimal Top Overlay Bar
+              if (showLoader)
+                IgnorePointer(
+                  ignoring: false,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment(0, -0.15),
+                        radius: 1.1,
+                        colors: [Color(0xFF141A3B), Color(0xFF070916)],
+                      ),
+                    ),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 56,
+                              height: 56,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: const Color(0x2855E6E0),
+                                border: Border.all(
+                                  color: widget.character.accentColor
+                                      .withValues(alpha: 0.72),
+                                ),
+                              ),
+                              child: const CircularProgressIndicator(
+                                strokeWidth: 2.8,
+                                color: PremiumTheme.cyan,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              _loadingStage,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Color(0xFFF4F5FF),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              '${widget.character.label} ile yatay oyun moduna geçiliyor',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: PremiumTheme.mutedText,
+                                fontSize: 12.2,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              if (_bootError != null)
+                ColoredBox(
+                  color: const Color(0xFF070916),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              size: 42,
+                              color: Color(0xFFFF718A),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              _bootError!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Color(0xFFF4F5FF),
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                if (_bootErrorCode == 'character-taken')
+                                  FilledButton.icon(
+                                    key: const Key(
+                                      'salon-change-character-button',
+                                    ),
+                                    onPressed: () => unawaited(
+                                      _exitSalon(result: 'change_character'),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.switch_account_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Karakter Değiştir'),
+                                  )
+                                else
+                                  FilledButton.icon(
+                                    onPressed: () =>
+                                        unawaited(_retryBootstrap()),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Tekrar Dene'),
+                                  ),
+                                OutlinedButton(
+                                  onPressed: () => unawaited(_exitSalon()),
+                                  child: const Text('Geri Dön'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Compact Landscape Game Top HUD Bar
               SafeArea(
                 child: Align(
                   alignment: Alignment.topCenter,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                    child: Row(
-                      children: [
-                        EnanoPressable(
-                          child: Material(
-                            color: const Color(0xD90D1126),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              side: const BorderSide(color: Color(0x38FFFFFF)),
-                            ),
-                            child: InkWell(
-                              key: const Key('salon-exit-button'),
-                              borderRadius: BorderRadius.circular(14),
-                              onTap: () => unawaited(_exitSalon()),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 9,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.arrow_back_rounded,
-                                      size: 18,
-                                      color: Color(0xFFF4F5FF),
-                                    ),
-                                    SizedBox(width: 6),
-                                    Text(
-                                      'Çık',
-                                      style: TextStyle(
-                                        color: Color(0xFFF4F5FF),
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: _isFocusMode
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              _HudActionPill(
+                                key: const Key('salon-exit-focus-button'),
+                                icon: Icons.fullscreen_exit_rounded,
+                                label: 'Odaktan Çık',
+                                accentColor: PremiumTheme.cyan,
+                                onTap: _toggleFocusMode,
                               ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xCC0D1126),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: const Color(0x33FFFFFF),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              _HudActionPill(
+                                key: const Key('salon-exit-button'),
+                                icon: Icons.arrow_back_rounded,
+                                label: 'Çık',
+                                onTap: () => unawaited(_exitSalon()),
                               ),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.movie_creation_outlined,
-                                  size: 16,
-                                  color: PremiumTheme.cyan,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _salon.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Color(0xFFF4F5FF),
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Container(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2,
+                                    horizontal: 10,
+                                    vertical: 6,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0x2855E6E0),
-                                    borderRadius: BorderRadius.circular(8),
+                                    color: const Color(0xBD0D1126),
+                                    borderRadius: BorderRadius.circular(12),
                                     border: Border.all(
-                                      color: const Color(0x5555E6E0),
+                                      color: const Color(0x33FFFFFF),
                                     ),
-                                  ),
-                                  child: Text(
-                                    '${_salon.occupancy}/${SalonLimits.maxOccupancy}',
-                                    style: const TextStyle(
-                                      color: PremiumTheme.cyan,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (widget.canManageVideo) ...[
-                          const SizedBox(width: 10),
-                          EnanoPressable(
-                            child: Material(
-                              color: const Color(0xD90D1126),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                side: BorderSide(
-                                  color: PremiumTheme.cyan.withValues(alpha: 0.55),
-                                ),
-                              ),
-                              child: InkWell(
-                                key: const Key('salon-video-controls-button'),
-                                borderRadius: BorderRadius.circular(14),
-                                onTap: () => unawaited(_openCinemaControls()),
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: 11,
-                                    vertical: 9,
                                   ),
                                   child: Row(
-                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
-                                        Icons.smart_display_rounded,
-                                        size: 18,
+                                      const Icon(
+                                        Icons.movie_creation_outlined,
+                                        size: 15,
                                         color: PremiumTheme.cyan,
                                       ),
-                                      SizedBox(width: 6),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          _salon.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFFF4F5FF),
+                                            fontSize: 12.8,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x2855E6E0),
+                                          borderRadius: BorderRadius.circular(7),
+                                          border: Border.all(
+                                            color: const Color(0x5555E6E0),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '${_salon.occupancy}/${SalonLimits.maxOccupancy}',
+                                          style: const TextStyle(
+                                            color: PremiumTheme.cyan,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
+                                          color: widget.character.accentColor,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
                                       Text(
-                                        'Video',
-                                        style: TextStyle(
-                                          color: Color(0xFFF4F5FF),
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
+                                        widget.character.label,
+                                        style: const TextStyle(
+                                          color: Color(0xFFE6E9F8),
+                                          fontSize: 11.2,
+                                          fontWeight: FontWeight.w600,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
-                            ),
+                              const SizedBox(width: 6),
+                              _HudIconButton(
+                                key: const Key('salon-mic-toggle-button'),
+                                icon: isMicActive
+                                    ? Icons.mic_rounded
+                                    : Icons.mic_off_rounded,
+                                tooltip: isMicActive
+                                    ? 'Mikrofonu kapat'
+                                    : 'Mikrofonu aç',
+                                active: isMicActive,
+                                glowing: isSpeaking,
+                                busy: _salonVoice.isBusy,
+                                onTap: () => unawaited(_toggleSalonMic()),
+                              ),
+                              if (_salon.hasVideo) ...[
+                                const SizedBox(width: 6),
+                                _HudIconButton(
+                                  key: const Key('salon-mute-video-button'),
+                                  icon: _isLocalMuted
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  tooltip: _isLocalMuted
+                                      ? 'Video sesini aç'
+                                      : 'Video sesini kapat',
+                                  active: _isLocalMuted,
+                                  activeColor: const Color(0xFFFF9F43),
+                                  onTap: _toggleLocalMute,
+                                ),
+                              ],
+                              if (_sceneReady) ...[
+                                const SizedBox(width: 6),
+                                _HudIconButton(
+                                  key: const Key('salon-focus-mode-button'),
+                                  icon: Icons.fullscreen_rounded,
+                                  tooltip: 'Odak modu',
+                                  onTap: _toggleFocusMode,
+                                ),
+                              ],
+                              if (widget.canManageVideo) ...[
+                                const SizedBox(width: 6),
+                                _HudActionPill(
+                                  key: const Key('salon-video-controls-button'),
+                                  icon: Icons.smart_display_rounded,
+                                  label: 'Video',
+                                  accentColor: PremiumTheme.cyan,
+                                  borderColor: PremiumTheme.cyan.withValues(
+                                    alpha: 0.55,
+                                  ),
+                                  onTap: () => unawaited(_openCinemaControls()),
+                                ),
+                              ],
+                            ],
                           ),
-                        ],
-                      ],
-                    ),
                   ),
                 ),
               ),
@@ -651,19 +1177,150 @@ class _Salon3dPageState extends State<Salon3dPage> {
   }
 }
 
+class _HudActionPill extends StatelessWidget {
+  const _HudActionPill({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.accentColor = const Color(0xFFF4F5FF),
+    this.borderColor = const Color(0x38FFFFFF),
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color accentColor;
+  final Color borderColor;
+
+  @override
+  Widget build(BuildContext context) => EnanoPressable(
+    child: Material(
+      color: const Color(0xC90D1126),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: borderColor),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: accentColor),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Color(0xFFF4F5FF),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _HudIconButton extends StatelessWidget {
+  const _HudIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.active = false,
+    this.glowing = false,
+    this.busy = false,
+    this.activeColor = PremiumTheme.cyan,
+    super.key,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool active;
+  final bool glowing;
+  final bool busy;
+  final Color activeColor;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: EnanoPressable(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        decoration: BoxDecoration(
+          color: active
+              ? activeColor.withValues(alpha: 0.22)
+              : const Color(0xC90D1126),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: glowing
+                ? activeColor
+                : active
+                ? activeColor.withValues(alpha: 0.72)
+                : const Color(0x38FFFFFF),
+            width: glowing ? 1.6 : 1,
+          ),
+          boxShadow: glowing
+              ? [
+                  BoxShadow(
+                    color: activeColor.withValues(alpha: 0.45),
+                    blurRadius: 12,
+                  ),
+                ]
+              : const [],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: busy ? null : onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(7.5),
+              child: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: PremiumTheme.cyan,
+                      ),
+                    )
+                  : Icon(
+                      icon,
+                      size: 16.5,
+                      color: active ? activeColor : const Color(0xFFF4F5FF),
+                    ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _CinemaOwnerControlsSheet extends StatefulWidget {
   const _CinemaOwnerControlsSheet({
-    required this.salon,
+    required this.salonListenable,
+    required this.progressListenable,
     required this.onSaveUrl,
     required this.onTogglePlayPause,
     required this.onRestart,
+    required this.onSeek,
     required this.onClear,
   });
 
-  final SalonRecord salon;
+  final ValueListenable<SalonRecord> salonListenable;
+  final ValueListenable<_CinemaProgress> progressListenable;
   final Future<void> Function(String videoId) onSaveUrl;
   final Future<void> Function() onTogglePlayPause;
   final Future<void> Function() onRestart;
+  final Future<void> Function(double seconds) onSeek;
   final Future<void> Function() onClear;
 
   @override
@@ -674,15 +1331,15 @@ class _CinemaOwnerControlsSheet extends StatefulWidget {
 class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
   late final TextEditingController _urlController;
   bool _isBusy = false;
+  double? _dragPositionSec;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    final salon = widget.salonListenable.value;
     _urlController = TextEditingController(
-      text: widget.salon.hasVideo
-          ? 'https://youtu.be/${widget.salon.videoId}'
-          : '',
+      text: salon.hasVideo ? 'https://youtu.be/${salon.videoId}' : '',
     );
   }
 
@@ -690,6 +1347,21 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
   void dispose() {
     _urlController.dispose();
     super.dispose();
+  }
+
+  String _formatClock(double rawSeconds) {
+    final total = rawSeconds.isFinite && rawSeconds > 0
+        ? rawSeconds.floor()
+        : 0;
+    final hours = total ~/ 3600;
+    final mins = (total % 3600) ~/ 60;
+    final secs = total % 60;
+    final mm = mins.toString().padLeft(2, '0');
+    final ss = secs.toString().padLeft(2, '0');
+    if (hours > 0) {
+      return '$hours:$mm:$ss';
+    }
+    return '$mm:$ss';
   }
 
   Future<void> _openVideo() async {
@@ -719,7 +1391,10 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
     }
   }
 
-  Future<void> _runAction(Future<void> Function() action) async {
+  Future<void> _runAction(
+    Future<void> Function() action, {
+    bool closeAfter = false,
+  }) async {
     if (_isBusy) return;
     setState(() {
       _isBusy = true;
@@ -728,7 +1403,11 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
     try {
       await action();
       if (!mounted) return;
-      Navigator.of(context).pop();
+      if (closeAfter) {
+        Navigator.of(context).pop();
+      } else {
+        setState(() => _isBusy = false);
+      }
     } on SalonOperationException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -741,123 +1420,257 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final hasVideo = widget.salon.hasVideo;
 
     return Theme(
       data: PremiumTheme.darkTheme,
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(18, 10, 18, 18 + bottomInset),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: const Color(0x40FFFFFF),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const Text(
-                'Sinema Perdesi Kontrolü',
-                style: TextStyle(
-                  color: Color(0xFFF4F5FF),
-                  fontSize: 17.5,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'YouTube bağlantısı açtığında tüm salondaki izleyicilerde senkronize oynatılır.',
-                style: TextStyle(color: PremiumTheme.mutedText, fontSize: 12.5),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const Key('cinema-youtube-url-input'),
-                controller: _urlController,
-                enabled: !_isBusy,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'YouTube bağlantısı',
-                  hintText: 'https://youtu.be/...',
-                ),
-                onSubmitted: (_) => unawaited(_openVideo()),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  _error!,
-                  style: const TextStyle(
-                    color: Color(0xFFFF8AA1),
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              PremiumGradientButton(
-                onPressed: _isBusy ? null : () => unawaited(_openVideo()),
-                child: const Text('Aç'),
-              ),
-              if (hasVideo) ...[
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _isBusy
-                            ? null
-                            : () => unawaited(_runAction(widget.onTogglePlayPause)),
-                        icon: Icon(
-                          widget.salon.isPlaying
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                        ),
-                        label: Text(
-                          widget.salon.isPlaying ? 'Duraklat' : 'Oynat',
-                        ),
+        child: ValueListenableBuilder<SalonRecord>(
+          valueListenable: widget.salonListenable,
+          builder: (context, salon, _) {
+            final hasVideo = salon.hasVideo;
+            return SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(18, 10, 18, 18 + bottomInset),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0x40FFFFFF),
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _isBusy
-                            ? null
-                            : () => unawaited(_runAction(widget.onRestart)),
-                        icon: const Icon(Icons.replay_rounded),
-                        label: const Text('Başa Sar'),
+                  ),
+                  const Text(
+                    'Sinema Perdesi Kontrolü',
+                    style: TextStyle(
+                      color: Color(0xFFF4F5FF),
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'YouTube bağlantısı açtığında tüm salondaki izleyicilerde senkronize oynatılır.',
+                    style: TextStyle(
+                      color: PremiumTheme.mutedText,
+                      fontSize: 12,
+                    ),
+                  ),
+                  if (hasVideo) ...[
+                    const SizedBox(height: 12),
+                    ValueListenableBuilder<_CinemaProgress>(
+                      valueListenable: widget.progressListenable,
+                      builder: (context, progress, _) {
+                        final duration = progress.durationSec > 0
+                            ? progress.durationSec
+                            : 0.0;
+                        final currentPos =
+                            _dragPositionSec ?? progress.positionSec;
+                        final clampedVal = duration > 0
+                            ? currentPos.clamp(0.0, duration)
+                            : 0.0;
+                        return Container(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF191F3D),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: const Color(0x28FFFFFF),
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    _formatClock(currentPos),
+                                    style: const TextStyle(
+                                      color: PremiumTheme.cyan,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    duration > 0
+                                        ? _formatClock(duration)
+                                        : '--:--',
+                                    style: const TextStyle(
+                                      color: PremiumTheme.mutedText,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  activeTrackColor: PremiumTheme.cyan,
+                                  inactiveTrackColor: const Color(0x33FFFFFF),
+                                  thumbColor: PremiumTheme.cyan,
+                                  trackHeight: 3.5,
+                                  overlayColor: const Color(0x2855E6E0),
+                                ),
+                                child: Slider(
+                                  value: clampedVal,
+                                  min: 0,
+                                  max: duration > 0 ? duration : 1,
+                                  onChanged: duration > 0 && !_isBusy
+                                      ? (val) => setState(
+                                          () => _dragPositionSec = val,
+                                        )
+                                      : null,
+                                  onChangeEnd: duration > 0 && !_isBusy
+                                      ? (val) {
+                                          setState(
+                                            () => _dragPositionSec = null,
+                                          );
+                                          unawaited(
+                                            _runAction(
+                                              () => widget.onSeek(val),
+                                            ),
+                                          );
+                                        }
+                                      : null,
+                                ),
+                              ),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(
+                                              () => widget.onSeek(
+                                                (progress.positionSec - 10)
+                                                    .clamp(0.0, 86400.0),
+                                              ),
+                                            ),
+                                          ),
+                                    icon: const Icon(
+                                      Icons.replay_10_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('-10 sn'),
+                                  ),
+                                  FilledButton.icon(
+                                    onPressed: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(
+                                              widget.onTogglePlayPause,
+                                            ),
+                                          ),
+                                    icon: Icon(
+                                      salon.isPlaying
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 19,
+                                    ),
+                                    label: Text(
+                                      salon.isPlaying ? 'Duraklat' : 'Oynat',
+                                    ),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(
+                                              () => widget.onSeek(
+                                                progress.positionSec + 10,
+                                              ),
+                                            ),
+                                          ),
+                                    icon: const Icon(
+                                      Icons.forward_10_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('+10 sn'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(widget.onRestart),
+                                          ),
+                                    icon: const Icon(
+                                      Icons.replay_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Başa Sar'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('cinema-youtube-url-input'),
+                    controller: _urlController,
+                    enabled: !_isBusy,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'YouTube bağlantısı',
+                      hintText: 'https://youtu.be/...',
+                    ),
+                    onSubmitted: (_) => unawaited(_openVideo()),
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _error!,
+                      style: const TextStyle(
+                        color: Color(0xFFFF8AA1),
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                TextButton.icon(
-                  onPressed: _isBusy
-                      ? null
-                      : () => unawaited(_runAction(widget.onClear)),
-                  icon: const Icon(
-                    Icons.clear_rounded,
-                    color: Color(0xFFFF718A),
+                  const SizedBox(height: 12),
+                  PremiumGradientButton(
+                    onPressed: _isBusy ? null : () => unawaited(_openVideo()),
+                    child: const Text('Aç'),
                   ),
-                  label: const Text(
-                    'Videoyu Temizle',
-                    style: TextStyle(color: Color(0xFFFF718A)),
+                  if (hasVideo) ...[
+                    const SizedBox(height: 6),
+                    TextButton.icon(
+                      onPressed: _isBusy
+                          ? null
+                          : () => unawaited(
+                              _runAction(widget.onClear, closeAfter: true),
+                            ),
+                      icon: const Icon(
+                        Icons.clear_rounded,
+                        color: Color(0xFFFF718A),
+                      ),
+                      label: const Text(
+                        'Videoyu Temizle',
+                        style: TextStyle(color: Color(0xFFFF718A)),
+                      ),
+                    ),
+                  ],
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Kapat'),
                   ),
-                ),
-              ],
-              const SizedBox(height: 4),
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Kapat'),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
