@@ -494,6 +494,7 @@ void main() {
       await tester.ensureVisible(find.byKey(const Key('server-delete-button')));
       await tester.tap(find.byKey(const Key('server-delete-button')));
       await tester.pumpAndSettle();
+      // Confirmation is a separate AlertDialog route with a unique key.
       await tester.tap(find.byKey(const Key('server-delete-confirm-button')));
       await tester.pumpAndSettle();
 

@@ -343,7 +343,14 @@ void main() {
       ]);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('incoming-call-accept')));
+      // Tap the InkWell surface inside the keyed button Column (its center
+      // falls in the gap between circle and label).
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('incoming-call-accept')),
+          matching: find.byType(InkWell),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('call-switch-from-voice-dialog')), findsOneWidget);
 

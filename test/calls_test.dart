@@ -320,7 +320,14 @@ void main() {
     expect(find.text('Cevapla'), findsOneWidget);
     expect(find.text('Reddet'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('incoming-call-accept')));
+    // The key lives on the button Column whose center falls between the
+    // circle and label; tap the InkWell surface inside it instead.
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('incoming-call-accept')),
+        matching: find.byType(InkWell),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('call-tablet-peer-card')), findsOneWidget);

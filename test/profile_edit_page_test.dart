@@ -260,6 +260,11 @@ void main() {
     expect(find.byType(ProfileImageCropPage), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('profile-crop-confirm-button')));
+    // RepaintBoundary.toImage completes on the real event loop, which
+    // testWidgets pauses; runAsync lets the capture finish and pop.
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
     await tester.pumpAndSettle();
     expect(media.uploadedPhotos.length, 1);
     expect(media.uploadedPhotos.single.extension, 'png');

@@ -2137,7 +2137,14 @@ class _ServerSettingsSheetState extends State<_ServerSettingsSheet> {
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: const Color(0x70FF4F7A)),
                     ),
-                    child: ListTile(
+                    // Transparent Material between the colored DecoratedBox
+                    // and the ListTile: without it the tile's InkWell
+                    // splash paints on the sheet Material underneath the
+                    // DecoratedBox background (hidden splash + framework
+                    // assertion in tests).
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: ListTile(
                       key: const Key('server-delete-button'),
                       leading: const Icon(
                         Icons.delete_forever_rounded,
@@ -2160,6 +2167,7 @@ class _ServerSettingsSheetState extends State<_ServerSettingsSheet> {
                       onTap: _isSaving
                           ? null
                           : () => unawaited(_confirmDeleteServer()),
+                      ),
                     ),
                   ),
                 ],

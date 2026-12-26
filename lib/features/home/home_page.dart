@@ -233,8 +233,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           (threads) {
             if (!mounted) return;
             for (final preview in threads) {
+              // Clear the optimistic hide once the server snapshot carries
+              // a hiddenAt entry for this user: either the hide write has
+              // landed, or a newer message arrived after hiddenAt (then
+              // isHiddenFor is false and the thread must reappear). The
+              // previous condition required isHiddenFor == true, which
+              // kept the optimistic entry forever after a new message.
               if (_optimisticallyHiddenPeerUids.contains(preview.peerUid) &&
-                  preview.thread.isHiddenFor(widget.uid)) {
+                  preview.thread.hiddenAt.containsKey(widget.uid)) {
                 _optimisticallyHiddenPeerUids.remove(preview.peerUid);
               }
             }

@@ -1135,14 +1135,15 @@ class _LargeDecisionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
+    // The key stays on the Column (single match for finders). Taps must
+    // target the InkWell surface instead: the Column's center falls in the
+    // gap between the circle and the label, so tests tap the descendant
+    // InkWell. Duplicating the key on Material made finders match twice.
+    key: key,
     mainAxisSize: MainAxisSize.min,
     children: [
       EnanoPressable(
         child: Material(
-          // The key must live on the tappable surface: on the Column its
-          // center falls in the gap between the circle and the label, so
-          // taps (and finders using the widget center) miss the InkWell.
-          key: key,
           color: color,
           shape: const CircleBorder(),
           child: InkWell(

@@ -376,6 +376,11 @@ void main() {
       // Avatar picker opens the crop page; confirm to upload the cropped PNG.
       expect(find.byKey(const Key('profile-image-crop-page')), findsOneWidget);
       await tester.tap(find.byKey(const Key('profile-crop-confirm-button')));
+      // RepaintBoundary.toImage completes on the real event loop, which
+      // testWidgets pauses; runAsync lets the capture finish and pop.
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
       await tester.pumpAndSettle();
 
       // Upload custom banner.
@@ -389,6 +394,9 @@ void main() {
       // Banner picker also opens the crop page; confirm to upload.
       expect(find.byKey(const Key('profile-image-crop-page')), findsOneWidget);
       await tester.tap(find.byKey(const Key('profile-crop-confirm-button')));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
       await tester.pumpAndSettle();
 
       expect(media.uploadedFolders, [
