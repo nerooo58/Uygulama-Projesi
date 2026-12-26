@@ -1773,7 +1773,7 @@ class _SalonActivityLogPanel extends StatelessWidget {
     ),
     SalonLogEventType.videoOpen => (
       Icons.smart_display_rounded,
-      PremiumTheme.violet,
+      const Color(0xFFB45DFF),
     ),
     SalonLogEventType.videoPlay => (
       Icons.play_arrow_rounded,
