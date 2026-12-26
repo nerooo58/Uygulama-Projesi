@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Serves `assets/salon3d/` over an ephemeral loopback HTTP server (`127.0.0.1`)

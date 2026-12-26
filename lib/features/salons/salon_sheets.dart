@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/premium_theme.dart';
 import 'salon_model.dart';
+import 'salon_repository.dart';
 
 Future<SalonRecord?> showCreateSalonSheet({
   required BuildContext context,
