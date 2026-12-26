@@ -864,17 +864,22 @@ service cloud.firestore {
             (
               memberUid == request.auth.uid
               && (
-                memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
+                !existsAfter(/databases/$(database)/documents/servers/$(serverId))
+                || memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
                 || (
-                  getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid != request.auth.uid
+                  existsAfter(/databases/$(database)/documents/servers/$(serverId))
+                  && getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid != request.auth.uid
                   && exists(/databases/$(database)/documents/servers/$(serverId)/members/$(getAfter(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid))
                 )
-                || !existsAfter(/databases/$(database)/documents/servers/$(serverId))
               )
             )
             || (
               memberUid != get(/databases/$(database)/documents/servers/$(serverId)).data.ownerUid
               && hasServerPermission(serverId, 'manageMembers')
+            )
+            || (
+              isServerOwner(serverId, request.auth.uid)
+              && !existsAfter(/databases/$(database)/documents/servers/$(serverId))
             )
           );
       }
@@ -995,10 +1000,7 @@ service cloud.firestore {
                 && request.resource.data.editedAt == request.time
               )
               || (
-                (
-                  resource.data.senderUid == request.auth.uid
-                  || hasServerPermission(serverId, 'manageMessages')
-                )
+                resource.data.senderUid == request.auth.uid
                 && resource.data.get('isDeleted', false) == false
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isDeleted', 'deletedAt', 'expiresAt', 'imageUrl', 'imageExpiresAt', 'pinned'])
                 && request.resource.data.text == 'Bu mesaj silindi'
@@ -1201,6 +1203,11 @@ service cloud.firestore {
 
         allow delete: if hasServerPermission(serverId, 'manageInvites');
       }
+
+      match /voiceSignals/{signalId} {
+        allow read, create, update: if false;
+        allow delete: if isServerOwner(serverId, request.auth.uid);
+      }
     }
 
     match /serverInvites/{inviteCode} {
@@ -1292,6 +1299,28 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
 
       allow delete: if false;
+    }
+
+    match /serverQuota/{uid} {
+      allow read, delete: if false;
+
+      allow create: if self(uid)
+        && request.resource.data.keys().hasAll(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.createdServerIds is list
+        && request.resource.data.createdServerIds.size() <= 3
+        && request.resource.data.createdServerIds.toSet().size() == request.resource.data.createdServerIds.size()
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if self(uid)
+        && request.resource.data.keys().hasAll(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'createdServerIds', 'updatedAt'])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdServerIds is list
+        && request.resource.data.createdServerIds.size() <= 3
+        && request.resource.data.createdServerIds.toSet().size() == request.resource.data.createdServerIds.size()
+        && request.resource.data.updatedAt == request.time;
     }
 
     match /users/{uid}/notificationTokens/{tokenId} {
