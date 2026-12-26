@@ -598,6 +598,173 @@ void main() {
     final field = tester.widget<TextField>(inputFinder);
     expect(field.focusNode?.hasFocus, isTrue);
   });
+
+  test('ChatFormatting.groupMessagesNewestFirst merges consecutive same-sender messages within 5 minutes', () {
+    final day1 = DateTime(2026, 5, 10, 23, 58);
+    final day2 = DateTime(2026, 5, 11, 0, 1);
+    final m1 = ChatMessageRecord(
+      id: 'm1',
+      senderUid: 'alice',
+      text: 'İlk',
+      createdAt: DateTime(2026, 5, 10, 14, 0),
+    );
+    final m2 = ChatMessageRecord(
+      id: 'm2',
+      senderUid: 'alice',
+      text: 'İkinci',
+      createdAt: DateTime(2026, 5, 10, 14, 3),
+    );
+    final m3Deleted = ChatMessageRecord(
+      id: 'm3',
+      senderUid: 'alice',
+      text: '',
+      createdAt: DateTime(2026, 5, 10, 14, 4),
+      isDeleted: true,
+    );
+    final m4 = ChatMessageRecord(
+      id: 'm4',
+      senderUid: 'alice',
+      text: 'Silinenden sonra',
+      createdAt: DateTime(2026, 5, 10, 14, 5),
+    );
+    final m5Peer = ChatMessageRecord(
+      id: 'm5',
+      senderUid: 'bob',
+      text: 'Selam',
+      createdAt: DateTime(2026, 5, 10, 14, 6),
+    );
+    final m6Later = ChatMessageRecord(
+      id: 'm6',
+      senderUid: 'bob',
+      text: 'Geç mesaj',
+      createdAt: DateTime(2026, 5, 10, 14, 15),
+    );
+    final m7Day1 = ChatMessageRecord(
+      id: 'm7',
+      senderUid: 'alice',
+      text: 'Gece öncesi',
+      createdAt: day1,
+    );
+    final m8Day2 = ChatMessageRecord(
+      id: 'm8',
+      senderUid: 'alice',
+      text: 'Gece sonrası',
+      createdAt: day2,
+    );
+
+    final newestFirst = <ChatMessageRecord>[
+      m8Day2,
+      m7Day1,
+      m6Later,
+      m5Peer,
+      m4,
+      m3Deleted,
+      m2,
+      m1,
+    ];
+    final groups = ChatFormatting.groupMessagesNewestFirst<ChatMessageRecord>(
+      messagesNewestFirst: newestFirst,
+      senderUidOf: (m) => m.senderUid,
+      createdAtOf: (m) => m.createdAt,
+      isDeletedOf: (m) => m.isDeleted,
+      now: day2,
+    );
+
+    expect(groups.length, 7);
+    expect(groups[0].map((m) => m.id).toList(), ['m8']);
+    expect(groups[1].map((m) => m.id).toList(), ['m7']);
+    expect(groups[2].map((m) => m.id).toList(), ['m6']);
+    expect(groups[3].map((m) => m.id).toList(), ['m5']);
+    expect(groups[4].map((m) => m.id).toList(), ['m4']);
+    expect(groups[5].map((m) => m.id).toList(), ['m3']);
+    // Chronological order inside merged group: oldest first, newest last.
+    expect(groups[6].map((m) => m.id).toList(), ['m1', 'm2']);
+
+    // Pending message merges with a recent message, not an old one.
+    final nowRef = DateTime(2026, 5, 10, 14, 20);
+    final recent = ChatMessageRecord(
+      id: 'r1',
+      senderUid: 'alice',
+      text: 'Az önce',
+      createdAt: nowRef.subtract(const Duration(seconds: 20)),
+    );
+    final pending = ChatMessageRecord(
+      id: 'p1',
+      senderUid: 'alice',
+      text: 'Gönderiliyor',
+    );
+    final old = ChatMessageRecord(
+      id: 'o1',
+      senderUid: 'alice',
+      text: 'Çok eski',
+      createdAt: nowRef.subtract(const Duration(hours: 2)),
+    );
+
+    final recentGroups =
+        ChatFormatting.groupMessagesNewestFirst<ChatMessageRecord>(
+          messagesNewestFirst: [pending, recent, old],
+          senderUidOf: (m) => m.senderUid,
+          createdAtOf: (m) => m.createdAt,
+          isDeletedOf: (m) => m.isDeleted,
+          now: nowRef,
+        );
+    expect(recentGroups.length, 2);
+    expect(recentGroups[0].map((m) => m.id).toList(), ['r1', 'p1']);
+    expect(recentGroups[1].map((m) => m.id).toList(), ['o1']);
+  });
+
+  testWidgets('ChatPage stacks consecutive same-sender messages in one bubble and keeps separate times apart', (
+    tester,
+  ) async {
+    final chatRepo = _FakeChatRepository(
+      initialMessages: [
+        ChatMessageRecord(
+          id: 'g-old',
+          senderUid: 'alice',
+          text: 'Eski mesaj',
+          createdAt: DateTime(2026, 5, 10, 14, 0),
+        ),
+        ChatMessageRecord(
+          id: 'g-1',
+          senderUid: 'alice',
+          text: 'Üst satır',
+          createdAt: DateTime(2026, 5, 10, 14, 20),
+        ),
+        ChatMessageRecord(
+          id: 'g-2',
+          senderUid: 'alice',
+          text: 'Alt satır',
+          createdAt: DateTime(2026, 5, 10, 14, 21),
+        ),
+      ].reversed.toList(),
+    );
+    final presenceRepo = _FakePresenceRepository();
+    addTearDown(chatRepo.dispose);
+    addTearDown(presenceRepo.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(
+          currentUid: 'alice',
+          peer: bob,
+          chatRepository: chatRepo,
+          presenceRepository: presenceRepo,
+          nowProvider: () => baseNow,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MessageBubble), findsNWidgets(2));
+    expect(find.text('Eski mesaj'), findsOneWidget);
+    expect(find.text('Üst satır'), findsOneWidget);
+    expect(find.text('Alt satır'), findsOneWidget);
+
+    await tester.longPress(find.text('Üst satır'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('message-action-edit')), findsOneWidget);
+    expect(find.byKey(const Key('message-action-delete')), findsOneWidget);
+  });
 }
 
 class _FakePresenceRepository implements PresenceDataSource {

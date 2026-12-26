@@ -1413,44 +1413,67 @@ class _ChatPageState extends State<ChatPage> {
                     ),
                   ),
                 )
-              : ListView.builder(
-                  controller: _scrollController,
-                  reverse: true,
-                  padding: EdgeInsets.fromLTRB(
-                    horizontalInset,
-                    12,
-                    horizontalInset,
-                    10,
-                  ),
-                  itemCount: messages.length + (_isLoadingOlder ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == messages.length) {
-                      return const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: Center(
-                          child: SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
-                      );
-                    }
-                    final msg = messages[index];
-                    final isNew =
-                        _initialSnapshotLoaded &&
-                        !_knownMessageIds.contains(msg.id);
-                    if (isNew) {
-                      _knownMessageIds.add(msg.id);
-                    }
-                    return MessageBubble(
-                      key: ValueKey<String>('msg-${msg.id}'),
-                      message: msg,
-                      isMine: msg.senderUid == widget.currentUid,
-                      peerLastReadAt: _peerLastReadAt,
-                      maxWidth: maxBubbleWidth,
-                      animateEntrance: isNew,
-                      now: now,
-                      onLongPress: () => _showMessageActions(msg),
+              : Builder(
+                  builder: (context) {
+                    final messageGroups =
+                        ChatFormatting.groupMessagesNewestFirst<
+                          ChatMessageRecord
+                        >(
+                          messagesNewestFirst: messages,
+                          senderUidOf: (m) => m.senderUid,
+                          createdAtOf: (m) => m.createdAt,
+                          isDeletedOf: (m) => m.isDeleted,
+                          now: now,
+                        );
+                    return ListView.builder(
+                      controller: _scrollController,
+                      reverse: true,
+                      padding: EdgeInsets.fromLTRB(
+                        horizontalInset,
+                        12,
+                        horizontalInset,
+                        10,
+                      ),
+                      itemCount:
+                          messageGroups.length + (_isLoadingOlder ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == messageGroups.length) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12),
+                            child: Center(
+                              child: SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+                        final group = messageGroups[index];
+                        var isNew = false;
+                        if (_initialSnapshotLoaded) {
+                          for (final m in group) {
+                            if (!_knownMessageIds.contains(m.id)) {
+                              _knownMessageIds.add(m.id);
+                              isNew = true;
+                            }
+                          }
+                        }
+                        final lastMsg = group.last;
+                        return MessageBubble(
+                          key: ValueKey<String>('msg-group-${group.first.id}'),
+                          message: lastMsg,
+                          groupedMessages: group,
+                          isMine: lastMsg.senderUid == widget.currentUid,
+                          peerLastReadAt: _peerLastReadAt,
+                          maxWidth: maxBubbleWidth,
+                          animateEntrance: isNew,
+                          now: now,
+                          onLongPress: () => _showMessageActions(lastMsg),
+                          onMessageLongPress: _showMessageActions,
+                        );
+                      },
                     );
                   },
                 ),

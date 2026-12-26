@@ -214,10 +214,35 @@ class WebRtcVoiceMeshEngine implements VoiceMeshMediaEngine {
           audioTrack.enabled = !_isDeafened;
         }
         entry.renderer.srcObject = stream;
-        entry.hasRemoteVideo = stream.getVideoTracks().any((t) => t.enabled);
+        final videoTracks = stream.getVideoTracks();
+        for (final track in videoTracks) {
+          track.onUnMute = () {
+            if (_disposed) return;
+            entry.hasRemoteVideo = true;
+            entry.renderer.srcObject = entry.remoteStream;
+            onMediaChanged?.call();
+          };
+          track.onEnded = () {
+            if (_disposed) return;
+            final active = entry.remoteStream?.getVideoTracks() ?? const [];
+            entry.hasRemoteVideo = active.any((t) => t.enabled);
+            onMediaChanged?.call();
+          };
+        }
+        entry.hasRemoteVideo = videoTracks.any((t) => t.enabled);
       } else if (event.track.kind == 'audio') {
         event.track.enabled = !_isDeafened;
       } else if (event.track.kind == 'video') {
+        event.track.onUnMute = () {
+          if (_disposed) return;
+          entry.hasRemoteVideo = true;
+          onMediaChanged?.call();
+        };
+        event.track.onEnded = () {
+          if (_disposed) return;
+          entry.hasRemoteVideo = false;
+          onMediaChanged?.call();
+        };
         entry.hasRemoteVideo = event.track.enabled;
       }
       onMediaChanged?.call();
@@ -468,14 +493,62 @@ class WebRtcVoiceMeshEngine implements VoiceMeshMediaEngine {
       }
       if (videoSender != null) {
         await videoSender.replaceTrack(track);
+        if (track != null) {
+          await _tuneVideoSenderForLowLatency(
+            videoSender,
+            isScreenShare: _screenStream != null,
+          );
+        }
       } else if (track != null) {
-        await entry.pc.addTrack(track, stream);
+        final addedSender = await entry.pc.addTrack(track, stream);
+        await _tuneVideoSenderForLowLatency(
+          addedSender,
+          isScreenShare: _screenStream != null,
+        );
         if (entry.pc.signalingState ==
             RTCSignalingState.RTCSignalingStateStable) {
           await _sendOffer(entry);
         }
       }
     }
+  }
+
+  Future<MediaStream> _requestLowLatencyDisplayStream() async {
+    try {
+      return await navigator.mediaDevices.getDisplayMedia(<String, Object?>{
+        'video': <String, Object?>{
+          'width': <String, Object?>{'ideal': 960, 'max': 1280},
+          'height': <String, Object?>{'ideal': 540, 'max': 720},
+          'frameRate': <String, Object?>{'ideal': 20, 'max': 24},
+        },
+        'audio': false,
+      });
+    } catch (_) {
+      return navigator.mediaDevices.getDisplayMedia(<String, Object?>{
+        'video': true,
+        'audio': false,
+      });
+    }
+  }
+
+  Future<void> _tuneVideoSenderForLowLatency(
+    RTCRtpSender sender, {
+    required bool isScreenShare,
+  }) async {
+    try {
+      final params = sender.parameters;
+      final encodings = params.encodings;
+      if (encodings == null || encodings.isEmpty) return;
+      for (final encoding in encodings) {
+        encoding.maxBitrate = isScreenShare ? 700000 : 500000;
+        encoding.maxFramerate = isScreenShare ? 20 : 18;
+        encoding.scaleResolutionDownBy = 1.0;
+        encoding.networkPriority = RTCPriorityType.high;
+      }
+      params.degradationPreference =
+          RTCDegradationPreference.MAINTAIN_FRAMERATE;
+      await sender.setParameters(params);
+    } catch (_) {}
   }
 
   @override
@@ -509,9 +582,7 @@ class WebRtcVoiceMeshEngine implements VoiceMeshMediaEngine {
     }
 
     try {
-      final displayStream = await navigator.mediaDevices.getDisplayMedia(
-        <String, Object?>{'video': true, 'audio': false},
-      );
+      final displayStream = await _requestLowLatencyDisplayStream();
       final screenTracks = displayStream.getVideoTracks();
       if (screenTracks.isEmpty) {
         await displayStream.dispose();
@@ -716,26 +787,42 @@ class WebRtcVoiceMeshEngine implements VoiceMeshMediaEngine {
   }
 
   @override
-  Widget? buildLocalVideoView({bool mirror = true}) {
+  Widget? buildLocalVideoView({bool mirror = true}) =>
+      buildLocalVideoViewWithFit(mirror: mirror);
+
+  Widget? buildLocalVideoViewWithFit({
+    bool mirror = true,
+    RTCVideoViewObjectFit objectFit =
+        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+  }) {
     if (!_localRendererInitialized || !_hasLocalVideo) {
       return null;
     }
     return RTCVideoView(
       _localRenderer,
+      key: ValueKey<String>('voice-local-${objectFit.name}'),
       mirror: mirror && _screenStream == null,
-      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+      objectFit: objectFit,
     );
   }
 
   @override
-  Widget? buildRemoteVideoView(String peerUid) {
+  Widget? buildRemoteVideoView(String peerUid) =>
+      buildRemoteVideoViewWithFit(peerUid);
+
+  Widget? buildRemoteVideoViewWithFit(
+    String peerUid, {
+    RTCVideoViewObjectFit objectFit =
+        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+  }) {
     final entry = _peers[peerUid];
     if (entry == null || !entry.rendererInitialized || !entry.hasRemoteVideo) {
       return null;
     }
     return RTCVideoView(
       entry.renderer,
-      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+      key: ValueKey<String>('voice-remote-$peerUid-${objectFit.name}'),
+      objectFit: objectFit,
     );
   }
 

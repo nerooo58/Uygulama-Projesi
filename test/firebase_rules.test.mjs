@@ -2098,6 +2098,80 @@ test('3D salon avatars and activity logs enforce membership, authorship, and cle
   await assertSucceeds(deleteDoc(doc(aliceDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-1')));
 });
 
+test('3D salon voice fallback subcollections enforce membership, self-write, and cleanup', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const caraDb = verified('cara').firestore();
+  const outsiderDb = verified('zoe').firestore();
+  await seedServer('srv-voice');
+  await seed([
+    ['servers/srv-voice/salons/cinema-v1', {
+      name: 'Sesli Sinema',
+      venueType: 'cinema',
+      ownerUid: 'alice',
+      activeUids: ['bob', 'cara'],
+      seatOwners: {},
+      characterOwners: { human_1: 'bob', human_2: 'cara' },
+      memberHeartbeats: {},
+      videoId: '',
+      isPlaying: false,
+      positionSec: 0,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }],
+  ]);
+
+  const bobVoiceRef = doc(bobDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceParticipants', 'bob');
+  const bobVoiceAsCara = doc(caraDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceParticipants', 'bob');
+  const bobVoiceAsOutsider = doc(outsiderDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceParticipants', 'bob');
+
+  await assertSucceeds(setDoc(bobVoiceRef, {
+    uid: 'bob',
+    isMuted: false,
+    isSpeaking: true,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(bobVoiceAsCara));
+  await assertSucceeds(getDocs(collection(caraDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceParticipants')));
+  await assertFails(getDoc(bobVoiceAsOutsider));
+  await assertFails(setDoc(bobVoiceAsCara, {
+    uid: 'bob',
+    isMuted: true,
+    isSpeaking: false,
+    updatedAt: serverTimestamp(),
+  }));
+
+  const sigRef = doc(bobDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-1');
+  await assertSucceeds(setDoc(sigRef, {
+    fromUid: 'bob',
+    toUid: 'cara',
+    type: 'offer',
+    payload: { type: 'offer', sdp: 'v=0...' },
+    createdAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(doc(caraDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-1')));
+  await assertFails(getDoc(doc(outsiderDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-1')));
+  await assertFails(setDoc(doc(bobDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-self'), {
+    fromUid: 'bob',
+    toUid: 'bob',
+    type: 'offer',
+    payload: { type: 'offer', sdp: 'v=0...' },
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(caraDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-spoof'), {
+    fromUid: 'bob',
+    toUid: 'alice',
+    type: 'offer',
+    payload: { type: 'offer', sdp: 'v=0...' },
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(caraDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-1'), {
+    type: 'answer',
+  }));
+  await assertSucceeds(deleteDoc(doc(caraDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceSignals', 'sig-1')));
+  await assertSucceeds(deleteDoc(doc(aliceDb, 'servers', 'srv-voice', 'salons', 'cinema-v1', 'voiceParticipants', 'bob')));
+});
+
 test('unmatched paths remain denied for verified clients', async () => {
   const database = verified('alice').firestore();
   await assertFails(getDoc(doc(database, 'unmodeledCollection', 'record')));

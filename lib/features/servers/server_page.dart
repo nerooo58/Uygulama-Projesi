@@ -1157,46 +1157,73 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
                             style: TextStyle(color: PremiumTheme.mutedText),
                           ),
                         )
-                      : ListView.builder(
-                          reverse: true,
-                          padding: EdgeInsets.fromLTRB(
-                            horizontalInset,
-                            10,
-                            horizontalInset,
-                            8,
-                          ),
-                          itemCount: visibleMessages.length,
-                          itemBuilder: (_, idx) {
-                            final msg = visibleMessages[idx];
-                            final isNew =
-                                _initialSnapshotLoaded &&
-                                !_knownMessageIds.contains(msg.id);
-                            if (isNew) {
-                              _knownMessageIds.add(msg.id);
-                            }
-                            final member = _memberFor(msg.senderUid);
-                            final role = _roleForMember(member, msg.senderUid);
-                            final isMine = msg.senderUid == widget.currentUid;
-                            final senderName = isMine
-                                ? (widget.currentProfile?.displayName
-                                          .trim()
-                                          .isNotEmpty ==
-                                      true
-                                      ? widget.currentProfile!.displayName
-                                            .trim()
-                                      : (member?.displayName ?? 'Ben'))
-                                : (member?.displayName ?? 'Kullanıcı');
-                            return ServerChannelMessageBubble(
-                              key: ValueKey<String>('srv-msg-${msg.id}'),
-                              message: msg,
-                              senderDisplayName: senderName,
-                              senderProfile: member?.profile,
-                              senderRole: role,
-                              isMine: isMine,
-                              maxWidth: math.min(maxBubbleWidth, 560),
-                              animateEntrance: isNew,
-                              now: now,
-                              onLongPress: () => _showMessageActions(msg),
+                      : Builder(
+                          builder: (context) {
+                            final messageGroups =
+                                ChatFormatting.groupMessagesNewestFirst<
+                                  ServerChannelMessageRecord
+                                >(
+                                  messagesNewestFirst: visibleMessages,
+                                  senderUidOf: (m) => m.senderUid,
+                                  createdAtOf: (m) => m.createdAt,
+                                  isDeletedOf: (m) => m.isDeleted,
+                                  now: now,
+                                );
+                            return ListView.builder(
+                              reverse: true,
+                              padding: EdgeInsets.fromLTRB(
+                                horizontalInset,
+                                10,
+                                horizontalInset,
+                                8,
+                              ),
+                              itemCount: messageGroups.length,
+                              itemBuilder: (_, idx) {
+                                final group = messageGroups[idx];
+                                var isNew = false;
+                                if (_initialSnapshotLoaded) {
+                                  for (final m in group) {
+                                    if (!_knownMessageIds.contains(m.id)) {
+                                      _knownMessageIds.add(m.id);
+                                      isNew = true;
+                                    }
+                                  }
+                                }
+                                final lastMsg = group.last;
+                                final member = _memberFor(lastMsg.senderUid);
+                                final role = _roleForMember(
+                                  member,
+                                  lastMsg.senderUid,
+                                );
+                                final isMine =
+                                    lastMsg.senderUid == widget.currentUid;
+                                final senderName = isMine
+                                    ? (widget.currentProfile?.displayName
+                                                  .trim()
+                                                  .isNotEmpty ==
+                                              true
+                                          ? widget.currentProfile!.displayName
+                                                .trim()
+                                          : (member?.displayName ?? 'Ben'))
+                                    : (member?.displayName ?? 'Kullanıcı');
+                                return ServerChannelMessageBubble(
+                                  key: ValueKey<String>(
+                                    'srv-msg-group-${group.first.id}',
+                                  ),
+                                  message: lastMsg,
+                                  groupedMessages: group,
+                                  senderDisplayName: senderName,
+                                  senderProfile: member?.profile,
+                                  senderRole: role,
+                                  isMine: isMine,
+                                  maxWidth: math.min(maxBubbleWidth, 560),
+                                  animateEntrance: isNew,
+                                  now: now,
+                                  onLongPress: () =>
+                                      _showMessageActions(lastMsg),
+                                  onMessageLongPress: _showMessageActions,
+                                );
+                              },
                             );
                           },
                         )),

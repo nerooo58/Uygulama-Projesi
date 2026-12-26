@@ -14,18 +14,25 @@ const SHARED_GEOS = {
   cranium: new THREE.BoxGeometry(0.24, 0.25, 0.23),
   ear: new THREE.BoxGeometry(0.035, 0.07, 0.05),
   nose: new THREE.BoxGeometry(0.032, 0.055, 0.035),
+  mouth: new THREE.BoxGeometry(0.068, 0.013, 0.014),
+  cheek: new THREE.BoxGeometry(0.044, 0.02, 0.012),
   eyeWhite: new THREE.BoxGeometry(0.046, 0.032, 0.014),
   pupil: new THREE.BoxGeometry(0.024, 0.026, 0.016),
   eyelid: new THREE.BoxGeometry(0.052, 0.038, 0.019),
   brow: new THREE.BoxGeometry(0.05, 0.015, 0.018),
   crown: new THREE.BoxGeometry(0.27, 0.08, 0.26),
   backHair: new THREE.BoxGeometry(0.26, 0.18, 0.06),
+  sideburn: new THREE.BoxGeometry(0.03, 0.11, 0.08),
+  shoulderCap: new THREE.BoxGeometry(0.128, 0.095, 0.132),
+  collarRing: new THREE.BoxGeometry(0.24, 0.05, 0.18),
   upperArm: new THREE.BoxGeometry(0.105, 0.25, 0.105),
   forearm: new THREE.BoxGeometry(0.09, 0.22, 0.09),
   hand: new THREE.BoxGeometry(0.08, 0.085, 0.085),
   thigh: new THREE.BoxGeometry(0.138, 0.38, 0.145),
   shin: new THREE.BoxGeometry(0.122, 0.36, 0.132),
-  shoe: new THREE.BoxGeometry(0.132, 0.09, 0.205),
+  shoe: new THREE.BoxGeometry(0.132, 0.075, 0.205),
+  shoeSole: new THREE.BoxGeometry(0.14, 0.024, 0.222),
+  shoeToe: new THREE.BoxGeometry(0.124, 0.045, 0.055),
   speakRing: new THREE.RingGeometry(0.36, 0.46, 20),
   shadowQuad: new THREE.PlaneGeometry(0.74, 0.74),
 };
@@ -129,7 +136,7 @@ export function normalizeHumanKey(key) {
   return Object.prototype.hasOwnProperty.call(HUMAN_PRESETS, key) ? key : 'human_1';
 }
 
-function createNameTagSprite(displayName) {
+function createNameTagSprite(displayName, accentHex) {
   const label = (displayName || 'Kullanıcı').trim().slice(0, 20);
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -155,10 +162,13 @@ function createNameTagSprite(displayName) {
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
 
-  ctx.fillStyle = 'rgba(11, 14, 30, 0.86)';
+  const accentCss = typeof accentHex === 'number'
+    ? `#${accentHex.toString(16).padStart(6, '0')}`
+    : '#55e6e0';
+  ctx.fillStyle = 'rgba(11, 14, 30, 0.88)';
   ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(85, 230, 224, 0.65)';
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = accentCss;
   ctx.stroke();
 
   ctx.fillStyle = '#f4f5ff';
@@ -169,6 +179,8 @@ function createNameTagSprite(displayName) {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(1.22, 0.27, 1);
@@ -225,6 +237,13 @@ function buildHumanHair(head, preset, hairMat) {
   const backHair = new THREE.Mesh(SHARED_GEOS.backHair, hairMat);
   backHair.position.set(0, 0.15, -0.12);
   head.add(backHair);
+
+  // Subtle sideburns / temple framing hair
+  for (const side of [-1, 1]) {
+    const sb = new THREE.Mesh(SHARED_GEOS.sideburn, hairMat);
+    sb.position.set(side * 0.118, 0.165, 0.01);
+    head.add(sb);
+  }
 
   if (preset.hairStyle === 'swept') {
     const swoop = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.07, 0.11), hairMat);
@@ -327,6 +346,10 @@ function buildHumanRig(characterKey) {
   neck.position.set(0, 0.5, 0);
   torso.add(neck);
 
+  const collarRing = new THREE.Mesh(SHARED_GEOS.collarRing, topMat);
+  collarRing.position.set(0, 0.468, -0.01);
+  torso.add(collarRing);
+
   const head = new THREE.Group();
   head.position.set(0, 0.55, 0);
   torso.add(head);
@@ -344,6 +367,22 @@ function buildHumanRig(characterKey) {
   const nose = new THREE.Mesh(SHARED_GEOS.nose, skinMat);
   nose.position.set(0, 0.115, 0.125);
   head.add(nose);
+
+  const mouthMat = new THREE.MeshBasicMaterial({ color: 0x9b5a55 });
+  const mouth = new THREE.Mesh(SHARED_GEOS.mouth, mouthMat);
+  mouth.position.set(0, 0.068, 0.116);
+  head.add(mouth);
+
+  const cheekMat = new THREE.MeshBasicMaterial({
+    color: 0xe88b8b,
+    transparent: true,
+    opacity: 0.28,
+  });
+  for (const side of [-1, 1]) {
+    const cheek = new THREE.Mesh(SHARED_GEOS.cheek, cheekMat);
+    cheek.position.set(side * 0.072, 0.105, 0.115);
+    head.add(cheek);
+  }
 
   const eyelids = [];
   for (const side of [-1, 1]) {
@@ -369,32 +408,53 @@ function buildHumanRig(characterKey) {
   buildHumanHair(head, preset, hairMat);
 
   if (preset.accessory === 'headphones') {
+    const ledMat = new THREE.MeshBasicMaterial({ color: preset.topAccent });
     const band = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.018, 6, 14, Math.PI), accentMat);
     band.position.set(0, 0.16, 0);
     head.add(band);
-    const cupGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.036, 10);
+    const cupGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.036, 10);
+    const ledRingGeo = new THREE.TorusGeometry(0.04, 0.006, 5, 12);
     for (const side of [-1, 1]) {
-      const cup = new THREE.Mesh(cupGeo, accentMat);
+      const cup = new THREE.Mesh(cupGeo, topMat);
       cup.rotation.z = Math.PI / 2;
       cup.position.set(side * 0.145, 0.14, 0);
       head.add(cup);
+
+      const ledRing = new THREE.Mesh(ledRingGeo, ledMat);
+      ledRing.rotation.y = Math.PI / 2;
+      ledRing.position.set(side * 0.164, 0.14, 0);
+      head.add(ledRing);
     }
   } else if (preset.accessory === 'glasses') {
     const frameMat = new THREE.MeshLambertMaterial({ color: 0x111426 });
+    const lensMat = new THREE.MeshBasicMaterial({
+      color: 0x8be9fd,
+      transparent: true,
+      opacity: 0.22,
+    });
     const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.014, 0.018), frameMat);
     bridge.position.set(0, 0.155, 0.125);
     head.add(bridge);
     const lensRimGeo = new THREE.BoxGeometry(0.068, 0.046, 0.016);
+    const lensGeo = new THREE.BoxGeometry(0.054, 0.034, 0.012);
     for (const side of [-1, 1]) {
       const lensRim = new THREE.Mesh(lensRimGeo, frameMat);
       lensRim.position.set(side * 0.052, 0.152, 0.124);
       head.add(lensRim);
+
+      const lens = new THREE.Mesh(lensGeo, lensMat);
+      lens.position.set(side * 0.052, 0.152, 0.127);
+      head.add(lens);
     }
   }
 
   function makeArticulatedArm(side) {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 0.245, 0.43, 0);
+
+    const shoulderCap = new THREE.Mesh(SHARED_GEOS.shoulderCap, topMat);
+    shoulderCap.position.y = -0.015;
+    shoulder.add(shoulderCap);
 
     const upperArm = new THREE.Mesh(SHARED_GEOS.upperArm, topMat);
     upperArm.position.y = -0.125;
@@ -419,6 +479,7 @@ function buildHumanRig(characterKey) {
   const leftArm = makeArticulatedArm(1);
   const rightArm = makeArticulatedArm(-1);
 
+  const soleMat = new THREE.MeshLambertMaterial({ color: 0xeff3ff });
   function makeArticulatedLeg(side) {
     const hip = new THREE.Group();
     hip.position.set(side * 0.1, -0.04, 0);
@@ -435,18 +496,31 @@ function buildHumanRig(characterKey) {
     shin.position.y = -0.18;
     knee.add(shin);
 
+    const ankle = new THREE.Group();
+    ankle.position.set(0, -0.37, 0);
+    knee.add(ankle);
+
     const shoe = new THREE.Mesh(SHARED_GEOS.shoe, shoeMat);
-    shoe.position.set(0, -0.395, 0.035);
-    knee.add(shoe);
+    shoe.position.set(0, -0.015, 0.032);
+    ankle.add(shoe);
+
+    const shoeToe = new THREE.Mesh(SHARED_GEOS.shoeToe, shoeMat);
+    shoeToe.position.set(0, -0.03, 0.115);
+    ankle.add(shoeToe);
+
+    const sole = new THREE.Mesh(SHARED_GEOS.shoeSole, soleMat);
+    sole.position.set(0, -0.062, 0.038);
+    ankle.add(sole);
 
     hips.add(hip);
-    return { hip, knee };
+    return { hip, knee, ankle };
   }
   const leftLeg = makeArticulatedLeg(1);
   const rightLeg = makeArticulatedLeg(-1);
 
   return {
     phaseOffset: preset.phaseOffset,
+    accentHex: preset.topAccent,
     blinkTimer: 1.8 + Math.random() * 2.8,
     blinkProgress: 0,
     hips,
@@ -459,8 +533,10 @@ function buildHumanRig(characterKey) {
     rightElbow: rightArm.elbow,
     leftHip: leftLeg.hip,
     leftKnee: leftLeg.knee,
+    leftAnkle: leftLeg.ankle,
     rightHip: rightLeg.hip,
     rightKnee: rightLeg.knee,
+    rightAnkle: rightLeg.ankle,
   };
 }
 
@@ -475,6 +551,12 @@ export class SalonAvatarInstance {
     this.root.name = `Avatar_${uid}`;
 
     this.targetPos = new THREE.Vector3(0, 0, 5.5);
+    this.predictedTarget = new THREE.Vector3(0, 0, 5.5);
+    this.targetVx = 0;
+    this.targetVz = 0;
+    this.lastPacketAtMs = performance.now();
+    this.lastSeq = 0;
+    this.visualGroundSpeed = 0;
     this.targetRotY = Math.PI;
     this.animState = 'idle';
     this.isSpeaking = false;
@@ -510,8 +592,9 @@ export class SalonAvatarInstance {
       this.root.add(this.shadowQuad);
 
       this.rig = buildHumanRig(this.characterKey);
+      this.speakRingMat.color.setHex(this.rig.accentHex || 0x55e6e0);
       this.modelContainer.add(this.rig.hips);
-      this.nameSprite = createNameTagSprite(this.displayName);
+      this.nameSprite = createNameTagSprite(this.displayName, this.rig.accentHex);
       this.nameSprite.position.set(0, 2.02, 0);
       this.root.add(this.nameSprite);
       this._attemptGlbUpgrade();
@@ -551,15 +634,44 @@ export class SalonAvatarInstance {
     }
   }
 
-  setState({ x, y, z, rotY, animState, displayName, characterKey }) {
+  setState({ x, y, z, vx, vz, rotY, animState, seq, displayName, characterKey }) {
+    if (typeof seq === 'number' && seq > 0) {
+      if (this.lastSeq > 0 && seq < this.lastSeq && this.lastSeq - seq <= 5) {
+        return;
+      }
+      this.lastSeq = seq;
+    }
+    const prevX = this.targetPos.x;
+    const prevZ = this.targetPos.z;
+    const nowMs = performance.now();
+    const packetDt = Math.max(0.02, Math.min(0.4, (nowMs - this.lastPacketAtMs) / 1000));
+
     if (typeof x === 'number' && typeof z === 'number') {
       this.targetPos.set(x, typeof y === 'number' ? y : 0, z);
+      if (animState === 'walk') {
+        if (typeof vx === 'number' && typeof vz === 'number' && Number.isFinite(vx) && Number.isFinite(vz)) {
+          this.targetVx = vx;
+          this.targetVz = vz;
+        } else {
+          // Infer velocity cleanly when older clients or Firestore fallback omit vx/vz.
+          this.targetVx = THREE.MathUtils.clamp((x - prevX) / packetDt, -5.0, 5.0);
+          this.targetVz = THREE.MathUtils.clamp((z - prevZ) / packetDt, -5.0, 5.0);
+        }
+      } else {
+        this.targetVx = 0;
+        this.targetVz = 0;
+      }
+      this.lastPacketAtMs = nowMs;
     }
     if (typeof rotY === 'number') {
       this.targetRotY = rotY;
     }
     if (animState) {
       this.animState = animState;
+      if (animState !== 'walk') {
+        this.targetVx = 0;
+        this.targetVz = 0;
+      }
     }
     if (!this.isLocal && displayName && displayName !== this.displayName) {
       this.displayName = displayName;
@@ -568,7 +680,7 @@ export class SalonAvatarInstance {
         if (this.nameSprite.material.map) this.nameSprite.material.map.dispose();
         this.nameSprite.material.dispose();
       }
-      this.nameSprite = createNameTagSprite(displayName);
+      this.nameSprite = createNameTagSprite(displayName, HUMAN_PRESETS[this.characterKey]?.topAccent);
       this.nameSprite.position.set(0, 2.02, 0);
       this.root.add(this.nameSprite);
     }
@@ -578,6 +690,7 @@ export class SalonAvatarInstance {
       disposeObjectSubtree(this.modelContainer);
       this.modelContainer.clear();
       this.rig = buildHumanRig(nextKey);
+      this.speakRingMat.color.setHex(this.rig.accentHex || 0x55e6e0);
       this.modelContainer.add(this.rig.hips);
       this._attemptGlbUpgrade();
     }
@@ -585,19 +698,48 @@ export class SalonAvatarInstance {
 
   snapToTarget() {
     this.root.position.copy(this.targetPos);
+    this.predictedTarget.copy(this.targetPos);
     this.root.rotation.y = this.targetRotY;
+    this.visualGroundSpeed = 0;
   }
 
   update(dt, elapsedSec) {
     if (this.isLocal) return;
 
-    const posAlpha = 1 - Math.exp(-12 * dt);
-    this.root.position.lerp(this.targetPos, posAlpha);
+    const prevRootX = this.root.position.x;
+    const prevRootZ = this.root.position.z;
+
+    this.predictedTarget.copy(this.targetPos);
+    if (this.animState === 'walk') {
+      const ageSec = Math.min(0.14, Math.max(0, (performance.now() - this.lastPacketAtMs) / 1000));
+      this.predictedTarget.x += this.targetVx * ageSec;
+      this.predictedTarget.z += this.targetVz * ageSec;
+    }
+
+    const dx = this.predictedTarget.x - prevRootX;
+    const dz = this.predictedTarget.z - prevRootZ;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist > 4.5) {
+      this.root.position.copy(this.targetPos);
+      this.visualGroundSpeed = 0;
+    } else {
+      const smoothRate = this.animState === 'sit' ? 16.0 : (this.animState === 'walk' ? 18.0 : 14.0);
+      const posAlpha = 1 - Math.exp(-smoothRate * dt);
+      this.root.position.lerp(this.predictedTarget, posAlpha);
+      if (dt > 0.0001) {
+        const instSpeed = Math.hypot(
+          this.root.position.x - prevRootX,
+          this.root.position.z - prevRootZ,
+        ) / dt;
+        this.visualGroundSpeed = THREE.MathUtils.damp(this.visualGroundSpeed, instSpeed, 14.0, dt);
+      }
+    }
 
     let diff = this.targetRotY - this.root.rotation.y;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    this.root.rotation.y += diff * (1 - Math.exp(-14 * dt));
+    this.root.rotation.y += diff * (1 - Math.exp(-18 * dt));
 
     if (this.isSpeaking) {
       const pulse = 0.65 + 0.35 * Math.sin(elapsedSec * 9.0);
@@ -674,92 +816,109 @@ export class SalonAvatarInstance {
     let targetElbowRX = -0.2;
     let targetHipLX = 0;
     let targetKneeLX = 0.04;
+    let targetAnkleLX = 0;
     let targetHipRX = 0;
     let targetKneeRX = 0.04;
+    let targetAnkleRX = 0;
 
-    if (this.animState === 'walk') {
-      this.walkPhase += dt * 9.8;
-      const swing = Math.sin(this.walkPhase);
+    const movingVisually =
+      this.animState === 'walk' ||
+      (this.animState === 'idle' && this.visualGroundSpeed > 0.35);
+
+    if (movingVisually) {
+      const strideRate = THREE.MathUtils.clamp(6.2 + this.visualGroundSpeed * 1.55, 6.5, 12.2);
+      const strideStrength = THREE.MathUtils.clamp(this.visualGroundSpeed / 2.2, 0.35, 1.0);
+      this.walkPhase += dt * strideRate;
+      const swing = Math.sin(this.walkPhase) * strideStrength;
       const doubleStep = Math.abs(swing);
-      const strideCos = Math.cos(this.walkPhase);
+      const strideCos = Math.cos(this.walkPhase) * strideStrength;
 
-      targetHipsX = swing * 0.024;
-      targetHipsY = 0.855 + doubleStep * 0.052;
-      targetHipsRotZ = -swing * 0.055;
-      targetHipsRotY = swing * 0.085;
-      targetTorsoX = 0.085 + doubleStep * 0.025;
-      targetTorsoY = -swing * 0.11;
-      targetTorsoZ = swing * 0.03;
-      targetHeadX = -0.04 + Math.sin(this.walkPhase * 2) * 0.018;
-      targetHeadY = swing * 0.04;
+      targetHipsX = swing * 0.026;
+      targetHipsY = 0.855 + doubleStep * 0.056;
+      targetHipsRotZ = -swing * 0.062;
+      targetHipsRotY = swing * 0.105;
+      targetTorsoX = 0.105 + doubleStep * 0.028;
+      targetTorsoY = -swing * 0.135;
+      targetTorsoZ = swing * 0.036;
+      targetHeadX = -0.055 + Math.sin(this.walkPhase * 2) * 0.022;
+      targetHeadY = swing * 0.05;
 
-      targetHipLX = swing * 0.62;
-      targetHipRX = -swing * 0.62;
-      targetKneeLX = Math.max(0, -strideCos * 0.68) + Math.max(0, -swing * 0.34) + 0.08;
-      targetKneeRX = Math.max(0, strideCos * 0.68) + Math.max(0, swing * 0.34) + 0.08;
+      targetHipLX = swing * 0.66;
+      targetHipRX = -swing * 0.66;
+      targetKneeLX = Math.max(0, -strideCos * 0.72) + Math.max(0, -swing * 0.36) + 0.08;
+      targetKneeRX = Math.max(0, strideCos * 0.72) + Math.max(0, swing * 0.36) + 0.08;
+      targetAnkleLX = THREE.MathUtils.clamp(-swing * 0.28 + strideCos * 0.18, -0.35, 0.35);
+      targetAnkleRX = THREE.MathUtils.clamp(swing * 0.28 - strideCos * 0.18, -0.35, 0.35);
 
-      targetShoulderLX = -swing * 0.54;
-      targetShoulderRX = swing * 0.54;
-      targetShoulderLZ = 0.09;
-      targetShoulderRZ = -0.09;
-      targetElbowLX = -0.32 - Math.max(0, -swing * 0.34);
-      targetElbowRX = -0.32 - Math.max(0, swing * 0.34);
+      targetShoulderLX = -swing * 0.58;
+      targetShoulderRX = swing * 0.58;
+      targetShoulderLZ = 0.095;
+      targetShoulderRZ = -0.095;
+      targetElbowLX = -0.36 - Math.max(0, -swing * 0.38);
+      targetElbowRX = -0.36 - Math.max(0, swing * 0.38);
     } else if (this.animState === 'sit') {
-      const breath = Math.sin(t * 1.65);
+      const breath = Math.sin(t * 1.55);
+      const settle = Math.sin(t * 0.42);
       targetHipsY = 0.5 + breath * 0.006;
       targetHipsZ = -0.06;
-      targetTorsoX = -0.09 + breath * 0.014;
-      targetTorsoZ = Math.sin(t * 0.55) * 0.015;
-      targetHeadX = 0.045 + Math.sin(t * 0.9) * 0.022;
-      targetHeadY = Math.sin(t * 0.48) * 0.085;
-      targetHeadZ = Math.sin(t * 0.4) * 0.025;
+      targetTorsoX = -0.10 + breath * 0.015;
+      targetTorsoZ = settle * 0.018;
+      targetHeadX = 0.04 + Math.sin(t * 0.85) * 0.025;
+      targetHeadY = Math.sin(t * 0.45) * 0.10;
+      targetHeadZ = Math.sin(t * 0.36) * 0.03;
 
-      targetHipLX = -Math.PI / 2 + 0.05;
-      targetHipRX = -Math.PI / 2 + 0.05;
-      targetKneeLX = Math.PI / 2 - 0.14;
-      targetKneeRX = Math.PI / 2 - 0.14;
+      targetHipLX = -Math.PI / 2 + 0.06;
+      targetHipRX = -Math.PI / 2 + 0.06;
+      targetKneeLX = Math.PI / 2 - 0.16;
+      targetKneeRX = Math.PI / 2 - 0.16;
+      targetAnkleLX = 0.08;
+      targetAnkleRX = 0.08;
 
-      targetShoulderLX = -0.46 + breath * 0.012;
-      targetShoulderRX = -0.46 + breath * 0.012;
-      targetShoulderLZ = 0.18;
-      targetShoulderRZ = -0.18;
-      targetElbowLX = -0.82 + Math.sin(t * 0.95) * 0.045;
-      targetElbowRX = -0.82 - Math.sin(t * 0.95) * 0.045;
+      targetShoulderLX = -0.48 + breath * 0.012;
+      targetShoulderRX = -0.48 + breath * 0.012;
+      targetShoulderLZ = 0.20;
+      targetShoulderRZ = -0.20;
+      targetElbowLX = -0.84 + Math.sin(t * 0.9) * 0.05;
+      targetElbowRX = -0.84 - Math.sin(t * 0.9) * 0.05;
     } else {
-      const breath = Math.sin(t * 1.85);
-      const sway = Math.sin(t * 0.62);
-      targetHipsX = sway * 0.028;
-      targetHipsY = 0.86 + breath * 0.015;
-      targetHipsRotZ = -sway * 0.032;
-      targetTorsoX = breath * 0.022;
-      targetTorsoY = Math.sin(t * 0.45) * 0.045;
-      targetTorsoZ = sway * 0.018;
-      targetHeadX = Math.sin(t * 0.72) * 0.03;
-      targetHeadY = Math.sin(t * 0.58) * 0.13;
-      targetHeadZ = Math.sin(t * 0.41) * 0.035;
+      const breath = Math.sin(t * 1.75);
+      const sway = Math.sin(t * 0.58);
+      targetHipsX = sway * 0.032;
+      targetHipsY = 0.86 + breath * 0.016;
+      targetHipsRotZ = -sway * 0.038;
+      targetTorsoX = breath * 0.024;
+      targetTorsoY = Math.sin(t * 0.42) * 0.055;
+      targetTorsoZ = sway * 0.022;
+      targetHeadX = Math.sin(t * 0.68) * 0.032;
+      targetHeadY = Math.sin(t * 0.52) * 0.16;
+      targetHeadZ = Math.sin(t * 0.38) * 0.04;
 
-      targetShoulderLX = Math.sin(t * 1.35) * 0.045 - breath * 0.02;
-      targetShoulderRX = -Math.sin(t * 1.35) * 0.045 - breath * 0.02;
-      targetShoulderLZ = 0.08 + breath * 0.02;
-      targetShoulderRZ = -0.08 - breath * 0.02;
-      targetElbowLX = -0.24 + Math.sin(t * 1.5) * 0.04;
-      targetElbowRX = -0.24 - Math.sin(t * 1.5) * 0.04;
+      targetShoulderLX = Math.sin(t * 1.25) * 0.05 - breath * 0.022;
+      targetShoulderRX = -Math.sin(t * 1.25) * 0.05 - breath * 0.022;
+      targetShoulderLZ = 0.085 + breath * 0.024;
+      targetShoulderRZ = -0.085 - breath * 0.024;
+      targetElbowLX = -0.26 + Math.sin(t * 1.4) * 0.048;
+      targetElbowRX = -0.26 - Math.sin(t * 1.4) * 0.048;
 
-      targetHipLX = Math.max(0, -sway * 0.05);
-      targetHipRX = Math.max(0, sway * 0.05);
-      targetKneeLX = Math.max(0, sway * 0.08) + 0.03;
-      targetKneeRX = Math.max(0, -sway * 0.08) + 0.03;
+      targetHipLX = Math.max(0, -sway * 0.06);
+      targetHipRX = Math.max(0, sway * 0.06);
+      targetKneeLX = Math.max(0, sway * 0.09) + 0.035;
+      targetKneeRX = Math.max(0, -sway * 0.09) + 0.035;
+      targetAnkleLX = -targetKneeLX * 0.3;
+      targetAnkleRX = -targetKneeRX * 0.3;
     }
 
     if (this.isSpeaking) {
-      targetHeadY += Math.sin(elapsedSec * 4.8) * 0.11;
-      targetHeadX += Math.sin(elapsedSec * 7.6) * 0.05;
-      targetTorsoX += 0.035 + Math.sin(elapsedSec * 3.8) * 0.022;
-      targetElbowLX -= 0.14 + Math.sin(elapsedSec * 5.2) * 0.08;
-      targetElbowRX -= 0.14 - Math.sin(elapsedSec * 5.2) * 0.08;
+      targetHeadY += Math.sin(elapsedSec * 5.2) * 0.13;
+      targetHeadX += Math.sin(elapsedSec * 8.1) * 0.06;
+      targetTorsoX += 0.04 + Math.sin(elapsedSec * 4.0) * 0.026;
+      targetShoulderLX -= 0.10 + Math.sin(elapsedSec * 5.0) * 0.06;
+      targetShoulderRX -= 0.10 - Math.sin(elapsedSec * 5.0) * 0.06;
+      targetElbowLX -= 0.22 + Math.sin(elapsedSec * 6.0) * 0.11;
+      targetElbowRX -= 0.22 - Math.sin(elapsedSec * 6.0) * 0.11;
     }
 
-    const blend = 11.5;
+    const blend = 12.0;
     r.hips.position.x = THREE.MathUtils.damp(r.hips.position.x, targetHipsX, blend, dt);
     r.hips.position.y = THREE.MathUtils.damp(r.hips.position.y, targetHipsY, blend, dt);
     r.hips.position.z = THREE.MathUtils.damp(r.hips.position.z, targetHipsZ, blend, dt);
@@ -770,21 +929,27 @@ export class SalonAvatarInstance {
     r.torso.rotation.y = THREE.MathUtils.damp(r.torso.rotation.y, targetTorsoY, blend, dt);
     r.torso.rotation.z = THREE.MathUtils.damp(r.torso.rotation.z, targetTorsoZ, blend, dt);
 
-    r.head.rotation.x = THREE.MathUtils.damp(r.head.rotation.x, targetHeadX, 10, dt);
-    r.head.rotation.y = THREE.MathUtils.damp(r.head.rotation.y, targetHeadY, 10, dt);
-    r.head.rotation.z = THREE.MathUtils.damp(r.head.rotation.z, targetHeadZ, 10, dt);
+    r.head.rotation.x = THREE.MathUtils.damp(r.head.rotation.x, targetHeadX, 10.5, dt);
+    r.head.rotation.y = THREE.MathUtils.damp(r.head.rotation.y, targetHeadY, 10.5, dt);
+    r.head.rotation.z = THREE.MathUtils.damp(r.head.rotation.z, targetHeadZ, 10.5, dt);
 
-    r.leftShoulder.rotation.x = THREE.MathUtils.damp(r.leftShoulder.rotation.x, targetShoulderLX, 13, dt);
-    r.leftShoulder.rotation.z = THREE.MathUtils.damp(r.leftShoulder.rotation.z, targetShoulderLZ, 13, dt);
-    r.leftElbow.rotation.x = THREE.MathUtils.damp(r.leftElbow.rotation.x, targetElbowLX, 13, dt);
-    r.rightShoulder.rotation.x = THREE.MathUtils.damp(r.rightShoulder.rotation.x, targetShoulderRX, 13, dt);
-    r.rightShoulder.rotation.z = THREE.MathUtils.damp(r.rightShoulder.rotation.z, targetShoulderRZ, 13, dt);
-    r.rightElbow.rotation.x = THREE.MathUtils.damp(r.rightElbow.rotation.x, targetElbowRX, 13, dt);
+    r.leftShoulder.rotation.x = THREE.MathUtils.damp(r.leftShoulder.rotation.x, targetShoulderLX, 13.5, dt);
+    r.leftShoulder.rotation.z = THREE.MathUtils.damp(r.leftShoulder.rotation.z, targetShoulderLZ, 13.5, dt);
+    r.leftElbow.rotation.x = THREE.MathUtils.damp(r.leftElbow.rotation.x, targetElbowLX, 13.5, dt);
+    r.rightShoulder.rotation.x = THREE.MathUtils.damp(r.rightShoulder.rotation.x, targetShoulderRX, 13.5, dt);
+    r.rightShoulder.rotation.z = THREE.MathUtils.damp(r.rightShoulder.rotation.z, targetShoulderRZ, 13.5, dt);
+    r.rightElbow.rotation.x = THREE.MathUtils.damp(r.rightElbow.rotation.x, targetElbowRX, 13.5, dt);
 
-    r.leftHip.rotation.x = THREE.MathUtils.damp(r.leftHip.rotation.x, targetHipLX, 13, dt);
-    r.leftKnee.rotation.x = THREE.MathUtils.damp(r.leftKnee.rotation.x, targetKneeLX, 13, dt);
-    r.rightHip.rotation.x = THREE.MathUtils.damp(r.rightHip.rotation.x, targetHipRX, 13, dt);
-    r.rightKnee.rotation.x = THREE.MathUtils.damp(r.rightKnee.rotation.x, targetKneeRX, 13, dt);
+    r.leftHip.rotation.x = THREE.MathUtils.damp(r.leftHip.rotation.x, targetHipLX, 13.5, dt);
+    r.leftKnee.rotation.x = THREE.MathUtils.damp(r.leftKnee.rotation.x, targetKneeLX, 13.5, dt);
+    if (r.leftAnkle) {
+      r.leftAnkle.rotation.x = THREE.MathUtils.damp(r.leftAnkle.rotation.x, targetAnkleLX, 13.5, dt);
+    }
+    r.rightHip.rotation.x = THREE.MathUtils.damp(r.rightHip.rotation.x, targetHipRX, 13.5, dt);
+    r.rightKnee.rotation.x = THREE.MathUtils.damp(r.rightKnee.rotation.x, targetKneeRX, 13.5, dt);
+    if (r.rightAnkle) {
+      r.rightAnkle.rotation.x = THREE.MathUtils.damp(r.rightAnkle.rotation.x, targetAnkleRX, 13.5, dt);
+    }
   }
 
   dispose() {

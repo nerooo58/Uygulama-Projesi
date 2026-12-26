@@ -195,6 +195,22 @@ void main() {
         FirestorePaths.serverSalonLog('s1', 'sal1', 'log1'),
         'servers/s1/salons/sal1/logs/log1',
       );
+      expect(
+        FirestorePaths.serverSalonVoiceParticipants('s1', 'sal1'),
+        'servers/s1/salons/sal1/voiceParticipants',
+      );
+      expect(
+        FirestorePaths.serverSalonVoiceParticipant('s1', 'sal1', 'bob'),
+        'servers/s1/salons/sal1/voiceParticipants/bob',
+      );
+      expect(
+        FirestorePaths.serverSalonVoiceSignals('s1', 'sal1'),
+        'servers/s1/salons/sal1/voiceSignals',
+      );
+      expect(
+        FirestorePaths.serverSalonVoiceSignal('s1', 'sal1', 'sig1'),
+        'servers/s1/salons/sal1/voiceSignals/sig1',
+      );
     });
 
     test('SalonAvatarState parses numeric seatIndex and Timestamp updatedAt', () {

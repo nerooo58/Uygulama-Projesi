@@ -1,9 +1,9 @@
 {
   "packageName": "com.nerooo58.mobileapp",
-  "version": "0.1.10",
-  "versionCode": 11,
+  "version": "0.1.8",
+  "versionCode": 9,
   "minimumSupportedVersionCode": 2,
-  "apkUrl": "https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.10+11/enano-0.1.10-11.apk",
-  "sha256": "88d6f9fc80f929e0248361349d6e8793100f386b6e90f88384145d1539a03c8c",
-  "releaseNotes": "3D Sinema Salonu v3: ayakta ve yürürken karakterlerin canlı görünmesi için çift senkronizasyon (RTDB bölge algılama + Firestore yedek), sol tarafta anlık salon etkinlik logları (katılım/ayrılma, oynat/durdur/sil, ±10 sn sarma, koltuk ve ışık). Uygulama içi güncelleme SHA-256 ile doğrulanır."
+  "apkUrl": "https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.8+9/enano-0.1.8-9.apk",
+  "sha256": "d4072fd25dd1f0409b32fb7ee97b2aca2f8c2f25086b4133ee68f17cd7ed8382",
+  "releaseNotes": "3D Sinema Salonu v4: 2 GB RAM tabletler için 60 FPS akıcılık iyileştirmesi (sabit FPS sınırı kaldırıldı, dinamik çözünürlük ve mediump shader), YouTube 1080p / en yüksek kalite kilidi, sinema mikrofonu RTDB+Firestore yedekli onarım, gelişmiş dokular/ışık yansımaları/karakter ve animasyonlar, yenilenmiş ışık ve video kontrol panelleri."
 }

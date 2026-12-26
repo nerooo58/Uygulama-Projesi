@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../calls/call_model.dart';
 import '../calls/webrtc_media_engine.dart';
@@ -131,8 +132,40 @@ class VoiceRoomController extends ChangeNotifier {
   Widget? buildLocalVideoView({bool mirror = true}) =>
       _engine?.buildLocalVideoView(mirror: mirror);
 
+  Widget? buildLocalVideoViewWithFit({
+    bool mirror = true,
+    bool fillScreen = true,
+  }) {
+    final engine = _engine;
+    if (engine is WebRtcVoiceMeshEngine) {
+      return engine.buildLocalVideoViewWithFit(
+        mirror: mirror,
+        objectFit: fillScreen
+            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+            : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+      );
+    }
+    return engine?.buildLocalVideoView(mirror: mirror);
+  }
+
   Widget? buildRemoteVideoView(String peerUid) =>
       _engine?.buildRemoteVideoView(peerUid);
+
+  Widget? buildRemoteVideoViewWithFit(
+    String peerUid, {
+    bool fillScreen = true,
+  }) {
+    final engine = _engine;
+    if (engine is WebRtcVoiceMeshEngine) {
+      return engine.buildRemoteVideoViewWithFit(
+        peerUid,
+        objectFit: fillScreen
+            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+            : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+      );
+    }
+    return engine?.buildRemoteVideoView(peerUid);
+  }
 
   bool hasRemoteVideoFor(String peerUid) =>
       _engine?.hasRemoteVideoFor(peerUid) ?? false;

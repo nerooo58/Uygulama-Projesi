@@ -43,6 +43,44 @@ function createContactShadowTexture() {
   return tex;
 }
 
+function createSoftGlowTexture(innerAlpha = 0.85) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+  grad.addColorStop(0, `rgba(255, 255, 255, ${innerAlpha})`);
+  grad.addColorStop(0.35, `rgba(255, 255, 255, ${innerAlpha * 0.42})`);
+  grad.addColorStop(0.7, `rgba(255, 255, 255, ${innerAlpha * 0.12})`);
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+}
+
+function createFloorBounceTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(64, 18, 6, 64, 34, 94);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.34)');
+  grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.10)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+}
+
 function createScreenStandbyTexture(statusText) {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -106,12 +144,20 @@ function createFloorTexture() {
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#11162e';
+  ctx.fillStyle = '#0f142b';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle dark carpet weave diamonds
-  ctx.strokeStyle = 'rgba(116, 134, 210, 0.09)';
-  ctx.lineWidth = 1;
+  // Subtle plush carpet tonal variation
+  const tileGrad = ctx.createLinearGradient(0, 0, 256, 256);
+  tileGrad.addColorStop(0, 'rgba(42, 54, 108, 0.18)');
+  tileGrad.addColorStop(0.5, 'rgba(12, 16, 38, 0.10)');
+  tileGrad.addColorStop(1, 'rgba(60, 44, 104, 0.16)');
+  ctx.fillStyle = tileGrad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Woven diamond carpet pattern with secondary highlight thread
+  ctx.strokeStyle = 'rgba(124, 146, 228, 0.12)';
+  ctx.lineWidth = 1.2;
   for (let i = -256; i <= 512; i += 32) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -122,17 +168,28 @@ function createFloorTexture() {
     ctx.lineTo(i + 256, 0);
     ctx.stroke();
   }
+  ctx.strokeStyle = 'rgba(85, 230, 224, 0.05)';
+  ctx.lineWidth = 1;
+  for (let i = -256; i <= 512; i += 64) {
+    ctx.beginPath();
+    ctx.moveTo(i + 16, 0);
+    ctx.lineTo(i + 272, 256);
+    ctx.stroke();
+  }
 
-  // Subtle tile border accent
-  ctx.strokeStyle = 'rgba(85, 230, 224, 0.12)';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(1, 1, 254, 254);
+  // Tile seam & soft inner bevel
+  ctx.strokeStyle = 'rgba(5, 7, 18, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(0, 0, 256, 256);
+  ctx.strokeStyle = 'rgba(85, 230, 224, 0.11)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(3, 3, 250, 250);
 
   // Micro fiber texture flecks for crisp close-up detail
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
-  for (let y = 6; y < 256; y += 16) {
-    for (let x = 6; x < 256; x += 16) {
-      ctx.fillRect(x + ((y * 3) % 7), y, 2, 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+  for (let y = 6; y < 256; y += 12) {
+    for (let x = 6; x < 256; x += 12) {
+      ctx.fillRect(x + ((y * 5) % 7), y, 2, 1);
     }
   }
 
@@ -189,26 +246,37 @@ function createWallTexture() {
   const ctx = canvas.getContext('2d');
 
   const baseGrad = ctx.createLinearGradient(0, 0, 0, 256);
-  baseGrad.addColorStop(0, '#141936');
-  baseGrad.addColorStop(0.75, '#192043');
-  baseGrad.addColorStop(1, '#0e1328');
+  baseGrad.addColorStop(0, '#131834');
+  baseGrad.addColorStop(0.58, '#1b2247');
+  baseGrad.addColorStop(0.80, '#161b3a');
+  baseGrad.addColorStop(1, '#0c1125');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Acoustic fabric vertical slats
-  for (let x = 0; x < 256; x += 32) {
-    ctx.fillStyle = 'rgba(8, 10, 22, 0.28)';
-    ctx.fillRect(x, 0, 4, 256);
-    ctx.fillStyle = 'rgba(130, 148, 220, 0.06)';
-    ctx.fillRect(x + 4, 0, 3, 256);
+  // Walnut-obsidian acoustic slats with subtle grain shading
+  for (let x = 0; x < 256; x += 16) {
+    ctx.fillStyle = x % 32 === 0 ? 'rgba(6, 8, 18, 0.34)' : 'rgba(9, 12, 26, 0.20)';
+    ctx.fillRect(x, 0, 3, 256);
+    ctx.fillStyle = 'rgba(138, 156, 232, 0.075)';
+    ctx.fillRect(x + 3, 0, 2, 256);
+    ctx.fillStyle = 'rgba(48, 36, 62, 0.14)';
+    ctx.fillRect(x + 5, 0, 9, 256);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
+    ctx.fillRect(x + 8, (x * 7) % 120, 1, 90);
   }
 
-  // Horizontal panel seams & bottom wainscot molding band
-  ctx.fillStyle = 'rgba(8, 10, 22, 0.35)';
-  ctx.fillRect(0, 126, 256, 3);
-  ctx.fillRect(0, 206, 256, 6);
-  ctx.fillStyle = 'rgba(120, 140, 225, 0.08)';
-  ctx.fillRect(0, 212, 256, 3);
+  // Horizontal panel seams & beveled wainscot molding band
+  ctx.fillStyle = 'rgba(7, 9, 20, 0.48)';
+  ctx.fillRect(0, 124, 256, 4);
+  ctx.fillStyle = 'rgba(135, 155, 235, 0.09)';
+  ctx.fillRect(0, 128, 256, 2);
+
+  ctx.fillStyle = 'rgba(7, 9, 20, 0.56)';
+  ctx.fillRect(0, 204, 256, 7);
+  ctx.fillStyle = 'rgba(85, 230, 224, 0.12)';
+  ctx.fillRect(0, 211, 256, 2);
+  ctx.fillStyle = 'rgba(120, 140, 225, 0.09)';
+  ctx.fillRect(0, 213, 256, 3);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -224,18 +292,25 @@ function createCeilingTexture() {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#0d1124';
+  ctx.fillStyle = '#0c1022';
   ctx.fillRect(0, 0, 128, 128);
 
-  // Recessed ceiling coffer bevel
-  ctx.strokeStyle = 'rgba(38, 48, 92, 0.55)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(4, 4, 120, 120);
-  ctx.fillStyle = 'rgba(7, 9, 20, 0.45)';
+  // Recessed ceiling coffer bevel + soft ambient gradient
+  const cofGrad = ctx.createRadialGradient(64, 64, 10, 64, 64, 68);
+  cofGrad.addColorStop(0, 'rgba(34, 44, 86, 0.25)');
+  cofGrad.addColorStop(1, 'rgba(6, 8, 18, 0.55)');
+  ctx.fillStyle = cofGrad;
   ctx.fillRect(10, 10, 108, 108);
 
+  ctx.strokeStyle = 'rgba(54, 68, 126, 0.58)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(4, 4, 120, 120);
+  ctx.strokeStyle = 'rgba(85, 230, 224, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(11, 11, 106, 106);
+
   // Acoustic pinholes
-  ctx.fillStyle = 'rgba(120, 138, 215, 0.07)';
+  ctx.fillStyle = 'rgba(136, 154, 232, 0.08)';
   for (let y = 18; y < 114; y += 14) {
     for (let x = 18; x < 114; x += 14) {
       ctx.fillRect(x, y, 2, 2);
@@ -256,11 +331,14 @@ function createVelvetSeatTexture() {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#d8deff';
+  const seatGrad = ctx.createRadialGradient(64, 58, 8, 64, 64, 78);
+  seatGrad.addColorStop(0, '#eef1ff');
+  seatGrad.addColorStop(1, '#bcc5ec');
+  ctx.fillStyle = seatGrad;
   ctx.fillRect(0, 0, 128, 128);
 
-  // Quilted luxury theater stitching
-  ctx.strokeStyle = 'rgba(40, 48, 90, 0.28)';
+  // Quilted luxury theater stitching & button tufts
+  ctx.strokeStyle = 'rgba(32, 38, 78, 0.34)';
   ctx.lineWidth = 2;
   for (let i = -128; i <= 256; i += 32) {
     ctx.beginPath();
@@ -272,7 +350,15 @@ function createVelvetSeatTexture() {
     ctx.lineTo(i + 128, 0);
     ctx.stroke();
   }
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.fillStyle = 'rgba(20, 24, 52, 0.38)';
+  for (let y = 32; y <= 96; y += 32) {
+    for (let x = 32; x <= 96; x += 32) {
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
   ctx.lineWidth = 3;
   ctx.strokeRect(5, 5, 118, 118);
 
@@ -289,14 +375,23 @@ function createStageWoodTexture() {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#181c36';
+  ctx.fillStyle = '#1b1e39';
   ctx.fillRect(0, 0, 128, 128);
 
   for (let y = 0; y < 128; y += 16) {
-    ctx.fillStyle = y % 32 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.16)';
+    const shade = y % 32 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.18)';
+    ctx.fillStyle = shade;
     ctx.fillRect(0, y, 128, 14);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillStyle = 'rgba(130, 110, 185, 0.06)';
+    ctx.fillRect((y * 5) % 90, y + 4, 42, 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
     ctx.fillRect(0, y + 14, 128, 2);
+  }
+  // Subtle vertical plank joints
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+  for (let y = 0; y < 128; y += 16) {
+    const jx = ((y / 16) * 43 + 18) % 128;
+    ctx.fillRect(jx, y, 2, 16);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -373,11 +468,47 @@ export function buildCinemaRoom(scene) {
   const stageTex = createStageWoodTexture();
   const velvetTex = createVelvetSeatTexture();
   const contactShadowTex = createContactShadowTexture();
+  const softGlowTex = createSoftGlowTexture(0.72);
+  const floorBounceTex = createFloorBounceTexture();
 
   const wallMat = new THREE.MeshLambertMaterial({ map: wallTex });
   const ceilingMat = new THREE.MeshLambertMaterial({ map: ceilingTex });
   const floorMat = new THREE.MeshLambertMaterial({ map: floorTex });
   const aisleMat = new THREE.MeshLambertMaterial({ map: aisleTex });
+
+  // Ultra-cheap additive light-bounce reflection materials (0 real light cost)
+  const sconceHaloMat = new THREE.MeshBasicMaterial({
+    map: softGlowTex,
+    color: 0xb45dff,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const coveGlowMat = new THREE.MeshBasicMaterial({
+    map: softGlowTex,
+    color: 0x55e6e0,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const floorBounceMat = new THREE.MeshBasicMaterial({
+    map: floorBounceTex,
+    color: 0x7c8cff,
+    transparent: true,
+    opacity: 0.28,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const screenHaloMat = new THREE.MeshBasicMaterial({
+    map: softGlowTex,
+    color: 0x6e85ff,
+    transparent: true,
+    opacity: 0.26,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
 
   // Floor
   const floor = new THREE.Mesh(
@@ -466,6 +597,7 @@ export function buildCinemaRoom(scene) {
   const sconceGlowGeo = new THREE.BoxGeometry(0.06, 0.76, 0.10);
   const sconceHousings = new THREE.InstancedMesh(sconceHousingGeo, sconceHousingMat, 6);
   const sconceGlows = new THREE.InstancedMesh(sconceGlowGeo, secondaryLightMat, 6);
+  const sconceHaloGeo = new THREE.PlaneGeometry(1.9, 3.0);
   let sconceIdx = 0;
   for (const z of [-4.2, 0.8, 5.8]) {
     for (const side of [-1, 1]) {
@@ -476,6 +608,12 @@ export function buildCinemaRoom(scene) {
       dummy.position.set(side * (halfWidth - 0.18), 2.85, z);
       dummy.updateMatrix();
       sconceGlows.setMatrixAt(sconceIdx, dummy.matrix);
+
+      // Soft additive wall-wash halo behind each sconce
+      const halo = new THREE.Mesh(sconceHaloGeo, sconceHaloMat);
+      halo.position.set(side * (halfWidth - 0.04), 2.85, z);
+      halo.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      roomGroup.add(halo);
       sconceIdx++;
     }
   }
@@ -519,6 +657,7 @@ export function buildCinemaRoom(scene) {
   const panelGeo = new THREE.BoxGeometry(2.8, 0.05, 0.45);
   const panelTrimGeo = new THREE.BoxGeometry(3.02, 0.08, 0.62);
   const panelTrimMat = new THREE.MeshLambertMaterial({ color: 0x1a2042 });
+  const coveGlowGeo = new THREE.PlaneGeometry(5.6, 2.4);
   for (const z of [-4.2, 0.8, 5.8]) {
     const trim = new THREE.Mesh(panelTrimGeo, panelTrimMat);
     trim.position.set(0, height - 0.02, z);
@@ -527,6 +666,11 @@ export function buildCinemaRoom(scene) {
     const ceilingPanel = new THREE.Mesh(panelGeo, panelMat);
     ceilingPanel.position.set(0, height - 0.045, z);
     roomGroup.add(ceilingPanel);
+
+    const coveGlow = new THREE.Mesh(coveGlowGeo, coveGlowMat);
+    coveGlow.rotation.x = Math.PI / 2;
+    coveGlow.position.set(0, height - 0.075, z);
+    roomGroup.add(coveGlow);
   }
 
   // Rear exit door frame + paneled door + handle + backlit ÇIKIŞ sign
@@ -695,8 +839,17 @@ export function buildCinemaRoom(scene) {
   };
   roomGroup.add(screenMesh);
 
-  // Screen ambient bounce light
-  const screenLight = new THREE.PointLight(0x7c8cff, 2.1, 18, 1.5);
+  // Screen ambient bounce light + lightweight additive wall halo & floor reflection
+  const screenHalo = new THREE.Mesh(new THREE.PlaneGeometry(16.6, 7.6), screenHaloMat);
+  screenHalo.position.set(0, SCREEN_CENTER.y, -9.96);
+  roomGroup.add(screenHalo);
+
+  const floorBounce = new THREE.Mesh(new THREE.PlaneGeometry(15.2, 9.8), floorBounceMat);
+  floorBounce.rotation.x = -Math.PI / 2;
+  floorBounce.position.set(0, 0.012, -3.2);
+  roomGroup.add(floorBounce);
+
+  const screenLight = new THREE.PointLight(0x7c8cff, 2.25, 19, 1.45);
   screenLight.position.set(0, 3.6, -7.4);
   roomGroup.add(screenLight);
 
@@ -873,6 +1026,24 @@ export function buildCinemaRoom(scene) {
   const softIndigo = new THREE.Color(0x6e85ff);
   const darkPanelBase = new THREE.Color(0x131830);
 
+  let currentLightsOn = true;
+  let currentBrightness = 0.85;
+  let currentHasVideo = false;
+
+  function refreshBounceReflections() {
+    if (currentHasVideo) {
+      floorBounceMat.color.setHex(0x9fb8ff);
+      floorBounceMat.opacity = currentLightsOn ? 0.24 : 0.42;
+      screenHaloMat.color.setHex(0x88a8ff);
+      screenHaloMat.opacity = currentLightsOn ? 0.22 : 0.36;
+    } else {
+      floorBounceMat.color.copy(tmpColor).lerp(softIndigo, 0.5);
+      floorBounceMat.opacity = currentLightsOn ? 0.14 + 0.12 * currentBrightness : 0.16;
+      screenHaloMat.color.copy(tmpColor).lerp(softIndigo, 0.45);
+      screenHaloMat.opacity = currentLightsOn ? 0.16 + 0.14 * currentBrightness : 0.18;
+    }
+  }
+
   function setLighting(lighting, sceneLights) {
     const lightsOn = lighting ? lighting.lightsOn !== false : true;
     const cleanHex = normalizeHexColor(lighting && lighting.lightColor);
@@ -880,6 +1051,8 @@ export function buildCinemaRoom(scene) {
       ? THREE.MathUtils.clamp(lighting.lightBrightness, 0.15, 1.0)
       : 0.85;
 
+    currentLightsOn = lightsOn;
+    currentBrightness = brightness;
     tmpColor.setHex(parseInt(cleanHex, 16));
     switchLeverPivot.rotation.x = lightsOn ? -0.38 : 0.38;
 
@@ -892,6 +1065,11 @@ export function buildCinemaRoom(scene) {
       trimHighlightMat.color.copy(tmpColor).lerp(softWhite, 0.2).multiplyScalar(0.42 + 0.5 * brightness);
       panelMat.color.copy(darkPanelBase).lerp(tmpColor, 0.25 + 0.65 * brightness);
       switchLedMat.color.copy(tmpColor);
+
+      sconceHaloMat.color.copy(tmpColor).lerp(softIndigo, 0.35);
+      sconceHaloMat.opacity = 0.16 + brightness * 0.38;
+      coveGlowMat.color.copy(tmpColor).lerp(softWhite, 0.18);
+      coveGlowMat.opacity = 0.12 + brightness * 0.32;
 
       if (overhead) {
         overhead.color.copy(tmpColor).lerp(softWhite, 0.35);
@@ -908,6 +1086,9 @@ export function buildCinemaRoom(scene) {
       panelMat.color.setHex(0x0b0e1e);
       switchLedMat.color.copy(tmpColor).multiplyScalar(0.5);
 
+      sconceHaloMat.opacity = 0.04;
+      coveGlowMat.opacity = 0.02;
+
       if (overhead) {
         overhead.intensity = 0.06;
       }
@@ -916,15 +1097,17 @@ export function buildCinemaRoom(scene) {
         hemi.intensity = 0.18;
       }
     }
+    refreshBounceReflections();
   }
 
   function setScreenActive(hasVideo, messageText) {
-    if (hasVideo) {
+    currentHasVideo = Boolean(hasVideo);
+    if (currentHasVideo) {
       screenLight.color.setHex(0xa8bfff);
-      screenLight.intensity = 2.6;
+      screenLight.intensity = 2.8;
     } else {
       screenLight.color.setHex(0x7c8cff);
-      screenLight.intensity = 2.0;
+      screenLight.intensity = 2.1;
       if (messageText && messageText !== lastStandbyText) {
         lastStandbyText = messageText;
         const nextTex = createScreenStandbyTexture(messageText);
@@ -935,6 +1118,7 @@ export function buildCinemaRoom(scene) {
         screenSurfaceMat.needsUpdate = true;
       }
     }
+    refreshBounceReflections();
   }
 
   function clampPlayerPosition(x, z, radius = 0.38) {

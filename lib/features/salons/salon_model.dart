@@ -415,6 +415,9 @@ class SalonAvatarState {
     required this.displayName,
     this.seatIndex,
     this.updatedAtMs = 0,
+    this.seq = 0,
+    this.vx = 0.0,
+    this.vz = 0.0,
   });
 
   final String uid;
@@ -426,6 +429,9 @@ class SalonAvatarState {
   final String displayName;
   final int? seatIndex;
   final int updatedAtMs;
+  final int seq;
+  final double vx;
+  final double vz;
 
   Map<String, Object?> toJsonForBridge() => <String, Object?>{
     'uid': uid,
@@ -436,6 +442,9 @@ class SalonAvatarState {
     'characterKey': characterKey,
     'displayName': displayName,
     'seatIndex': seatIndex,
+    'seq': seq,
+    'vx': vx,
+    'vz': vz,
   };
 
   static SalonAvatarState? fromRtdbMap(String uid, Map<dynamic, dynamic> raw) {
@@ -447,6 +456,9 @@ class SalonAvatarState {
     final rawName = raw['displayName'];
     final rawSeat = raw['seatIndex'];
     final rawUpdated = raw['updatedAt'];
+    final rawSeq = raw['seq'];
+    final rawVx = raw['vx'];
+    final rawVz = raw['vz'];
     if (rawX is! num || rawZ is! num || rawRotY is! num) return null;
 
     final anim =
@@ -472,6 +484,10 @@ class SalonAvatarState {
       updatedAtMs = rawUpdated.millisecondsSinceEpoch;
     }
 
+    final seq = rawSeq is num && rawSeq.toInt() >= 0 ? rawSeq.toInt() : 0;
+    final vx = rawVx is num && rawVx.isFinite ? rawVx.toDouble().clamp(-8.0, 8.0) : 0.0;
+    final vz = rawVz is num && rawVz.isFinite ? rawVz.toDouble().clamp(-8.0, 8.0) : 0.0;
+
     return SalonAvatarState(
       uid: uid,
       x: rawX.toDouble(),
@@ -482,6 +498,9 @@ class SalonAvatarState {
       displayName: displayName,
       seatIndex: seatIndex,
       updatedAtMs: updatedAtMs,
+      seq: seq,
+      vx: vx,
+      vz: vz,
     );
   }
 

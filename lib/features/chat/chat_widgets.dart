@@ -285,6 +285,8 @@ class MessageBubble extends StatelessWidget {
     required this.message,
     required this.isMine,
     required this.onLongPress,
+    this.groupedMessages,
+    this.onMessageLongPress,
     this.peerLastReadAt,
     this.maxWidth,
     this.animateEntrance = false,
@@ -293,8 +295,10 @@ class MessageBubble extends StatelessWidget {
   });
 
   final ChatMessageRecord message;
+  final List<ChatMessageRecord>? groupedMessages;
   final bool isMine;
   final VoidCallback onLongPress;
+  final ValueChanged<ChatMessageRecord>? onMessageLongPress;
   final DateTime? peerLastReadAt;
   final double? maxWidth;
   final bool animateEntrance;
@@ -363,11 +367,89 @@ class MessageBubble extends StatelessWidget {
     return !peerLastReadAt.isBefore(createdAt);
   }
 
+  Widget _buildSingleItemContent({
+    required ChatMessageRecord item,
+    required DateTime effectiveNow,
+    required double photoMaxWidth,
+    required bool showInlineEdited,
+  }) {
+    final hasCaption = item.text.trim().isNotEmpty;
+    if (item.isDeleted) {
+      return Row(
+        key: Key('msg-deleted-${item.id}'),
+        mainAxisSize: MainAxisSize.min,
+        children: const [
+          Icon(
+            Icons.block_rounded,
+            size: 15,
+            color: Color(0x99B3BBD4),
+          ),
+          SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              ChatFormatting.deletedMessageText,
+              style: TextStyle(
+                color: Color(0xC2CBD2EA),
+                fontSize: 14,
+                fontStyle: FontStyle.italic,
+                height: 1.32,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: isMine
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (item.hasImage) ...[
+          ChatPhotoAttachment(
+            messageId: item.id,
+            imageUrl: item.imageUrl!,
+            isExpired: item.isImageExpiredAt(effectiveNow),
+            caption: item.text,
+            maxWidth: photoMaxWidth,
+          ),
+          if (hasCaption) const SizedBox(height: 6),
+        ],
+        if (hasCaption || !item.hasImage)
+          LinkifiedMessageText(
+            text: item.text,
+            style: const TextStyle(
+              color: Color(0xFFF5F7FF),
+              fontSize: 15,
+              height: 1.35,
+            ),
+          ),
+        if (showInlineEdited && item.isEdited)
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Text(
+              'düzenlendi',
+              style: TextStyle(
+                color: Color(0x9EC5CCE2),
+                fontSize: 9.8,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final timeLabel = ChatFormatting.formatMessageTime(message.createdAt);
+    final items = (groupedMessages != null && groupedMessages!.isNotEmpty)
+        ? groupedMessages!
+        : <ChatMessageRecord>[message];
+    final lastItem = items.last;
+    final isGrouped = items.length > 1;
+    final timeLabel = ChatFormatting.formatMessageTime(lastItem.createdAt);
     final isRead = isReadByPeer(
-      message: message,
+      message: lastItem,
       isMine: isMine,
       peerLastReadAt: peerLastReadAt,
     );
@@ -375,68 +457,58 @@ class MessageBubble extends StatelessWidget {
         maxWidth ?? (math.min(MediaQuery.sizeOf(context).width, 860.0) * 0.78);
 
     final effectiveNow = now ?? DateTime.now();
-    final hasCaption = message.text.trim().isNotEmpty;
     final photoMaxWidth = (effectiveMaxWidth - 28).clamp(150.0, 260.0);
 
     final content = Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 13, 8),
+      padding: const EdgeInsets.fromLTRB(14, 9, 13, 8),
       child: Column(
         crossAxisAlignment: isMine
             ? CrossAxisAlignment.end
             : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (message.isDeleted)
-            Row(
-              key: Key('msg-deleted-${message.id}'),
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Icon(
-                  Icons.block_rounded,
-                  size: 15,
-                  color: Color(0x99B3BBD4),
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0)
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: (items[i - 1].hasImage || items[i].hasImage)
+                      ? 5
+                      : 2.5,
                 ),
-                SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    ChatFormatting.deletedMessageText,
-                    style: TextStyle(
-                      color: Color(0xC2CBD2EA),
-                      fontSize: 14,
-                      fontStyle: FontStyle.italic,
-                      height: 1.32,
-                    ),
+                child: (items[i - 1].hasImage || items[i].hasImage)
+                    ? const SizedBox(height: 1)
+                    : const SizedBox.shrink(),
+              ),
+            if (isGrouped)
+              InkWell(
+                onLongPress: () => onMessageLongPress != null
+                    ? onMessageLongPress!(items[i])
+                    : onLongPress(),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 1.5),
+                  child: _buildSingleItemContent(
+                    item: items[i],
+                    effectiveNow: effectiveNow,
+                    photoMaxWidth: photoMaxWidth,
+                    showInlineEdited: i < items.length - 1,
                   ),
                 ),
-              ],
-            )
-          else ...[
-            if (message.hasImage) ...[
-              ChatPhotoAttachment(
-                messageId: message.id,
-                imageUrl: message.imageUrl!,
-                isExpired: message.isImageExpiredAt(effectiveNow),
-                caption: message.text,
-                maxWidth: photoMaxWidth,
-              ),
-              if (hasCaption) const SizedBox(height: 7),
-            ],
-            if (hasCaption || !message.hasImage)
-              LinkifiedMessageText(
-                text: message.text,
-                style: const TextStyle(
-                  color: Color(0xFFF5F7FF),
-                  fontSize: 15,
-                  height: 1.36,
-                ),
+              )
+            else
+              _buildSingleItemContent(
+                item: items[i],
+                effectiveNow: effectiveNow,
+                photoMaxWidth: photoMaxWidth,
+                showInlineEdited: false,
               ),
           ],
-          if (timeLabel.isNotEmpty || message.isEdited || isMine) ...[
+          if (timeLabel.isNotEmpty || lastItem.isEdited || isMine) ...[
             const SizedBox(height: 5),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (message.isEdited)
+                if (lastItem.isEdited)
                   const Padding(
                     padding: EdgeInsets.only(right: 5),
                     child: Text(
@@ -465,8 +537,8 @@ class MessageBubble extends StatelessWidget {
                     isRead ? Icons.done_all_rounded : Icons.done_rounded,
                     key: Key(
                       isRead
-                          ? 'msg-read-receipt-${message.id}'
-                          : 'msg-sent-receipt-${message.id}',
+                          ? 'msg-read-receipt-${lastItem.id}'
+                          : 'msg-sent-receipt-${lastItem.id}',
                     ),
                     size: 15,
                     color: isRead
@@ -492,11 +564,13 @@ class MessageBubble extends StatelessWidget {
                   decoration: _mineFillDecoration,
                   child: Material(
                     color: Colors.transparent,
-                    child: InkWell(
-                      onLongPress: onLongPress,
-                      borderRadius: _mineInnerRadius,
-                      child: content,
-                    ),
+                    child: isGrouped
+                        ? content
+                        : InkWell(
+                            onLongPress: onLongPress,
+                            borderRadius: _mineInnerRadius,
+                            child: content,
+                          ),
                   ),
                 ),
               ),
@@ -508,11 +582,13 @@ class MessageBubble extends StatelessWidget {
               decoration: _peerDecoration,
               child: Material(
                 color: Colors.transparent,
-                child: InkWell(
-                  onLongPress: onLongPress,
-                  borderRadius: _peerRadius,
-                  child: content,
-                ),
+                child: isGrouped
+                    ? content
+                    : InkWell(
+                        onLongPress: onLongPress,
+                        borderRadius: _peerRadius,
+                        child: content,
+                      ),
               ),
             ),
           );

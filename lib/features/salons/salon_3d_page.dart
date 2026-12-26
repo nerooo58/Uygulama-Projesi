@@ -81,12 +81,19 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   final ScrollController _logScrollController = ScrollController();
   final List<SalonLogEntry> _localFallbackLogs = <SalonLogEntry>[];
   final Set<String> _evictingUids = <String>{};
+  final Map<String, int> _rtdbLastSeenLocalMs = <String, int>{};
+  final Map<String, int> _lastAcceptedSeqByUid = <String, int>{};
   List<SalonAvatarState> _latestAvatars = const <SalonAvatarState>[];
   List<SalonAvatarState> _latestFirestoreAvatars = const <SalonAvatarState>[];
-  SalonAvatarState? _lastLocalAvatarState;
+  SalonAvatarState? _pendingRtdbState;
+  SalonAvatarState? _pendingFsState;
+  bool _rtdbWriteInFlight = false;
+  bool _fsWriteInFlight = false;
+  String _lastPushedAvatarsJson = '';
   String? _lastFsSyncedAnimState;
   int? _lastFsSyncedSeatIndex;
   int _lastFirestoreAvatarSyncMs = 0;
+  int _localAvatarSeq = 0;
   int _serverTimeOffsetMs = 0;
   int _localLogSeq = 0;
   String _lastVideoKey = '';
@@ -126,6 +133,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
       _salonVoice = SalonVoiceController(
         salonId: _salon.id,
         currentUid: widget.currentUid,
+        serverId: widget.serverId,
       );
       _ownsSalonVoice = true;
     }
@@ -481,6 +489,11 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     _fsAvatarsSub = null;
     _logsSub = null;
     _timeOffsetSub = null;
+    _rtdbLastSeenLocalMs.clear();
+    _lastAcceptedSeqByUid.clear();
+    _lastPushedAvatarsJson = '';
+    _pendingRtdbState = null;
+    _pendingFsState = null;
     if (!mounted) return;
     setState(() {
       _sceneReady = false;
@@ -614,7 +627,6 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
       characterKey: widget.character.key,
       displayName: _actorName,
     );
-    _lastLocalAvatarState = seedState;
     try {
       await _repository.registerAvatarDisconnectCleanup(
         salonId: _salon.id,
@@ -649,15 +661,77 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     return false;
   }
 
-  void _publishLocalAvatarState(SalonAvatarState state) {
-    _lastLocalAvatarState = state;
+  void _flushRtdbAvatarWrite() {
+    if (_rtdbWriteInFlight) return;
+    final next = _pendingRtdbState;
+    if (next == null) return;
+    _pendingRtdbState = null;
+    _rtdbWriteInFlight = true;
     unawaited(
-      _repository.updateMyAvatar(salonId: _salon.id, state: state).then((ok) {
-        if (!ok && mounted) {
-          _rtdbHealthy = false;
-        }
-      }),
+      _repository
+          .updateMyAvatar(salonId: _salon.id, state: next)
+          .then((ok) {
+            if (mounted) {
+              _rtdbHealthy = ok;
+            }
+          })
+          .catchError((_) {
+            if (mounted) {
+              _rtdbHealthy = false;
+            }
+          })
+          .whenComplete(() {
+            _rtdbWriteInFlight = false;
+            if (!mounted) return;
+            if (_pendingRtdbState != null) {
+              _flushRtdbAvatarWrite();
+            }
+          }),
     );
+  }
+
+  void _flushFirestoreAvatarWrite() {
+    if (_fsWriteInFlight) return;
+    final next = _pendingFsState;
+    if (next == null) return;
+    _pendingFsState = null;
+    _fsWriteInFlight = true;
+    _lastFirestoreAvatarSyncMs = DateTime.now().millisecondsSinceEpoch;
+    _lastFsSyncedAnimState = next.animState;
+    _lastFsSyncedSeatIndex = next.seatIndex;
+    unawaited(
+      _repository
+          .updateMyFirestoreAvatar(
+            serverId: widget.serverId,
+            salonId: _salon.id,
+            state: next,
+          )
+          .catchError((_) {})
+          .whenComplete(() {
+            _fsWriteInFlight = false;
+            if (!mounted) return;
+            if (_pendingFsState != null) {
+              final nowMs = DateTime.now().millisecondsSinceEpoch;
+              final waitMs = 180 - (nowMs - _lastFirestoreAvatarSyncMs);
+              if (waitMs <= 0) {
+                _flushFirestoreAvatarWrite();
+              } else {
+                _firestoreAvatarTrailingTimer?.cancel();
+                _firestoreAvatarTrailingTimer = Timer(
+                  Duration(milliseconds: waitMs),
+                  () {
+                    if (mounted) _flushFirestoreAvatarWrite();
+                  },
+                );
+              }
+            }
+          }),
+    );
+  }
+
+  void _publishLocalAvatarState(SalonAvatarState state) {
+    _pendingRtdbState = state;
+    _flushRtdbAvatarWrite();
 
     final discreteChanged =
         state.animState != _lastFsSyncedAnimState ||
@@ -666,37 +740,19 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
         !_rtdbHealthy || _hasRemoteMemberMissingFromRtdb() || discreteChanged;
     if (!needsFirestoreLiveSync) return;
 
+    _pendingFsState = state;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final minIntervalMs = discreteChanged ? 90 : 350;
+    final minIntervalMs = discreteChanged ? 80 : 180;
     if (nowMs - _lastFirestoreAvatarSyncMs >= minIntervalMs) {
       _firestoreAvatarTrailingTimer?.cancel();
-      _lastFirestoreAvatarSyncMs = nowMs;
-      _lastFsSyncedAnimState = state.animState;
-      _lastFsSyncedSeatIndex = state.seatIndex;
-      unawaited(
-        _repository.updateMyFirestoreAvatar(
-          serverId: widget.serverId,
-          salonId: _salon.id,
-          state: state,
-        ),
-      );
+      _flushFirestoreAvatarWrite();
     } else {
       _firestoreAvatarTrailingTimer?.cancel();
       _firestoreAvatarTrailingTimer = Timer(
         Duration(milliseconds: minIntervalMs),
         () {
-          final latest = _lastLocalAvatarState;
-          if (!mounted || latest == null) return;
-          _lastFirestoreAvatarSyncMs = DateTime.now().millisecondsSinceEpoch;
-          _lastFsSyncedAnimState = latest.animState;
-          _lastFsSyncedSeatIndex = latest.seatIndex;
-          unawaited(
-            _repository.updateMyFirestoreAvatar(
-              serverId: widget.serverId,
-              salonId: _salon.id,
-              state: latest,
-            ),
-          );
+          if (!mounted) return;
+          _flushFirestoreAvatarWrite();
         },
       );
     }
@@ -750,6 +806,26 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
       (avatars) {
         if (!mounted) return;
         _rtdbHealthy = true;
+        final nowLocalMs = DateTime.now().millisecondsSinceEpoch;
+        final prevByUid = <String, SalonAvatarState>{
+          for (final a in _latestAvatars) a.uid: a,
+        };
+        for (final a in avatars) {
+          if (a.uid == widget.currentUid) continue;
+          final prev = prevByUid[a.uid];
+          final changed =
+              prev == null ||
+              prev.seq != a.seq ||
+              prev.updatedAtMs != a.updatedAtMs ||
+              prev.x != a.x ||
+              prev.z != a.z ||
+              prev.rotY != a.rotY ||
+              prev.animState != a.animState ||
+              prev.seatIndex != a.seatIndex;
+          if (changed) {
+            _rtdbLastSeenLocalMs[a.uid] = nowLocalMs;
+          }
+        }
         _latestAvatars = avatars;
         _pushAvatars();
       },
@@ -832,7 +908,22 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
         final rotY = decoded['rotY'];
         final animState = decoded['animState'];
         final seatIndex = decoded['seatIndex'];
+        final rawSeq = decoded['seq'];
+        final rawVx = decoded['vx'];
+        final rawVz = decoded['vz'];
         if (x is num && z is num && rotY is num) {
+          final nextSeq = rawSeq is num && rawSeq.toInt() > _localAvatarSeq
+              ? rawSeq.toInt()
+              : ++_localAvatarSeq;
+          if (nextSeq > _localAvatarSeq) {
+            _localAvatarSeq = nextSeq;
+          }
+          final vx = rawVx is num && rawVx.isFinite
+              ? rawVx.toDouble().clamp(-8.0, 8.0)
+              : 0.0;
+          final vz = rawVz is num && rawVz.isFinite
+              ? rawVz.toDouble().clamp(-8.0, 8.0)
+              : 0.0;
           _publishLocalAvatarState(
             SalonAvatarState(
               uid: widget.currentUid,
@@ -843,6 +934,9 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
               characterKey: widget.character.key,
               displayName: _actorName,
               seatIndex: seatIndex is int ? seatIndex : null,
+              seq: nextSeq,
+              vx: vx,
+              vz: vz,
             ),
           );
         }
@@ -936,6 +1030,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
       ...rtdbByUid.keys,
     }..remove(widget.currentUid);
 
+    final nowLocalMs = DateTime.now().millisecondsSinceEpoch;
     final merged = <Map<String, Object?>>[];
     var standingSlot = 0;
 
@@ -960,26 +1055,37 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
           'seatIndex': seatIdx,
           'animState': 'sit',
           'useSeatAnchor': true,
+          'vx': 0.0,
+          'vz': 0.0,
         });
         continue;
       }
 
-      // Standing or walking: choose whichever source (RTDB or Firestore live fallback)
-      // is fresher and non-stale, and never leave a standing player stuck in 'sit'.
-      SalonAvatarState? livePose;
-      if (rtdb != null && fs != null) {
-        livePose = fs.updatedAtMs > rtdb.updatedAtMs + 400 ? fs : rtdb;
-      } else {
-        livePose = rtdb ?? fs;
-      }
+      // Standing or walking: trust RTDB exclusively whenever it has updated
+      // within the last 4 seconds so RTDB and stale Firestore docs never
+      // ping-pong teleport avatars back and forth.
+      final rtdbSeenAt = _rtdbLastSeenLocalMs[uid] ?? 0;
+      final rtdbIsFresh =
+          rtdb != null && (nowLocalMs - rtdbSeenAt <= 4000 || fs == null);
+      final SalonAvatarState? livePose = rtdbIsFresh ? rtdb : (fs ?? rtdb);
 
       if (livePose != null) {
+        if (rtdbIsFresh && livePose.seq > 0) {
+          final lastSeq = _lastAcceptedSeqByUid[uid] ?? 0;
+          if (livePose.seq < lastSeq && lastSeq - livePose.seq <= 5) {
+            continue;
+          }
+          _lastAcceptedSeqByUid[uid] = livePose.seq;
+        }
         final safeAnim = livePose.animState == 'sit' ? 'idle' : livePose.animState;
         merged.add(<String, Object?>{
           'uid': uid,
           'x': livePose.x,
           'z': livePose.z,
           'rotY': livePose.rotY,
+          'vx': safeAnim == 'walk' ? livePose.vx : 0.0,
+          'vz': safeAnim == 'walk' ? livePose.vz : 0.0,
+          'seq': livePose.seq,
           'animState': safeAnim,
           'characterKey': assignedChar,
           'displayName': label,
@@ -993,6 +1099,8 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
           'x': spawnX,
           'z': 5.6,
           'rotY': 3.1416,
+          'vx': 0.0,
+          'vz': 0.0,
           'animState': 'idle',
           'characterKey': assignedChar,
           'displayName': label,
@@ -1002,6 +1110,8 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     }
 
     final payload = jsonEncode(merged);
+    if (payload == _lastPushedAvatarsJson) return;
+    _lastPushedAvatarsJson = payload;
     _evalJs('window.enanoSalon && window.enanoSalon.updateAvatars($payload);');
   }
 
@@ -1332,6 +1442,11 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     _fsAvatarsSub = null;
     _logsSub = null;
     _timeOffsetSub = null;
+    _pendingRtdbState = null;
+    _pendingFsState = null;
+    _rtdbLastSeenLocalMs.clear();
+    _lastAcceptedSeqByUid.clear();
+    _lastPushedAvatarsJson = '';
     final sendLeaveLog = _joinedLogSent
         ? _repository
               .appendSalonLog(
@@ -2195,6 +2310,18 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
     }
   }
 
+  Future<void> _pasteFromClipboard() async {
+    if (_isBusy) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty || !mounted) return;
+    setState(() {
+      _urlController.text = raw;
+      _urlController.selection = TextSelection.collapsed(offset: raw.length);
+      _error = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
@@ -2207,38 +2334,136 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
           valueListenable: widget.salonListenable,
           builder: (context, salon, _) {
             final hasVideo = salon.hasVideo;
+            final isPlaying = hasVideo && salon.isPlaying;
+            final statusColor = isPlaying
+                ? const Color(0xFF34D399)
+                : hasVideo
+                ? const Color(0xFFFFB347)
+                : PremiumTheme.cyan;
+            final statusLabel = isPlaying
+                ? 'Oynatılıyor'
+                : hasVideo
+                ? 'Duraklatıldı'
+                : 'Hazır';
+
             return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(18, 10, 18, 18 + bottomInset),
+              padding: EdgeInsets.fromLTRB(18, 10, 18, 16 + bottomInset),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Center(
                     child: Container(
-                      width: 38,
+                      width: 42,
                       height: 4,
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
-                        color: const Color(0x40FFFFFF),
+                        color: const Color(0x45FFFFFF),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                   ),
-                  const Text(
-                    'Sinema Perdesi Kontrolü',
-                    style: TextStyle(
-                      color: Color(0xFFF4F5FF),
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'YouTube bağlantısı açtığında tüm salondaki izleyicilerde senkronize oynatılır.',
-                    style: TextStyle(
-                      color: PremiumTheme.mutedText,
-                      fontSize: 12,
-                    ),
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0x40FF4FCB), Color(0x4055E6E0)],
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0x5555E6E0)),
+                        ),
+                        child: const Icon(
+                          Icons.smart_display_rounded,
+                          color: PremiumTheme.cyan,
+                          size: 21,
+                        ),
+                      ),
+                      const SizedBox(width: 11),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Sinema Perdesi',
+                              style: TextStyle(
+                                color: Color(0xFFF4F5FF),
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            SizedBox(height: 1),
+                            Text(
+                              'Tüm salon için senkronize YouTube yayını',
+                              style: TextStyle(
+                                color: PremiumTheme.mutedText,
+                                fontSize: 11.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x22B45DFF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0x66B45DFF)),
+                        ),
+                        child: const Text(
+                          '1080p',
+                          style: TextStyle(
+                            color: Color(0xFFE3C8FF),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: statusColor.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6.5,
+                              height: 6.5,
+                              decoration: BoxDecoration(
+                                color: statusColor,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              statusLabel,
+                              style: TextStyle(
+                                color: statusColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                   if (hasVideo) ...[
                     const SizedBox(height: 12),
@@ -2254,12 +2479,18 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                             ? currentPos.clamp(0.0, duration)
                             : 0.0;
                         return Container(
-                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF191F3D),
-                            borderRadius: BorderRadius.circular(14),
+                            gradient: const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xFF171D3C), Color(0xFF11152D)],
+                            ),
+                            borderRadius: BorderRadius.circular(16),
                             border: Border.all(
-                              color: const Color(0x28FFFFFF),
+                              color: isPlaying
+                                  ? const Color(0x4555E6E0)
+                                  : const Color(0x28FFFFFF),
                             ),
                           ),
                           child: Column(
@@ -2272,8 +2503,11 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                                     _formatClock(currentPos),
                                     style: const TextStyle(
                                       color: PremiumTheme.cyan,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w800,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
                                   ),
                                   Text(
@@ -2282,8 +2516,11 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                                         : '--:--',
                                     style: const TextStyle(
                                       color: PremiumTheme.mutedText,
-                                      fontSize: 12,
+                                      fontSize: 11.8,
                                       fontWeight: FontWeight.w600,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
                                   ),
                                 ],
@@ -2291,9 +2528,12 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                               SliderTheme(
                                 data: SliderTheme.of(context).copyWith(
                                   activeTrackColor: PremiumTheme.cyan,
-                                  inactiveTrackColor: const Color(0x33FFFFFF),
-                                  thumbColor: PremiumTheme.cyan,
-                                  trackHeight: 3.5,
+                                  inactiveTrackColor: const Color(0x2BFFFFFF),
+                                  thumbColor: const Color(0xFFF4F5FF),
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 6.5,
+                                  ),
+                                  trackHeight: 4,
                                   overlayColor: const Color(0x2855E6E0),
                                 ),
                                 child: Slider(
@@ -2319,64 +2559,108 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                                       : null,
                                 ),
                               ),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
-                                alignment: WrapAlignment.center,
+                              const SizedBox(height: 2),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  OutlinedButton.icon(
-                                    onPressed: _isBusy
-                                        ? null
-                                        : () => unawaited(
-                                            _runAction(widget.onRewind10),
-                                          ),
-                                    icon: const Icon(
-                                      Icons.replay_10_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('-10 sn'),
-                                  ),
-                                  FilledButton.icon(
-                                    onPressed: _isBusy
-                                        ? null
-                                        : () => unawaited(
-                                            _runAction(
-                                              widget.onTogglePlayPause,
-                                            ),
-                                          ),
-                                    icon: Icon(
-                                      salon.isPlaying
-                                          ? Icons.pause_rounded
-                                          : Icons.play_arrow_rounded,
-                                      size: 19,
-                                    ),
-                                    label: Text(
-                                      salon.isPlaying ? 'Duraklat' : 'Oynat',
-                                    ),
-                                  ),
-                                  OutlinedButton.icon(
-                                    onPressed: _isBusy
-                                        ? null
-                                        : () => unawaited(
-                                            _runAction(widget.onForward10),
-                                          ),
-                                    icon: const Icon(
-                                      Icons.forward_10_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('+10 sn'),
-                                  ),
-                                  OutlinedButton.icon(
-                                    onPressed: _isBusy
+                                  _TransportIconButton(
+                                    icon: Icons.replay_rounded,
+                                    tooltip: 'Başa Sar',
+                                    onTap: _isBusy
                                         ? null
                                         : () => unawaited(
                                             _runAction(widget.onRestart),
                                           ),
-                                    icon: const Icon(
-                                      Icons.replay_rounded,
-                                      size: 18,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  _TransportIconButton(
+                                    icon: Icons.replay_10_rounded,
+                                    tooltip: '10 sn geri',
+                                    onTap: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(widget.onRewind10),
+                                          ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(18),
+                                      onTap: _isBusy
+                                          ? null
+                                          : () => unawaited(
+                                              _runAction(
+                                                widget.onTogglePlayPause,
+                                              ),
+                                            ),
+                                      child: Ink(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 20,
+                                          vertical: 10,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            colors: [
+                                              Color(0xFFFF4FCB),
+                                              Color(0xFFB45DFF),
+                                              Color(0xFF55E6E0),
+                                            ],
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            16,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              salon.isPlaying
+                                                  ? Icons.pause_rounded
+                                                  : Icons.play_arrow_rounded,
+                                              size: 20,
+                                              color: const Color(0xFF090B1B),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              salon.isPlaying
+                                                  ? 'Duraklat'
+                                                  : 'Oynat',
+                                              style: const TextStyle(
+                                                color: Color(0xFF090B1B),
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
-                                    label: const Text('Başa Sar'),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  _TransportIconButton(
+                                    icon: Icons.forward_10_rounded,
+                                    tooltip: '10 sn ileri',
+                                    onTap: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(widget.onForward10),
+                                          ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  _TransportIconButton(
+                                    icon: Icons.delete_outline_rounded,
+                                    tooltip: 'Videoyu Kaldır',
+                                    iconColor: const Color(0xFFFF718A),
+                                    borderColor: const Color(0x45FF718A),
+                                    onTap: _isBusy
+                                        ? null
+                                        : () => unawaited(
+                                            _runAction(
+                                              widget.onClear,
+                                              closeAfter: true,
+                                            ),
+                                          ),
                                   ),
                                 ],
                               ),
@@ -2387,54 +2671,136 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                     ),
                   ],
                   const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('cinema-youtube-url-input'),
-                    controller: _urlController,
-                    enabled: !_isBusy,
-                    keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: 'YouTube bağlantısı',
-                      hintText: 'https://youtu.be/...',
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF141936),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0x28FFFFFF)),
                     ),
-                    onSubmitted: (_) => unawaited(_openVideo()),
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      _error!,
-                      style: const TextStyle(
-                        color: Color(0xFFFF8AA1),
-                        fontSize: 12.2,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  PremiumGradientButton(
-                    onPressed: _isBusy ? null : () => unawaited(_openVideo()),
-                    child: const Text('Aç'),
-                  ),
-                  if (hasVideo) ...[
-                    const SizedBox(height: 6),
-                    TextButton.icon(
-                      onPressed: _isBusy
-                          ? null
-                          : () => unawaited(
-                              _runAction(widget.onClear, closeAfter: true),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          key: const Key('cinema-youtube-url-input'),
+                          controller: _urlController,
+                          enabled: !_isBusy,
+                          keyboardType: TextInputType.url,
+                          style: const TextStyle(
+                            color: Color(0xFFF4F5FF),
+                            fontSize: 13.2,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'YouTube bağlantısı',
+                            hintText: 'https://youtu.be/...',
+                            prefixIcon: const Icon(
+                              Icons.link_rounded,
+                              color: PremiumTheme.cyan,
+                              size: 19,
                             ),
-                      icon: const Icon(
-                        Icons.clear_rounded,
-                        color: Color(0xFFFF718A),
-                      ),
-                      label: const Text(
-                        'Videoyu Temizle',
-                        style: TextStyle(color: Color(0xFFFF718A)),
-                      ),
+                            suffixIcon: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (_urlController.text.isNotEmpty)
+                                  IconButton(
+                                    tooltip: 'Temizle',
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: PremiumTheme.mutedText,
+                                    ),
+                                    onPressed: _isBusy
+                                        ? null
+                                        : () => setState(() {
+                                            _urlController.clear();
+                                            _error = null;
+                                          }),
+                                  ),
+                                TextButton.icon(
+                                  onPressed: _isBusy
+                                      ? null
+                                      : () => unawaited(_pasteFromClipboard()),
+                                  icon: const Icon(
+                                    Icons.content_paste_rounded,
+                                    size: 15,
+                                    color: PremiumTheme.cyan,
+                                  ),
+                                  label: const Text(
+                                    'Yapıştır',
+                                    style: TextStyle(
+                                      color: PremiumTheme.cyan,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          onChanged: (_) => setState(() => _error = null),
+                          onSubmitted: (_) => unawaited(_openVideo()),
+                        ),
+                        if (_error != null) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0x22FF718A),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0x55FF718A),
+                              ),
+                            ),
+                            child: Text(
+                              _error!,
+                              style: const TextStyle(
+                                color: Color(0xFFFF9FB1),
+                                fontSize: 11.8,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  ],
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Kapat'),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: PremiumGradientButton(
+                          onPressed: _isBusy
+                              ? null
+                              : () => unawaited(_openVideo()),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.play_circle_fill_rounded, size: 18),
+                              const SizedBox(width: 6),
+                              Text(hasVideo ? 'Videoyu Güncelle' : 'Aç'),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 14,
+                          ),
+                          side: const BorderSide(color: Color(0x38FFFFFF)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: const Text('Kapat'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -2444,6 +2810,42 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
       ),
     );
   }
+}
+
+class _TransportIconButton extends StatelessWidget {
+  const _TransportIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.iconColor = const Color(0xFFF4F5FF),
+    this.borderColor = const Color(0x30FFFFFF),
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final Color iconColor;
+  final Color borderColor;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Material(
+      color: const Color(0xFF1D2447),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: borderColor),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(9.5),
+          child: Icon(icon, size: 19, color: iconColor),
+        ),
+      ),
+    ),
+  );
 }
 
 class _SalonLightControlsSheet extends StatefulWidget {
@@ -2507,81 +2909,242 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                   SalonLightColorCatalog.minBrightness,
                   SalonLightColorCatalog.maxBrightness,
                 );
+            final glowStrength = salon.lightsOn ? brightness : 0.0;
 
             return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(18, 10, 18, 18 + bottomInset),
+              padding: EdgeInsets.fromLTRB(18, 10, 18, 16 + bottomInset),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Center(
                     child: Container(
-                      width: 38,
+                      width: 42,
                       height: 4,
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
-                        color: const Color(0x40FFFFFF),
+                        color: const Color(0x45FFFFFF),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                   ),
-                  Row(
-                    children: [
-                      Icon(
-                        salon.lightsOn
-                            ? Icons.lightbulb_rounded
-                            : Icons.lightbulb_outline_rounded,
+                  // Live Cinema Mood Preview Banner
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 240),
+                    padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(-0.75, -0.4),
+                        radius: 1.5,
+                        colors: [
+                          salon.lightsOn
+                              ? activeColor.withValues(
+                                  alpha: 0.20 + glowStrength * 0.32,
+                                )
+                              : const Color(0xFF14182D),
+                          const Color(0xFF0E1228),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
                         color: salon.lightsOn
-                            ? activeColor
-                            : PremiumTheme.mutedText,
+                            ? activeColor.withValues(alpha: 0.55)
+                            : const Color(0x2AFFFFFF),
                       ),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Salon Işık Şalteri',
-                          style: TextStyle(
-                            color: Color(0xFFF4F5FF),
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: salon.lightsOn
+                                ? activeColor.withValues(alpha: 0.22)
+                                : const Color(0x22FFFFFF),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: salon.lightsOn
+                                  ? activeColor
+                                  : const Color(0x38FFFFFF),
+                            ),
+                            boxShadow: salon.lightsOn
+                                ? [
+                                    BoxShadow(
+                                      color: activeColor.withValues(
+                                        alpha: 0.38 * glowStrength,
+                                      ),
+                                      blurRadius: 14,
+                                      spreadRadius: 1,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Icon(
+                            salon.lightsOn
+                                ? Icons.lightbulb_rounded
+                                : Icons.lightbulb_outline_rounded,
+                            color: salon.lightsOn
+                                ? activeColor
+                                : PremiumTheme.mutedText,
+                            size: 21,
                           ),
                         ),
-                      ),
-                      Switch(
-                        key: const Key('salon-light-switch-toggle'),
-                        value: salon.lightsOn,
-                        activeThumbColor: activeColor,
-                        activeTrackColor: activeColor.withValues(alpha: 0.45),
-                        onChanged: (nextOn) => unawaited(
-                          _apply(
-                            lightsOn: nextOn,
-                            lightColor: salon.lightColor,
-                            lightBrightness: brightness,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Salon Işık Şalteri',
+                                style: TextStyle(
+                                  color: Color(0xFFF4F5FF),
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                salon.lightsOn
+                                    ? 'Açık • ${(brightness * 100).round()}% parlaklık'
+                                    : 'Kapalı • Sinema karanlık modu',
+                                style: TextStyle(
+                                  color: salon.lightsOn
+                                      ? const Color(0xFFDDE3FF)
+                                      : PremiumTheme.mutedText,
+                                  fontSize: 11.6,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Salon ışıklarını açıp kapatabilir, renk ve parlaklığı odadaki herkes için değiştirebilirsin.',
-                    style: TextStyle(
-                      color: PremiumTheme.mutedText,
-                      fontSize: 12,
+                        Switch(
+                          key: const Key('salon-light-switch-toggle'),
+                          value: salon.lightsOn,
+                          activeThumbColor: activeColor,
+                          activeTrackColor: activeColor.withValues(alpha: 0.45),
+                          onChanged: (nextOn) => unawaited(
+                            _apply(
+                              lightsOn: nextOn,
+                              lightColor: salon.lightColor,
+                              lightBrightness: brightness,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Hızlı Sahneler',
+                    style: TextStyle(
+                      color: Color(0xFFF4F5FF),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _LightScenePresetChip(
+                          icon: Icons.movie_filter_rounded,
+                          label: 'Sinema',
+                          color: const Color(0xFFFFB347),
+                          selected:
+                              salon.lightsOn &&
+                              salon.lightColor == 'ffb347' &&
+                              brightness <= 0.35,
+                          onTap: () => unawaited(
+                            _apply(
+                              lightsOn: true,
+                              lightColor: 'ffb347',
+                              lightBrightness: 0.28,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _LightScenePresetChip(
+                          icon: Icons.auto_awesome_rounded,
+                          label: 'Neon Mor',
+                          color: const Color(0xFFB45DFF),
+                          selected:
+                              salon.lightsOn &&
+                              salon.lightColor == 'b45dff' &&
+                              brightness >= 0.75,
+                          onTap: () => unawaited(
+                            _apply(
+                              lightsOn: true,
+                              lightColor: 'b45dff',
+                              lightBrightness: 0.85,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _LightScenePresetChip(
+                          icon: Icons.ac_unit_rounded,
+                          label: 'Buz Mavi',
+                          color: const Color(0xFF55E6E0),
+                          selected:
+                              salon.lightsOn &&
+                              salon.lightColor == '55e6e0' &&
+                              brightness >= 0.70,
+                          onTap: () => unawaited(
+                            _apply(
+                              lightsOn: true,
+                              lightColor: '55e6e0',
+                              lightBrightness: 0.80,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _LightScenePresetChip(
+                          icon: Icons.wb_sunny_rounded,
+                          label: 'Sıcak Altın',
+                          color: const Color(0xFFFFB347),
+                          selected:
+                              salon.lightsOn &&
+                              salon.lightColor == 'ffb347' &&
+                              brightness >= 0.70,
+                          onTap: () => unawaited(
+                            _apply(
+                              lightsOn: true,
+                              lightColor: 'ffb347',
+                              lightBrightness: 0.90,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _LightScenePresetChip(
+                          icon: Icons.nights_stay_rounded,
+                          label: 'Kapat',
+                          color: const Color(0xFF9CA6C9),
+                          selected: !salon.lightsOn,
+                          onTap: () => unawaited(
+                            _apply(
+                              lightsOn: false,
+                              lightColor: salon.lightColor,
+                              lightBrightness: brightness,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   const Text(
                     'Işık Rengi',
                     style: TextStyle(
                       color: Color(0xFFF4F5FF),
-                      fontSize: 13,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
+                    spacing: 9,
+                    runSpacing: 9,
                     children: [
                       for (final option in SalonLightColorCatalog.options)
                         GestureDetector(
@@ -2593,15 +3156,16 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                               lightBrightness: brightness,
                             ),
                           ),
-                          child: Container(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
-                              vertical: 7,
+                              vertical: 7.5,
                             ),
                             decoration: BoxDecoration(
                               color: salon.lightColor == option.hex
                                   ? option.color.withValues(alpha: 0.22)
-                                  : const Color(0xFF191F3D),
+                                  : const Color(0xFF171D3B),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: salon.lightColor == option.hex
@@ -2609,6 +3173,17 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                                     : const Color(0x28FFFFFF),
                                 width: salon.lightColor == option.hex ? 1.6 : 1,
                               ),
+                              boxShadow: salon.lightColor == option.hex &&
+                                      salon.lightsOn
+                                  ? [
+                                      BoxShadow(
+                                        color: option.color.withValues(
+                                          alpha: 0.28,
+                                        ),
+                                        blurRadius: 10,
+                                      ),
+                                    ]
+                                  : null,
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -2619,6 +3194,14 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                                   decoration: BoxDecoration(
                                     color: option.color,
                                     shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: option.color.withValues(
+                                          alpha: 0.55,
+                                        ),
+                                        blurRadius: 6,
+                                      ),
+                                    ],
                                   ),
                                 ),
                                 const SizedBox(width: 7),
@@ -2626,7 +3209,7 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                                   option.label,
                                   style: const TextStyle(
                                     color: Color(0xFFF4F5FF),
-                                    fontSize: 12,
+                                    fontSize: 11.8,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -2636,59 +3219,101 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 14),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Parlaklık',
-                        style: TextStyle(
-                          color: Color(0xFFF4F5FF),
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        '${(brightness * 100).round()}%',
-                        style: TextStyle(
-                          color: activeColor,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      activeTrackColor: activeColor,
-                      inactiveTrackColor: const Color(0x33FFFFFF),
-                      thumbColor: activeColor,
-                      trackHeight: 3.5,
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF141936),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0x28FFFFFF)),
                     ),
-                    child: Slider(
-                      key: const Key('salon-light-brightness-slider'),
-                      value: brightness,
-                      min: SalonLightColorCatalog.minBrightness,
-                      max: SalonLightColorCatalog.maxBrightness,
-                      onChanged: salon.lightsOn
-                          ? (val) => setState(() => _dragBrightness = val)
-                          : null,
-                      onChangeEnd: salon.lightsOn
-                          ? (val) {
-                              setState(() => _dragBrightness = null);
-                              unawaited(
-                                _apply(
-                                  lightsOn: salon.lightsOn,
-                                  lightColor: salon.lightColor,
-                                  lightBrightness: val,
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Parlaklık',
+                              style: TextStyle(
+                                color: Color(0xFFF4F5FF),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              '${(brightness * 100).round()}%',
+                              style: TextStyle(
+                                color: salon.lightsOn
+                                    ? activeColor
+                                    : PremiumTheme.mutedText,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.brightness_low_rounded,
+                              size: 18,
+                              color: salon.lightsOn
+                                  ? PremiumTheme.mutedText
+                                  : const Color(0x45FFFFFF),
+                            ),
+                            Expanded(
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  activeTrackColor: activeColor,
+                                  inactiveTrackColor: const Color(0x2BFFFFFF),
+                                  thumbColor: salon.lightsOn
+                                      ? const Color(0xFFF4F5FF)
+                                      : const Color(0xFF6B728F),
+                                  trackHeight: 4,
+                                  overlayColor: activeColor.withValues(
+                                    alpha: 0.22,
+                                  ),
                                 ),
-                              );
-                            }
-                          : null,
+                                child: Slider(
+                                  key: const Key(
+                                    'salon-light-brightness-slider',
+                                  ),
+                                  value: brightness,
+                                  min: SalonLightColorCatalog.minBrightness,
+                                  max: SalonLightColorCatalog.maxBrightness,
+                                  onChanged: salon.lightsOn
+                                      ? (val) =>
+                                            setState(() => _dragBrightness = val)
+                                      : null,
+                                  onChangeEnd: salon.lightsOn
+                                      ? (val) {
+                                          setState(() => _dragBrightness = null);
+                                          unawaited(
+                                            _apply(
+                                              lightsOn: salon.lightsOn,
+                                              lightColor: salon.lightColor,
+                                              lightBrightness: val,
+                                            ),
+                                          );
+                                        }
+                                      : null,
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              Icons.brightness_high_rounded,
+                              size: 19,
+                              color: salon.lightsOn
+                                  ? activeColor
+                                  : const Color(0x45FFFFFF),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                   if (_error != null) ...[
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
                     Text(
                       _error!,
                       style: const TextStyle(
@@ -2698,10 +3323,23 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 6),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Kapat'),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 11,
+                        ),
+                        side: const BorderSide(color: Color(0x38FFFFFF)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: const Text('Kapat'),
+                    ),
                   ),
                 ],
               ),
@@ -2711,4 +3349,56 @@ class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
       ),
     );
   }
+}
+
+class _LightScenePresetChip extends StatelessWidget {
+  const _LightScenePresetChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: selected
+        ? color.withValues(alpha: 0.22)
+        : const Color(0xFF171D3B),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: BorderSide(
+        color: selected ? color : const Color(0x28FFFFFF),
+        width: selected ? 1.4 : 1,
+      ),
+    ),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: selected ? color : const Color(0xFFB7BED7)),
+            const SizedBox(width: 5.5),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? const Color(0xFFF4F5FF) : const Color(0xFFD5DBEF),
+                fontSize: 11.8,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

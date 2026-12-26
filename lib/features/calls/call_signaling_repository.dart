@@ -212,18 +212,37 @@ class CallSignalingRepository implements CallSignalingDataSource {
             .toList(growable: false),
       );
 
+  final Map<String, ({ProfileRecord profile, DateTime loadedAt})>
+  _profileCache = <String, ({ProfileRecord profile, DateTime loadedAt})>{};
+
   @override
   Future<ProfileRecord> loadProfile(String uid) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) {
+      return const ProfileRecord(uid: '', displayName: 'Kullanıcı');
+    }
+    final cached = _profileCache[cleanUid];
+    if (cached != null &&
+        DateTime.now().difference(cached.loadedAt) <
+            const Duration(minutes: 2)) {
+      return cached.profile;
+    }
     try {
-      final snap = await _firestore.doc(FirestorePaths.publicProfile(uid)).get();
+      final snap = await _firestore
+          .doc(FirestorePaths.publicProfile(cleanUid))
+          .get();
       final parsed = ProfileRecord.fromSnapshot(snap);
       if (parsed != null) {
+        _profileCache[cleanUid] = (profile: parsed, loadedAt: DateTime.now());
         return parsed;
       }
     } catch (_) {
-      // Fall back to neutral label if profile read fails.
+      // Fall back to cached or neutral label if profile read fails.
     }
-    return ProfileRecord(uid: uid, displayName: 'Kullanıcı');
+    if (cached != null) {
+      return cached.profile;
+    }
+    return ProfileRecord(uid: cleanUid, displayName: 'Kullanıcı');
   }
 
   Future<void> _dispatchIncomingCallPush({

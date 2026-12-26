@@ -150,6 +150,7 @@ class FirebaseSalonRepository implements SalonDataSource {
 
   final FirebaseFirestore? _firestoreOverride;
   final FirebaseDatabase? _databaseOverride;
+  final Map<String, String> _seededRtdbAvatarMeta = <String, String>{};
 
   FirebaseFirestore get _firestore =>
       _firestoreOverride ?? FirebaseFirestore.instance;
@@ -653,6 +654,16 @@ class FirebaseSalonRepository implements SalonDataSource {
       await Future.wait<void>(<Future<void>>[
         clearSubcollection(_firestoreAvatarsCol(serverId, salonId)),
         clearSubcollection(_salonLogsCol(serverId, salonId)),
+        clearSubcollection(
+          _firestore.collection(
+            FirestorePaths.serverSalonVoiceParticipants(serverId, salonId),
+          ),
+        ),
+        clearSubcollection(
+          _firestore.collection(
+            FirestorePaths.serverSalonVoiceSignals(serverId, salonId),
+          ),
+        ),
       ]);
       await _salonDoc(serverId, salonId).delete();
       await _database
@@ -864,21 +875,46 @@ class FirebaseSalonRepository implements SalonDataSource {
     required String salonId,
     required SalonAvatarState state,
   }) async {
+    final key = '$salonId/${state.uid}';
+    final meta = '${state.characterKey}|${state.displayName}';
+    final useDelta = _seededRtdbAvatarMeta[key] == meta;
     try {
-      await _avatarRef(salonId, state.uid)
-          .set(<String, Object?>{
-            'x': state.x,
-            'z': state.z,
-            'rotY': state.rotY,
-            'animState': state.animState,
-            'characterKey': state.characterKey,
-            'seatIndex': state.seatIndex,
-            'displayName': state.displayName,
-            'updatedAt': ServerValue.timestamp,
-          })
-          .timeout(const Duration(seconds: 4));
+      final ref = _avatarRef(salonId, state.uid);
+      if (useDelta) {
+        await ref
+            .update(<String, Object?>{
+              'x': state.x,
+              'z': state.z,
+              'rotY': state.rotY,
+              'vx': state.vx,
+              'vz': state.vz,
+              'animState': state.animState,
+              'seatIndex': state.seatIndex,
+              'seq': state.seq,
+              'updatedAt': ServerValue.timestamp,
+            })
+            .timeout(const Duration(seconds: 3));
+      } else {
+        await ref
+            .set(<String, Object?>{
+              'x': state.x,
+              'z': state.z,
+              'rotY': state.rotY,
+              'vx': state.vx,
+              'vz': state.vz,
+              'animState': state.animState,
+              'characterKey': state.characterKey,
+              'seatIndex': state.seatIndex,
+              'displayName': state.displayName,
+              'seq': state.seq,
+              'updatedAt': ServerValue.timestamp,
+            })
+            .timeout(const Duration(seconds: 3));
+        _seededRtdbAvatarMeta[key] = meta;
+      }
       return true;
     } catch (_) {
+      _seededRtdbAvatarMeta.remove(key);
       return false;
     }
   }
@@ -915,6 +951,7 @@ class FirebaseSalonRepository implements SalonDataSource {
     required String salonId,
     required String uid,
   }) async {
+    _seededRtdbAvatarMeta.remove('$salonId/$uid');
     try {
       await _avatarRef(salonId, uid)
           .remove()

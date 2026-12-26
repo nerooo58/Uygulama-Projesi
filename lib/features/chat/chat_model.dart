@@ -373,8 +373,75 @@ abstract final class ChatFormatting {
   static const Duration deletedMessageLifetime = Duration(hours: 1);
   static const Duration typingThrottle = Duration(milliseconds: 2500);
   static const Duration typingIdleClear = Duration(seconds: 4);
+  static const Duration messageGroupWindow = Duration(minutes: 5);
 
   static final RegExp _multiWhitespace = RegExp(r'\s+');
+
+  /// Returns true when two chronologically adjacent messages (from the same
+  /// sender, same local calendar day, within [maxGap]) should render stacked
+  /// inside one unified message bubble.
+  static bool canGroupConsecutiveMessages({
+    required String earlierSenderUid,
+    required DateTime? earlierCreatedAt,
+    required bool earlierIsDeleted,
+    required String laterSenderUid,
+    required DateTime? laterCreatedAt,
+    required bool laterIsDeleted,
+    DateTime? now,
+    Duration maxGap = messageGroupWindow,
+  }) {
+    if (earlierIsDeleted || laterIsDeleted) return false;
+    if (earlierSenderUid.isEmpty || earlierSenderUid != laterSenderUid) {
+      return false;
+    }
+    if (earlierCreatedAt == null && laterCreatedAt == null) {
+      return true;
+    }
+    final ref = now ?? DateTime.now();
+    final a = (earlierCreatedAt ?? ref).toLocal();
+    final b = (laterCreatedAt ?? ref).toLocal();
+    if (a.year != b.year || a.month != b.month || a.day != b.day) {
+      return false;
+    }
+    return b.difference(a).abs() <= maxGap;
+  }
+
+  /// Groups a newest-first list of messages into newest-first clusters.
+  /// Each cluster is ordered chronologically (oldest first, newest last).
+  static List<List<T>> groupMessagesNewestFirst<T>({
+    required List<T> messagesNewestFirst,
+    required String Function(T item) senderUidOf,
+    required DateTime? Function(T item) createdAtOf,
+    required bool Function(T item) isDeletedOf,
+    DateTime? now,
+    Duration maxGap = messageGroupWindow,
+  }) {
+    if (messagesNewestFirst.isEmpty) return <List<T>>[];
+    final groups = <List<T>>[];
+    var currentNewestFirst = <T>[messagesNewestFirst.first];
+    for (var i = 1; i < messagesNewestFirst.length; i++) {
+      final later = currentNewestFirst.last;
+      final earlier = messagesNewestFirst[i];
+      final merge = canGroupConsecutiveMessages(
+        earlierSenderUid: senderUidOf(earlier),
+        earlierCreatedAt: createdAtOf(earlier),
+        earlierIsDeleted: isDeletedOf(earlier),
+        laterSenderUid: senderUidOf(later),
+        laterCreatedAt: createdAtOf(later),
+        laterIsDeleted: isDeletedOf(later),
+        now: now,
+        maxGap: maxGap,
+      );
+      if (merge) {
+        currentNewestFirst.add(earlier);
+      } else {
+        groups.add(currentNewestFirst.reversed.toList(growable: false));
+        currentNewestFirst = <T>[earlier];
+      }
+    }
+    groups.add(currentNewestFirst.reversed.toList(growable: false));
+    return groups;
+  }
 
   static String previewText(String raw, {int maxLength = maxPreviewLength}) {
     final collapsed = raw.trim().replaceAll(_multiWhitespace, ' ');

@@ -192,10 +192,84 @@ class _VoiceErrorBanner extends StatelessWidget {
   );
 }
 
-class VoiceRoomScreen extends StatelessWidget {
+class VoiceRoomScreen extends StatefulWidget {
   const VoiceRoomScreen({required this.controller, super.key});
 
   final VoiceRoomController controller;
+
+  @override
+  State<VoiceRoomScreen> createState() => _VoiceRoomScreenState();
+}
+
+class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
+  String? _focusedUid;
+  bool _fillScreen = true;
+  bool _immersiveHudHidden = false;
+  bool _isZoomed = false;
+  final TransformationController _zoomController = TransformationController();
+  TapDownDetails? _doubleTapDetails;
+
+  VoiceRoomController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoomController.addListener(_handleZoomChanged);
+  }
+
+  @override
+  void dispose() {
+    _zoomController.removeListener(_handleZoomChanged);
+    _zoomController.dispose();
+    super.dispose();
+  }
+
+  void _handleZoomChanged() {
+    final zoomed = _zoomController.value.getMaxScaleOnAxis() > 1.04;
+    if (zoomed != _isZoomed && mounted) {
+      setState(() => _isZoomed = zoomed);
+    }
+  }
+
+  void _resetZoom() {
+    _zoomController.value = Matrix4.identity();
+    if (_isZoomed && mounted) {
+      setState(() => _isZoomed = false);
+    }
+  }
+
+  void _focusParticipant(String uid) {
+    _resetZoom();
+    setState(() {
+      _focusedUid = _focusedUid == uid ? null : uid;
+      _immersiveHudHidden = false;
+      _fillScreen = true;
+    });
+  }
+
+  void _exitFocus() {
+    _resetZoom();
+    setState(() {
+      _focusedUid = null;
+      _immersiveHudHidden = false;
+    });
+  }
+
+  void _toggleDoubleTapZoom(Size viewport) {
+    if (_zoomController.value.getMaxScaleOnAxis() > 1.04) {
+      _resetZoom();
+      return;
+    }
+    final focal =
+        _doubleTapDetails?.localPosition ??
+        Offset(viewport.width / 2, viewport.height / 2);
+    const scale = 2.2;
+    final dx = -focal.dx * (scale - 1);
+    final dy = -focal.dy * (scale - 1);
+    _zoomController.value = Matrix4.identity()
+      ..translateByDouble(dx, dy, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -209,54 +283,452 @@ class VoiceRoomScreen extends StatelessWidget {
         ? '${session?.serverName ?? 'Sunucu'} • ${formatCallDuration(controller.elapsed)}'
         : 'Bağlanıyor...';
 
+    VoiceParticipantRecord? focusedParticipant;
+    if (_focusedUid != null) {
+      for (final p in participants) {
+        if (p.uid == _focusedUid) {
+          focusedParticipant = p;
+          break;
+        }
+      }
+      if (focusedParticipant == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _focusedUid != null) {
+            _exitFocus();
+          }
+        });
+      }
+    }
+
     return Theme(
       data: PremiumTheme.darkTheme,
       child: Scaffold(
         key: const Key('voice-room-screen'),
-        backgroundColor: PremiumTheme.midnight,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            const _VoiceAmbientBackdrop(),
-            SafeArea(
-              child: Column(
+        backgroundColor: focusedParticipant != null
+            ? Colors.black
+            : PremiumTheme.midnight,
+        body: focusedParticipant != null
+            ? _buildFocusedFullscreenStage(
+                context: context,
+                participant: focusedParticipant,
+                participants: participants,
+                isTablet: isTablet,
+                isCompact: isCompact,
+                viewport: size,
+              )
+            : Stack(
+                fit: StackFit.expand,
                 children: [
-                  _buildTopBar(
-                    channelName: session?.channelName ?? 'Ses Odası',
-                    statusLabel: statusLabel,
-                    participantCount: participants.length,
-                    isTablet: isTablet,
-                    isCompact: isCompact,
+                  const _VoiceAmbientBackdrop(),
+                  SafeArea(
+                    child: Column(
+                      children: [
+                        _buildTopBar(
+                          channelName: session?.channelName ?? 'Ses Odası',
+                          statusLabel: statusLabel,
+                          participantCount: participants.length,
+                          isTablet: isTablet,
+                          isCompact: isCompact,
+                        ),
+                        if (controller.errorMessage != null ||
+                            controller.noticeMessage != null)
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isTablet ? 28 : 16,
+                              vertical: 4,
+                            ),
+                            child: _InlineVoiceAlert(
+                              message:
+                                  controller.errorMessage ??
+                                  controller.noticeMessage!,
+                              isError: controller.errorMessage != null,
+                              onDismiss: controller.dismissError,
+                            ),
+                          ),
+                        Expanded(
+                          child: _buildParticipantsGrid(
+                            participants: participants,
+                            isTablet: isTablet,
+                            isCompact: isCompact,
+                          ),
+                        ),
+                        _buildControlsDock(
+                          isTablet: isTablet,
+                          isCompact: isCompact,
+                        ),
+                      ],
+                    ),
                   ),
-                  if (controller.errorMessage != null ||
-                      controller.noticeMessage != null)
-                    Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isTablet ? 28 : 16,
-                        vertical: 4,
-                      ),
-                      child: _InlineVoiceAlert(
-                        message:
-                            controller.errorMessage ??
-                            controller.noticeMessage!,
-                        isError: controller.errorMessage != null,
-                        onDismiss: controller.dismissError,
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildFocusedFullscreenStage({
+    required BuildContext context,
+    required VoiceParticipantRecord participant,
+    required List<VoiceParticipantRecord> participants,
+    required bool isTablet,
+    required bool isCompact,
+    required Size viewport,
+  }) {
+    final isLocal = participant.uid == controller.currentUid;
+    final videoView = isLocal
+        ? controller.buildLocalVideoViewWithFit(
+            mirror: !controller.isScreenSharing,
+            fillScreen: _fillScreen,
+          )
+        : (controller.hasRemoteVideoFor(participant.uid)
+              ? controller.buildRemoteVideoViewWithFit(
+                  participant.uid,
+                  fillScreen: _fillScreen,
+                )
+              : null);
+    final hasVideo = videoView != null;
+    final visuals = participant.decodeAvatarVisuals();
+    final speaking = participant.effectiveSpeaking;
+    final mediaBadge = participant.isScreenSharing
+        ? 'Ekran Paylaşımı'
+        : (participant.isVideoOn || hasVideo ? 'Kamera' : 'Profil');
+    final btnSize = isCompact ? 38.0 : 42.0;
+
+    return Stack(
+      key: const Key('voice-fullscreen-stage'),
+      fit: StackFit.expand,
+      children: [
+        if (!hasVideo) const _VoiceAmbientBackdrop(),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () =>
+              setState(() => _immersiveHudHidden = !_immersiveHudHidden),
+          onDoubleTapDown: (details) => _doubleTapDetails = details,
+          onDoubleTap: () => _toggleDoubleTapZoom(viewport),
+          child: InteractiveViewer(
+            transformationController: _zoomController,
+            minScale: 1.0,
+            maxScale: 4.0,
+            panEnabled: _isZoomed,
+            boundaryMargin: EdgeInsets.zero,
+            child: SizedBox.expand(
+              child: hasVideo
+                  ? ColoredBox(color: Colors.black, child: videoView)
+                  : Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: speaking
+                                    ? const LinearGradient(
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
+                                        colors: [
+                                          Color(0xFF47E6DF),
+                                          Color(0xFF8C7DFF),
+                                          Color(0xFFFF59C7),
+                                        ],
+                                      )
+                                    : null,
+                                color: speaking
+                                    ? null
+                                    : const Color(0x3D94A1C2),
+                                boxShadow: speaking
+                                    ? const [
+                                        BoxShadow(
+                                          color: Color(0x4755E6E0),
+                                          blurRadius: 28,
+                                          spreadRadius: 2,
+                                        ),
+                                      ]
+                                    : null,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(5),
+                                child: DecoratedBox(
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Color(0xFF0A0D1C),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(5),
+                                    child: ProfileAvatar(
+                                      character: visuals.character,
+                                      background: visuals.background,
+                                      pattern: visuals.pattern,
+                                      badge: visuals.badge,
+                                      size: isTablet ? 210 : (isCompact ? 156 : 186),
+                                      circular: true,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            Text(
+                              isLocal
+                                  ? '${participant.displayName} (Sen)'
+                                  : participant.displayName,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: const Color(0xFFF6F7FF),
+                                fontSize: isTablet ? 26 : 22,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              speaking
+                                  ? 'Konuşuyor...'
+                                  : (participant.isMuted
+                                        ? 'Mikrofon kapalı'
+                                        : 'Ses odasında'),
+                              style: TextStyle(
+                                color: speaking
+                                    ? PremiumTheme.cyan
+                                    : PremiumTheme.mutedText,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  Expanded(
-                    child: _buildParticipantsGrid(
-                      participants: participants,
+            ),
+          ),
+        ),
+        if (!_immersiveHudHidden) ...[
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xCC060812), Color(0x00060812)],
+                ),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    isTablet ? 20 : 12,
+                    8,
+                    isTablet ? 20 : 12,
+                    12,
+                  ),
+                  child: Row(
+                    children: [
+                      _StageCircleButton(
+                        key: const Key('voice-fullscreen-back'),
+                        icon: Icons.arrow_back_rounded,
+                        tooltip: 'Izgaraya dön',
+                        size: btnSize,
+                        onTap: _exitFocus,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isLocal
+                                  ? '${participant.displayName} (Sen)'
+                                  : participant.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              mediaBadge,
+                              style: const TextStyle(
+                                color: PremiumTheme.cyan,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_isZoomed) ...[
+                        _StageCircleButton(
+                          key: const Key('voice-fullscreen-reset-zoom'),
+                          icon: Icons.zoom_out_map_rounded,
+                          tooltip: 'Yakınlaştırmayı sıfırla',
+                          size: btnSize,
+                          onTap: _resetZoom,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (hasVideo) ...[
+                        _StageCircleButton(
+                          key: const Key('voice-fullscreen-fit-toggle'),
+                          icon: _fillScreen
+                              ? Icons.fit_screen_rounded
+                              : Icons.fullscreen_rounded,
+                          tooltip: _fillScreen
+                              ? 'Tümünü sığdır'
+                              : 'Ekranı doldur',
+                          active: !_fillScreen,
+                          size: btnSize,
+                          onTap: () =>
+                              setState(() => _fillScreen = !_fillScreen),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (isLocal &&
+                          controller.isCameraEnabled &&
+                          !controller.isScreenSharing) ...[
+                        _StageCircleButton(
+                          key: const Key('voice-fullscreen-switch-camera'),
+                          icon: Icons.cameraswitch_outlined,
+                          tooltip: 'Kamerayı değiştir',
+                          size: btnSize,
+                          onTap: () => unawaited(controller.switchCamera()),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      _StageCircleButton(
+                        key: const Key('voice-minimize-button'),
+                        icon: Icons.keyboard_arrow_down_rounded,
+                        tooltip: 'Küçült',
+                        size: btnSize,
+                        onTap: controller.minimize,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Color(0xD9060812), Color(0x00060812)],
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (participants.length > 1)
+                      SizedBox(
+                        height: 62,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 4,
+                          ),
+                          itemCount: participants.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 8),
+                          itemBuilder: (_, index) {
+                            final p = participants[index];
+                            final selected = p.uid == participant.uid;
+                            final pVisuals = p.decodeAvatarVisuals();
+                            final hasMedia =
+                                p.uid == controller.currentUid
+                                ? (controller.isScreenSharing ||
+                                      controller.isCameraEnabled)
+                                : controller.hasRemoteVideoFor(p.uid);
+                            return GestureDetector(
+                              key: ValueKey<String>('voice-strip-${p.uid}'),
+                              onTap: () => _focusParticipant(p.uid),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 160),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? const Color(0xCC1F6E7A)
+                                      : const Color(0xB312172A),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: selected
+                                        ? PremiumTheme.cyan
+                                        : const Color(0x47FFFFFF),
+                                    width: selected ? 1.5 : 1.0,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ProfileAvatar(
+                                      character: pVisuals.character,
+                                      background: pVisuals.background,
+                                      pattern: pVisuals.pattern,
+                                      badge: pVisuals.badge,
+                                      size: 32,
+                                      circular: true,
+                                    ),
+                                    const SizedBox(width: 7),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 88,
+                                      ),
+                                      child: Text(
+                                        p.uid == controller.currentUid
+                                            ? 'Sen'
+                                            : p.displayName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    if (hasMedia) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        p.isScreenSharing
+                                            ? Icons.screen_share_rounded
+                                            : Icons.videocam_rounded,
+                                        size: 13,
+                                        color: PremiumTheme.cyan,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    _buildControlsDock(
                       isTablet: isTablet,
                       isCompact: isCompact,
                     ),
-                  ),
-                  _buildControlsDock(isTablet: isTablet, isCompact: isCompact),
-                ],
+                  ],
+                ),
               ),
             ),
-          ],
-        ),
-      ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -495,11 +967,15 @@ class VoiceRoomScreen extends StatelessWidget {
                 final participant = participants[index];
                 final isLocal = participant.uid == controller.currentUid;
                 final videoView = isLocal
-                    ? controller.buildLocalVideoView(
+                    ? controller.buildLocalVideoViewWithFit(
                         mirror: !controller.isScreenSharing,
+                        fillScreen: true,
                       )
                     : (controller.hasRemoteVideoFor(participant.uid)
-                          ? controller.buildRemoteVideoView(participant.uid)
+                          ? controller.buildRemoteVideoViewWithFit(
+                              participant.uid,
+                              fillScreen: true,
+                            )
                           : null);
 
                 return _VoiceParticipantCard(
@@ -508,6 +984,7 @@ class VoiceRoomScreen extends StatelessWidget {
                   isLocal: isLocal,
                   isCompact: isCompact,
                   videoView: videoView,
+                  onTap: () => _focusParticipant(participant.uid),
                   onSwitchCamera:
                       isLocal &&
                               controller.isCameraEnabled &&
@@ -623,6 +1100,7 @@ class _VoiceParticipantCard extends StatelessWidget {
     required this.isLocal,
     required this.isCompact,
     this.videoView,
+    this.onTap,
     this.onSwitchCamera,
     super.key,
   });
@@ -631,6 +1109,7 @@ class _VoiceParticipantCard extends StatelessWidget {
   final bool isLocal;
   final bool isCompact;
   final Widget? videoView;
+  final VoidCallback? onTap;
   final VoidCallback? onSwitchCamera;
 
   @override
@@ -638,54 +1117,56 @@ class _VoiceParticipantCard extends StatelessWidget {
     final speaking = participant.effectiveSpeaking;
     final visuals = participant.decodeAvatarVisuals();
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: speaking
-            ? const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color(0xFF47E6DF),
-                  Color(0xFF8C7DFF),
-                  Color(0xFFFF59C7),
-                ],
-              )
-            : null,
-        color: speaking ? null : const Color(0x3D94A1C2),
-        boxShadow: speaking
-            ? const [
-                BoxShadow(
-                  color: Color(0x3855E6E0),
-                  blurRadius: 18,
-                  offset: Offset(-3, 5),
-                ),
-                BoxShadow(
-                  color: Color(0x30FF4FCB),
-                  blurRadius: 18,
-                  offset: Offset(3, 5),
-                ),
-              ]
-            : null,
-      ),
-      child: Padding(
-        padding: EdgeInsets.all(speaking ? 2.0 : 1.1),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(22.5),
-          child: DecoratedBox(
-            decoration: const BoxDecoration(color: Color(0xEB11162A)),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (videoView != null)
-                  videoView!
-                else
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 24),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
+    return GestureDetector(
+      onTap: onTap,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: speaking
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFF47E6DF),
+                    Color(0xFF8C7DFF),
+                    Color(0xFFFF59C7),
+                  ],
+                )
+              : null,
+          color: speaking ? null : const Color(0x3D94A1C2),
+          boxShadow: speaking
+              ? const [
+                  BoxShadow(
+                    color: Color(0x3855E6E0),
+                    blurRadius: 18,
+                    offset: Offset(-3, 5),
+                  ),
+                  BoxShadow(
+                    color: Color(0x30FF4FCB),
+                    blurRadius: 18,
+                    offset: Offset(3, 5),
+                  ),
+                ]
+              : null,
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(speaking ? 2.0 : 1.1),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22.5),
+            child: DecoratedBox(
+              decoration: const BoxDecoration(color: Color(0xEB11162A)),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (videoView != null)
+                    videoView!
+                  else
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 24),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
                           gradient: speaking
                               ? const LinearGradient(
                                   begin: Alignment.topLeft,
@@ -841,13 +1322,79 @@ class _VoiceParticipantCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (videoView != null && onSwitchCamera == null)
+                  const Positioned(
+                    right: 10,
+                    top: 10,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Color(0x990A0D1C),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.open_in_full_rounded,
+                            size: 14,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ),
+    ),
     );
   }
+}
+
+class _StageCircleButton extends StatelessWidget {
+  const _StageCircleButton({
+    required this.icon,
+    required this.tooltip,
+    required this.size,
+    required this.onTap,
+    this.active = false,
+    super.key,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final double size;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) => EnanoPressable(
+    child: Tooltip(
+      message: tooltip,
+      child: Material(
+        color: active ? const Color(0xD91F6E7A) : const Color(0xB30D1224),
+        shape: CircleBorder(
+          side: BorderSide(
+            color: active ? PremiumTheme.cyan : const Color(0x52FFFFFF),
+          ),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox.square(
+            dimension: size,
+            child: Icon(
+              icon,
+              size: 20,
+              color: active ? Colors.white : const Color(0xFFF6F7FF),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _VoiceQualityBadge extends StatelessWidget {

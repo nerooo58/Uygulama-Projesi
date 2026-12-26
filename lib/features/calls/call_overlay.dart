@@ -340,14 +340,98 @@ class IncomingCallScreen extends StatelessWidget {
   }
 }
 
-class ActiveCallScreen extends StatelessWidget {
+class ActiveCallScreen extends StatefulWidget {
   const ActiveCallScreen({required this.controller, super.key});
 
   final CallController controller;
 
   @override
+  State<ActiveCallScreen> createState() => _ActiveCallScreenState();
+}
+
+class _ActiveCallScreenState extends State<ActiveCallScreen> {
+  String? _focusedTarget;
+  bool _fillScreen = true;
+  bool _immersiveHudHidden = false;
+  bool _isZoomed = false;
+  final TransformationController _zoomController = TransformationController();
+  TapDownDetails? _doubleTapDetails;
+
+  CallController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoomController.addListener(_handleZoomChanged);
+  }
+
+  @override
+  void dispose() {
+    _zoomController.removeListener(_handleZoomChanged);
+    _zoomController.dispose();
+    super.dispose();
+  }
+
+  void _handleZoomChanged() {
+    final zoomed = _zoomController.value.getMaxScaleOnAxis() > 1.04;
+    if (zoomed != _isZoomed && mounted) {
+      setState(() => _isZoomed = zoomed);
+    }
+  }
+
+  void _resetZoom() {
+    _zoomController.value = Matrix4.identity();
+    if (_isZoomed && mounted) {
+      setState(() => _isZoomed = false);
+    }
+  }
+
+  void _focusTarget(String target) {
+    _resetZoom();
+    setState(() {
+      _focusedTarget = _focusedTarget == target ? null : target;
+      _immersiveHudHidden = false;
+      _fillScreen = true;
+    });
+  }
+
+  void _exitFocus() {
+    _resetZoom();
+    setState(() {
+      _focusedTarget = null;
+      _immersiveHudHidden = false;
+    });
+  }
+
+  void _toggleDoubleTapZoom(Size viewport) {
+    if (_zoomController.value.getMaxScaleOnAxis() > 1.04) {
+      _resetZoom();
+      return;
+    }
+    final focal =
+        _doubleTapDetails?.localPosition ??
+        Offset(viewport.width / 2, viewport.height / 2);
+    const scale = 2.2;
+    final dx = -focal.dx * (scale - 1);
+    final dy = -focal.dy * (scale - 1);
+    _zoomController.value = Matrix4.identity()
+      ..translateByDouble(dx, dy, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
+
+  ProfileRecord _resolveLocalProfile() =>
+      controller.localProfile ??
+      ProfileRecord(
+        uid: controller.currentUid ?? 'local',
+        displayName: 'Sen',
+        avatarCharacter: 'astronaut',
+        avatarBackground: 'cyan',
+      );
+
+  @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
     final isTablet = width >= 700;
     final isCompact = width < 380;
     final peer =
@@ -366,47 +450,344 @@ class ActiveCallScreen extends StatelessWidget {
       data: PremiumTheme.darkTheme,
       child: Scaffold(
         key: const Key('active-call-screen'),
-        backgroundColor: PremiumTheme.midnight,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            const _CallAmbientBackdrop(),
-            SafeArea(
-              child: Column(
+        backgroundColor: _focusedTarget != null
+            ? Colors.black
+            : PremiumTheme.midnight,
+        body: _focusedTarget != null
+            ? _buildFocusedFullscreenStage(
+                peer: peer,
+                peerName: name,
+                isTablet: isTablet,
+                isCompact: isCompact,
+                viewport: size,
+              )
+            : Stack(
+                fit: StackFit.expand,
                 children: [
-                  _buildTopBar(
-                    name: name,
-                    statusLabel: statusLabel,
-                    isCompact: isCompact,
-                    isTablet: isTablet,
-                  ),
-                  if (controller.errorMessage != null ||
-                      controller.noticeMessage != null)
-                    Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isTablet ? 28 : 16,
-                        vertical: 4,
-                      ),
-                      child: _InlineCallAlert(
-                        message:
-                            controller.errorMessage ??
-                            controller.noticeMessage!,
-                        isError: controller.errorMessage != null,
-                        onDismiss: controller.dismissError,
-                      ),
+                  const _CallAmbientBackdrop(),
+                  SafeArea(
+                    child: Column(
+                      children: [
+                        _buildTopBar(
+                          name: name,
+                          statusLabel: statusLabel,
+                          isCompact: isCompact,
+                          isTablet: isTablet,
+                        ),
+                        if (controller.errorMessage != null ||
+                            controller.noticeMessage != null)
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isTablet ? 28 : 16,
+                              vertical: 4,
+                            ),
+                            child: _InlineCallAlert(
+                              message:
+                                  controller.errorMessage ??
+                                  controller.noticeMessage!,
+                              isError: controller.errorMessage != null,
+                              onDismiss: controller.dismissError,
+                            ),
+                          ),
+                        Expanded(
+                          child: isTablet
+                              ? _buildTabletBody(peer: peer, peerName: name)
+                              : _buildPhoneBody(
+                                  peer: peer,
+                                  isCompact: isCompact,
+                                ),
+                        ),
+                        _buildControlsDock(
+                          isTablet: isTablet,
+                          isCompact: isCompact,
+                        ),
+                      ],
                     ),
-                  Expanded(
-                    child: isTablet
-                        ? _buildTabletBody(peer: peer, peerName: name)
-                        : _buildPhoneBody(peer: peer, isCompact: isCompact),
                   ),
-                  _buildControlsDock(isTablet: isTablet, isCompact: isCompact),
                 ],
               ),
-            ),
-          ],
-        ),
       ),
+    );
+  }
+
+  Widget _buildFocusedFullscreenStage({
+    required ProfileRecord peer,
+    required String peerName,
+    required bool isTablet,
+    required bool isCompact,
+    required Size viewport,
+  }) {
+    final isLocal = _focusedTarget == 'local';
+    final localProfile = _resolveLocalProfile();
+    final targetProfile = isLocal ? localProfile : peer;
+    final targetName = isLocal
+        ? (controller.isScreenSharing ? 'Sen (Ekran)' : 'Sen')
+        : peerName;
+    final videoView = isLocal
+        ? controller.buildLocalVideoViewWithFit(
+            mirror: !controller.isScreenSharing,
+            fillScreen: _fillScreen,
+          )
+        : controller.buildRemoteVideoViewWithFit(fillScreen: _fillScreen);
+    final swapTarget = isLocal ? 'remote' : 'local';
+    final swapLabel = isLocal ? peerName : 'Sen';
+    final swapProfile = isLocal ? peer : localProfile;
+    final hasVideo = videoView != null;
+    final badge = isLocal
+        ? (controller.isScreenSharing
+              ? 'Ekran Paylaşımı'
+              : (controller.isCameraEnabled ? 'Kamera' : 'Profil'))
+        : (hasVideo ? 'Canlı Görüntü' : 'Profil');
+    final btnSize = isCompact ? 38.0 : 42.0;
+
+    return Stack(
+      key: const Key('call-fullscreen-stage'),
+      fit: StackFit.expand,
+      children: [
+        if (!hasVideo) const _CallAmbientBackdrop(),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () =>
+              setState(() => _immersiveHudHidden = !_immersiveHudHidden),
+          onDoubleTapDown: (details) => _doubleTapDetails = details,
+          onDoubleTap: () => _toggleDoubleTapZoom(viewport),
+          child: InteractiveViewer(
+            transformationController: _zoomController,
+            minScale: 1.0,
+            maxScale: 4.0,
+            panEnabled: _isZoomed,
+            boundaryMargin: EdgeInsets.zero,
+            child: SizedBox.expand(
+              child: hasVideo
+                  ? ColoredBox(color: Colors.black, child: videoView)
+                  : Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _PulselessActiveAvatarRing(
+                              profile: targetProfile,
+                              size: isTablet ? 220 : (isCompact ? 168 : 196),
+                              highlighted: controller.phase == CallPhase.active,
+                            ),
+                            const SizedBox(height: 22),
+                            Text(
+                              targetName,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: const Color(0xFFF6F7FF),
+                                fontSize: isTablet ? 28 : 24,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        ),
+        if (!_immersiveHudHidden) ...[
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xCC060812), Color(0x00060812)],
+                ),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    isTablet ? 20 : 12,
+                    8,
+                    isTablet ? 20 : 12,
+                    12,
+                  ),
+                  child: Row(
+                    children: [
+                      _CallStageCircleButton(
+                        key: const Key('call-fullscreen-back'),
+                        icon: Icons.arrow_back_rounded,
+                        tooltip: 'Geri dön',
+                        size: btnSize,
+                        onTap: _exitFocus,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              targetName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              badge,
+                              style: const TextStyle(
+                                color: PremiumTheme.cyan,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_isZoomed) ...[
+                        _CallStageCircleButton(
+                          key: const Key('call-fullscreen-reset-zoom'),
+                          icon: Icons.zoom_out_map_rounded,
+                          tooltip: 'Yakınlaştırmayı sıfırla',
+                          size: btnSize,
+                          onTap: _resetZoom,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (hasVideo) ...[
+                        _CallStageCircleButton(
+                          key: const Key('call-fullscreen-fit-toggle'),
+                          icon: _fillScreen
+                              ? Icons.fit_screen_rounded
+                              : Icons.fullscreen_rounded,
+                          tooltip: _fillScreen
+                              ? 'Tümünü sığdır'
+                              : 'Ekranı doldur',
+                          active: !_fillScreen,
+                          size: btnSize,
+                          onTap: () =>
+                              setState(() => _fillScreen = !_fillScreen),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (isLocal &&
+                          controller.isCameraEnabled &&
+                          !controller.isScreenSharing) ...[
+                        _CallStageCircleButton(
+                          key: const Key('call-switch-camera'),
+                          icon: Icons.cameraswitch_outlined,
+                          tooltip: 'Kamerayı değiştir',
+                          size: btnSize,
+                          onTap: () => unawaited(controller.switchCamera()),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      _CallStageCircleButton(
+                        key: const Key('call-minimize-button'),
+                        icon: Icons.keyboard_arrow_down_rounded,
+                        tooltip: 'Küçült',
+                        size: btnSize,
+                        onTap: controller.minimize,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Color(0xD9060812), Color(0x00060812)],
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 16, bottom: 4),
+                        child: GestureDetector(
+                          key: const Key('call-fullscreen-swap'),
+                          onTap: () => _focusTarget(swapTarget),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: const Color(0xC212172A),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: const Color(0x6655E6E0),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ProfileAvatar(
+                                    character: swapProfile.avatarCharacter,
+                                    background: swapProfile.avatarBackground,
+                                    pattern: swapProfile.avatarPattern,
+                                    badge: swapProfile.profileBadge,
+                                    photoUrl: swapProfile.photoUrl,
+                                    size: 26,
+                                    circular: true,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 96,
+                                    ),
+                                    child: Text(
+                                      swapLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  const Icon(
+                                    Icons.swap_horiz_rounded,
+                                    size: 16,
+                                    color: PremiumTheme.cyan,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    _buildControlsDock(
+                      isTablet: isTablet,
+                      isCompact: isCompact,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -503,37 +884,66 @@ class ActiveCallScreen extends StatelessWidget {
     required ProfileRecord peer,
     required bool isCompact,
   }) {
-    final remoteVideo = controller.buildRemoteVideoView();
-    final localVideo = controller.buildLocalVideoView(
+    final remoteVideo = controller.buildRemoteVideoViewWithFit(
+      fillScreen: _fillScreen,
+    );
+    final localVideo = controller.buildLocalVideoViewWithFit(
       mirror: !controller.isScreenSharing,
+      fillScreen: true,
     );
 
     if (remoteVideo != null) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+        padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(24),
           child: Stack(
             fit: StackFit.expand,
             children: [
-              remoteVideo,
+              GestureDetector(
+                onTap: () => _focusTarget('remote'),
+                child: remoteVideo,
+              ),
+              const Positioned(
+                right: 12,
+                top: 12,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0x990A0D1C),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.all(7),
+                      child: Icon(
+                        Icons.open_in_full_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               if (localVideo != null)
                 Positioned(
                   right: 12,
                   bottom: 12,
                   width: isCompact ? 96 : 114,
                   height: isCompact ? 132 : 156,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          color: PremiumTheme.cyan,
-                          width: 1.4,
+                  child: GestureDetector(
+                    onTap: () => _focusTarget('local'),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: PremiumTheme.cyan,
+                            width: 1.4,
+                          ),
+                          borderRadius: BorderRadius.circular(16),
                         ),
-                        borderRadius: BorderRadius.circular(16),
+                        child: localVideo,
                       ),
-                      child: localVideo,
                     ),
                   ),
                 ),
@@ -557,32 +967,38 @@ class ActiveCallScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _PulselessActiveAvatarRing(
-              profile: peer,
-              size: isCompact ? 128 : 156,
-              highlighted: controller.phase == CallPhase.active,
+            GestureDetector(
+              onTap: () => _focusTarget('remote'),
+              child: _PulselessActiveAvatarRing(
+                profile: peer,
+                size: isCompact ? 128 : 156,
+                highlighted: controller.phase == CallPhase.active,
+              ),
             ),
             if (localVideo != null) ...[
               const SizedBox(height: 18),
               SizedBox(
                 width: isCompact ? 116 : 140,
                 height: isCompact ? 156 : 184,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      localVideo,
-                      if (controller.isCameraEnabled &&
-                          !controller.isScreenSharing)
-                        Positioned(
-                          right: 6,
-                          top: 6,
-                          child: _SwitchCameraChip(
-                            onTap: () => unawaited(controller.switchCamera()),
+                child: GestureDetector(
+                  onTap: () => _focusTarget('local'),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        localVideo,
+                        if (controller.isCameraEnabled &&
+                            !controller.isScreenSharing)
+                          Positioned(
+                            right: 6,
+                            top: 6,
+                            child: _SwitchCameraChip(
+                              onTap: () => unawaited(controller.switchCamera()),
+                            ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -608,11 +1024,15 @@ class ActiveCallScreen extends StatelessWidget {
     required ProfileRecord peer,
     required String peerName,
   }) {
-    final remoteVideo = controller.buildRemoteVideoView();
-    final localVideo = controller.buildLocalVideoView(
+    final remoteVideo = controller.buildRemoteVideoViewWithFit(
+      fillScreen: true,
+    );
+    final localVideo = controller.buildLocalVideoViewWithFit(
       mirror: !controller.isScreenSharing,
+      fillScreen: true,
     );
     final connected = controller.phase == CallPhase.active;
+    final localProfile = _resolveLocalProfile();
 
     return Center(
       child: ConstrainedBox(
@@ -629,6 +1049,7 @@ class ActiveCallScreen extends StatelessWidget {
                   videoView: remoteVideo,
                   isMuted: false,
                   highlighted: connected,
+                  onTap: () => _focusTarget('remote'),
                 ),
               ),
               const SizedBox(width: 20),
@@ -636,15 +1057,11 @@ class ActiveCallScreen extends StatelessWidget {
                 child: _TabletParticipantCard(
                   key: const Key('call-tablet-local-card'),
                   label: controller.isScreenSharing ? 'Sen (Ekran)' : 'Sen',
-                  profile: const ProfileRecord(
-                    uid: 'local',
-                    displayName: 'Sen',
-                    avatarCharacter: 'astronaut',
-                    avatarBackground: 'cyan',
-                  ),
+                  profile: localProfile,
                   videoView: localVideo,
                   isMuted: controller.isMuted,
                   highlighted: connected,
+                  onTap: () => _focusTarget('local'),
                   trailing:
                       controller.isCameraEnabled && !controller.isScreenSharing
                       ? _SwitchCameraChip(
@@ -888,6 +1305,7 @@ class _TabletParticipantCard extends StatelessWidget {
     required this.isMuted,
     this.videoView,
     this.trailing,
+    this.onTap,
     super.key,
   });
 
@@ -897,90 +1315,164 @@ class _TabletParticipantCard extends StatelessWidget {
   final bool isMuted;
   final Widget? videoView;
   final Widget? trailing;
+  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(28),
-      gradient: highlighted
-          ? const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xCC47E6DF), Color(0xCC8C7DFF), Color(0xCCFF59C7)],
-            )
-          : null,
-      color: highlighted ? null : const Color(0x3D94A1C2),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.all(1.5),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(26.5),
-        child: DecoratedBox(
-          decoration: const BoxDecoration(color: Color(0xEB11162A)),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (videoView != null)
-                videoView!
-              else
-                Center(
-                  child: _PulselessActiveAvatarRing(
-                    profile: profile,
-                    size: 118,
-                    highlighted: highlighted,
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(28),
+        gradient: highlighted
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xCC47E6DF),
+                  Color(0xCC8C7DFF),
+                  Color(0xCCFF59C7),
+                ],
+              )
+            : null,
+        color: highlighted ? null : const Color(0x3D94A1C2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(1.5),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(26.5),
+          child: DecoratedBox(
+            decoration: const BoxDecoration(color: Color(0xEB11162A)),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (videoView != null)
+                  videoView!
+                else
+                  Center(
+                    child: _PulselessActiveAvatarRing(
+                      profile: profile,
+                      size: 118,
+                      highlighted: highlighted,
+                    ),
                   ),
-                ),
-              if (trailing != null) Positioned(right: 14, top: 14, child: trailing!),
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 16,
-                child: Row(
-                  children: [
-                    Flexible(
+                if (trailing != null)
+                  Positioned(right: 14, top: 14, child: trailing!)
+                else if (videoView != null)
+                  const Positioned(
+                    right: 14,
+                    top: 14,
+                    child: IgnorePointer(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: const Color(0xB8090C1A),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0x33FFFFFF)),
+                          color: Color(0x990A0D1C),
+                          shape: BoxShape.circle,
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Color(0xFFF6F7FF),
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              if (isMuted) ...[
-                                const SizedBox(width: 6),
-                                const Icon(
-                                  Icons.mic_off_rounded,
-                                  size: 15,
-                                  color: Color(0xFFFF718A),
-                                ),
-                              ],
-                            ],
+                          padding: EdgeInsets.all(7),
+                          child: Icon(
+                            Icons.open_in_full_rounded,
+                            size: 15,
+                            color: Colors.white,
                           ),
                         ),
                       ),
                     ),
-                  ],
+                  ),
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 16,
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: const Color(0xB8090C1A),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0x33FFFFFF)),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Color(0xFFF6F7FF),
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                if (isMuted) ...[
+                                  const SizedBox(width: 6),
+                                  const Icon(
+                                    Icons.mic_off_rounded,
+                                    size: 15,
+                                    color: Color(0xFFFF718A),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _CallStageCircleButton extends StatelessWidget {
+  const _CallStageCircleButton({
+    required this.icon,
+    required this.tooltip,
+    required this.size,
+    required this.onTap,
+    this.active = false,
+    super.key,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final double size;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) => EnanoPressable(
+    child: Tooltip(
+      message: tooltip,
+      child: Material(
+        color: active ? const Color(0xD91F6E7A) : const Color(0xB30D1224),
+        shape: CircleBorder(
+          side: BorderSide(
+            color: active ? PremiumTheme.cyan : const Color(0x52FFFFFF),
+          ),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox.square(
+            dimension: size,
+            child: Icon(
+              icon,
+              size: 20,
+              color: active ? Colors.white : const Color(0xFFF6F7FF),
+            ),
           ),
         ),
       ),

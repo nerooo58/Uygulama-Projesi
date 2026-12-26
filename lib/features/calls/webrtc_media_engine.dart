@@ -106,7 +106,10 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
   bool _hasLocalVideo = false;
   bool _hasRemoteVideo = false;
   bool _screenServiceStarted = false;
+  bool _lastVideoTrackNeedsRenegotiation = true;
   bool _disposed = false;
+
+  bool get lastVideoTrackNeedsRenegotiation => _lastVideoTrackNeedsRenegotiation;
 
   @override
   bool get hasLocalVideo => _hasLocalVideo;
@@ -408,9 +411,15 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
       final videoSender = _findVideoSender(senders);
       if (videoSender != null) {
         await videoSender.replaceTrack(primaryTrack);
+        _lastVideoTrackNeedsRenegotiation = false;
       } else {
         _videoSender = await pc.addTrack(primaryTrack, stream);
+        _lastVideoTrackNeedsRenegotiation = true;
       }
+      await _tuneVideoSenderForLowLatency(
+        videoSender ?? _videoSender,
+        isScreenShare: false,
+      );
       _localRenderer.srcObject = stream;
       _hasLocalVideo = true;
       _localVideoRevision++;
@@ -423,8 +432,9 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
         'audio': false,
         'video': <String, Object?>{
           'facingMode': 'user',
-          'width': <String, Object?>{'ideal': 1280},
-          'height': <String, Object?>{'ideal': 720},
+          'width': <String, Object?>{'ideal': 960},
+          'height': <String, Object?>{'ideal': 540},
+          'frameRate': <String, Object?>{'ideal': 24},
         },
       },
     );
@@ -440,9 +450,15 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     final videoSender = _findVideoSender(senders);
     if (videoSender != null) {
       await videoSender.replaceTrack(newTrack);
+      _lastVideoTrackNeedsRenegotiation = false;
     } else {
       _videoSender = await pc.addTrack(newTrack, stream);
+      _lastVideoTrackNeedsRenegotiation = true;
     }
+    await _tuneVideoSenderForLowLatency(
+      videoSender ?? _videoSender,
+      isScreenShare: false,
+    );
     _localRenderer.srcObject = stream;
     _hasLocalVideo = true;
     _localVideoRevision++;
@@ -492,9 +508,7 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     }
 
     try {
-      final displayStream = await navigator.mediaDevices.getDisplayMedia(
-        <String, Object?>{'video': true, 'audio': false},
-      );
+      final displayStream = await _requestLowLatencyDisplayStream();
       final screenTracks = displayStream.getVideoTracks();
       if (screenTracks.isEmpty) {
         await displayStream.dispose();
@@ -511,9 +525,15 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
       final videoSender = _findVideoSender(senders);
       if (videoSender != null) {
         await videoSender.replaceTrack(screenTrack);
+        _lastVideoTrackNeedsRenegotiation = false;
       } else {
         _videoSender = await pc.addTrack(screenTrack, displayStream);
+        _lastVideoTrackNeedsRenegotiation = true;
       }
+      await _tuneVideoSenderForLowLatency(
+        videoSender ?? _videoSender,
+        isScreenShare: true,
+      );
       _localRenderer.srcObject = displayStream;
       _hasLocalVideo = true;
       _localVideoRevision++;
@@ -567,6 +587,15 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
       final videoSender = _findVideoSender(senders);
       if (videoSender != null) {
         await videoSender.replaceTrack(backup);
+        _lastVideoTrackNeedsRenegotiation = false;
+        if (backup != null && backup.enabled) {
+          await _tuneVideoSenderForLowLatency(
+            videoSender,
+            isScreenShare: false,
+          );
+        }
+      } else {
+        _lastVideoTrackNeedsRenegotiation = false;
       }
     }
 
@@ -580,6 +609,47 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     onLocalMediaChanged?.call();
 
     await _stopMediaProjectionService();
+  }
+
+  Future<MediaStream> _requestLowLatencyDisplayStream() async {
+    try {
+      return await navigator.mediaDevices.getDisplayMedia(<String, Object?>{
+        'video': <String, Object?>{
+          'width': <String, Object?>{'ideal': 960, 'max': 1280},
+          'height': <String, Object?>{'ideal': 540, 'max': 720},
+          'frameRate': <String, Object?>{'ideal': 20, 'max': 24},
+        },
+        'audio': false,
+      });
+    } catch (_) {
+      return navigator.mediaDevices.getDisplayMedia(<String, Object?>{
+        'video': true,
+        'audio': false,
+      });
+    }
+  }
+
+  Future<void> _tuneVideoSenderForLowLatency(
+    RTCRtpSender? sender, {
+    required bool isScreenShare,
+  }) async {
+    if (sender == null) return;
+    try {
+      final params = sender.parameters;
+      final encodings = params.encodings;
+      if (encodings == null || encodings.isEmpty) return;
+      for (final encoding in encodings) {
+        encoding.maxBitrate = isScreenShare ? 1200000 : 800000;
+        encoding.maxFramerate = isScreenShare ? 24 : 20;
+        encoding.scaleResolutionDownBy = 1.0;
+        encoding.networkPriority = RTCPriorityType.high;
+      }
+      params.degradationPreference =
+          RTCDegradationPreference.MAINTAIN_FRAMERATE;
+      await sender.setParameters(params);
+    } catch (_) {
+      // Encoding tuning is best-effort across Android WebRTC builds.
+    }
   }
 
   RTCRtpSender? _findVideoSender(List<RTCRtpSender> senders) {
@@ -689,27 +759,39 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
   }
 
   @override
-  Widget? buildLocalVideoView({bool mirror = true}) {
+  Widget? buildLocalVideoView({bool mirror = true}) =>
+      buildLocalVideoViewWithFit(mirror: mirror);
+
+  Widget? buildLocalVideoViewWithFit({
+    bool mirror = true,
+    RTCVideoViewObjectFit objectFit =
+        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+  }) {
     if (!_renderersInitialized || !_hasLocalVideo) {
       return null;
     }
     return RTCVideoView(
       _localRenderer,
-      key: ValueKey<int>(_localVideoRevision),
+      key: ValueKey<String>('local-$_localVideoRevision-${objectFit.name}'),
       mirror: mirror && _screenStream == null,
-      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+      objectFit: objectFit,
     );
   }
 
   @override
-  Widget? buildRemoteVideoView() {
+  Widget? buildRemoteVideoView() => buildRemoteVideoViewWithFit();
+
+  Widget? buildRemoteVideoViewWithFit({
+    RTCVideoViewObjectFit objectFit =
+        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+  }) {
     if (!_renderersInitialized || !_hasRemoteVideo) {
       return null;
     }
     return RTCVideoView(
       _remoteRenderer,
-      key: ValueKey<int>(_remoteVideoRevision),
-      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+      key: ValueKey<String>('remote-$_remoteVideoRevision-${objectFit.name}'),
+      objectFit: objectFit,
     );
   }
 

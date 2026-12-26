@@ -75,15 +75,16 @@ camera.rotation.order = 'YXZ';
 
 const renderer = new THREE.WebGLRenderer({
   antialias: !lowTierDevice,
-  powerPreference: 'default',
+  powerPreference: 'high-performance',
+  precision: 'mediump',
   stencil: false,
 });
 const rawDpr = window.devicePixelRatio || 1;
 const targetPixelRatio = softGl
-  ? 0.75
+  ? 0.72
   : (lowTierDevice
-    ? Math.min(rawDpr, 0.90)
-    : (midTierDevice ? Math.min(rawDpr, 1.15) : Math.min(rawDpr, 1.4)));
+    ? Math.min(rawDpr, 0.88)
+    : (midTierDevice ? Math.min(rawDpr, 1.15) : Math.min(rawDpr, 1.35)));
 renderer.setPixelRatio(targetPixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.NoToneMapping;
@@ -107,7 +108,8 @@ css3dLayer.appendChild(cssRenderer.domElement);
 const room = buildCinemaRoom(scene);
 const cssScreenObject = new CSS3DObject(ytShell);
 cssScreenObject.position.copy(room.screenCenter);
-cssScreenObject.scale.set(0.01, 0.01, 0.01);
+const ytScreenScale = 12.8 / 1920;
+cssScreenObject.scale.set(ytScreenScale, ytScreenScale, 1);
 cssScene.add(cssScreenObject);
 
 // YouTube IFrame Player API integration
@@ -165,6 +167,70 @@ function applyLocalMuteState() {
   } catch {}
 }
 
+const YT_QUALITY_FALLBACK_ORDER = [
+  'highres',
+  'hd2160',
+  'hd1440',
+  'hd720',
+  'large',
+  'medium',
+  'small',
+  'tiny',
+];
+let ytQualityTimers = [];
+let ytQualityRetryCount = 0;
+let ytLastQualityVideoId = '';
+
+function clearQualityTimers() {
+  for (const id of ytQualityTimers) {
+    clearTimeout(id);
+  }
+  ytQualityTimers = [];
+}
+
+function chooseBestYouTubeQuality(levels) {
+  if (!Array.isArray(levels) || levels.length === 0) {
+    return 'hd1080';
+  }
+  const usable = levels.filter((lvl) => lvl && lvl !== 'auto' && lvl !== 'unknown');
+  if (usable.includes('hd1080')) {
+    return 'hd1080';
+  }
+  for (const candidate of YT_QUALITY_FALLBACK_ORDER) {
+    if (usable.includes(candidate)) {
+      return candidate;
+    }
+  }
+  return usable[0] || 'hd1080';
+}
+
+function applyPreferredYouTubeQuality() {
+  if (!ytReady || !ytPlayer || isDisposed) return;
+  try {
+    const levels = typeof ytPlayer.getAvailableQualityLevels === 'function'
+      ? ytPlayer.getAvailableQualityLevels()
+      : [];
+    const targetQuality = chooseBestYouTubeQuality(levels);
+    if (typeof ytPlayer.setPlaybackQualityRange === 'function') {
+      ytPlayer.setPlaybackQualityRange(targetQuality, targetQuality);
+    }
+    if (typeof ytPlayer.setPlaybackQuality === 'function') {
+      ytPlayer.setPlaybackQuality(targetQuality);
+    }
+  } catch {}
+}
+
+function scheduleYouTubeQualityLock(videoId) {
+  if (videoId !== ytLastQualityVideoId) {
+    ytLastQualityVideoId = videoId;
+    ytQualityRetryCount = 0;
+  }
+  clearQualityTimers();
+  applyPreferredYouTubeQuality();
+  ytQualityTimers.push(setTimeout(applyPreferredYouTubeQuality, 700));
+  ytQualityTimers.push(setTimeout(applyPreferredYouTubeQuality, 2200));
+}
+
 function applyYouTubeState(state, force = false) {
   const nextState = {
     videoId: (state && state.videoId) || '',
@@ -185,6 +251,9 @@ function applyYouTubeState(state, force = false) {
   if (!hasVideo) {
     lastAppliedVideoSignature = nextSig;
     lastCssSignature = '';
+    ytLastQualityVideoId = '';
+    ytQualityRetryCount = 0;
+    clearQualityTimers();
     ytShell.style.opacity = '0';
     ytShell.style.visibility = 'hidden';
     if (ytReady && ytPlayer && typeof ytPlayer.stopVideo === 'function') {
@@ -220,6 +289,7 @@ function applyYouTubeState(state, force = false) {
     } else {
       ytPlayer.cueVideoById({ videoId: currentVideoState.videoId, startSeconds: desiredPos });
     }
+    scheduleYouTubeQualityLock(currentVideoState.videoId);
     applyLocalMuteState();
     return;
   }
@@ -242,6 +312,7 @@ function applyYouTubeState(state, force = false) {
     if (playerState !== 1 && playerState !== 3) {
       ytPlayer.playVideo();
     }
+    applyPreferredYouTubeQuality();
   } else if (playerState === 1 || playerState === 3) {
     ytPlayer.pauseVideo();
   }
@@ -250,8 +321,8 @@ function applyYouTubeState(state, force = false) {
 function initYouTubePlayer() {
   if (ytPlayer || !window.YT || !window.YT.Player || isDisposed) return;
   ytPlayer = new window.YT.Player('yt-player-frame', {
-    width: '1280',
-    height: '520',
+    width: '1920',
+    height: '780',
     videoId: currentVideoState.videoId || '',
     playerVars: {
       autoplay: 0,
@@ -261,6 +332,7 @@ function initYouTubePlayer() {
       modestbranding: 1,
       rel: 0,
       playsinline: 1,
+      vq: 'hd1080',
       origin: window.location.origin,
     },
     events: {
@@ -268,13 +340,37 @@ function initYouTubePlayer() {
         if (isDisposed) return;
         ytReady = true;
         applyLocalMuteState();
+        applyPreferredYouTubeQuality();
         if (pendingVideoState) {
           const st = pendingVideoState;
           pendingVideoState = null;
           applyYouTubeState(st, true);
         } else if (currentVideoState.videoId) {
           applyYouTubeState(currentVideoState, true);
+          scheduleYouTubeQualityLock(currentVideoState.videoId);
         }
+      },
+      onStateChange: (evt) => {
+        if (isDisposed) return;
+        const st = Number(evt ? evt.data : -99);
+        if (st === -1 || st === 1 || st === 3 || st === 5) {
+          applyPreferredYouTubeQuality();
+        }
+      },
+      onPlaybackQualityChange: (evt) => {
+        if (isDisposed || !ytReady || !ytPlayer) return;
+        try {
+          const levels = typeof ytPlayer.getAvailableQualityLevels === 'function'
+            ? ytPlayer.getAvailableQualityLevels()
+            : [];
+          if (!Array.isArray(levels) || levels.length === 0) return;
+          const targetQuality = chooseBestYouTubeQuality(levels);
+          const actual = evt && evt.data ? String(evt.data) : '';
+          if (actual !== targetQuality && ytQualityRetryCount < 3) {
+            ytQualityRetryCount += 1;
+            applyPreferredYouTubeQuality();
+          }
+        } catch {}
       },
       onError: (evt) => {
         const msg = friendlyYouTubeError(evt ? evt.data : -1);
@@ -297,6 +393,8 @@ const localPlayer = {
   characterKey: 'human_1',
   x: (Math.random() - 0.5) * 1.4,
   z: 5.8,
+  vx: 0,
+  vz: 0,
   rotY: Math.PI,
   animState: 'idle',
   seatIndex: null,
@@ -314,6 +412,8 @@ function normalizeAvatarPayload(item) {
         ...item,
         x: seat.sitX,
         z: seat.sitZ,
+        vx: 0,
+        vz: 0,
         rotY: seat.rotY,
         animState: 'sit',
       };
@@ -559,6 +659,7 @@ window.enanoSalon = {
   dispose() {
     if (isDisposed) return;
     isDisposed = true;
+    clearQualityTimers();
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
@@ -675,8 +776,9 @@ function updateCrosshairTarget() {
   }
 }
 
-// Network throttle (~8 Hz max, only on meaningful delta)
+// Network throttle (~20 Hz max while moving, immediate send on stop/state change)
 let lastSentAtMs = 0;
+let localTransformSeq = 0;
 let lastSentState = { x: 999, z: 999, rotY: 999, animState: '', seatIndex: -1 };
 
 function maybeEmitLocalTransform(nowMs) {
@@ -684,7 +786,9 @@ function maybeEmitLocalTransform(nowMs) {
   const animOrSeatChanged =
     localPlayer.animState !== lastSentState.animState ||
     localPlayer.seatIndex !== lastSentState.seatIndex;
-  const minIntervalMs = animOrSeatChanged ? 45 : 125;
+  const stoppingNow =
+    lastSentState.animState === 'walk' && localPlayer.animState !== 'walk';
+  const minIntervalMs = stoppingNow ? 0 : (animOrSeatChanged ? 25 : 50);
   if (nowMs - lastSentAtMs < minIntervalMs) return;
 
   const dx = Math.abs(localPlayer.x - lastSentState.x);
@@ -692,13 +796,17 @@ function maybeEmitLocalTransform(nowMs) {
   const dr = Math.abs(localPlayer.rotY - lastSentState.rotY);
   const changed =
     animOrSeatChanged ||
-    dx > 0.04 ||
-    dz > 0.04 ||
-    dr > 0.07;
+    dx > 0.015 ||
+    dz > 0.015 ||
+    dr > 0.035;
 
   if (!changed) return;
 
   lastSentAtMs = nowMs;
+  localTransformSeq += 1;
+  const isWalking = localPlayer.animState === 'walk';
+  const sendVx = isWalking ? Number(localPlayer.vx.toFixed(3)) : 0;
+  const sendVz = isWalking ? Number(localPlayer.vz.toFixed(3)) : 0;
   lastSentState = {
     x: localPlayer.x,
     z: localPlayer.z,
@@ -709,8 +817,11 @@ function maybeEmitLocalTransform(nowMs) {
 
   postToFlutter({
     type: 'avatar_state',
+    seq: localTransformSeq,
     x: Number(localPlayer.x.toFixed(3)),
     z: Number(localPlayer.z.toFixed(3)),
+    vx: sendVx,
+    vz: sendVz,
     rotY: Number(localPlayer.rotY.toFixed(3)),
     animState: localPlayer.animState,
     seatIndex: localPlayer.seatIndex,
@@ -767,11 +878,9 @@ function animate() {
   if (isAppPaused) return;
 
   const nowMs = performance.now();
-  // Adaptive frame pacing: full speed on fast GPUs, auto-throttled on low-RAM/software GL or when frame work spikes.
+  // Keep real GPUs uncapped for smooth 60 FPS even on 2 GB RAM tablets; only cap software GL.
   const hasVideo = currentVideoState.videoId.length > 0;
-  const minFrameMs = softGl
-    ? 40
-    : (lowTierDevice || thermalCapActive ? (hasVideo ? 32 : 22) : (hasVideo && midTierDevice ? 22 : 0));
+  const minFrameMs = softGl ? 24 : 0;
   if (minFrameMs > 0 && nowMs - lastRenderAtMs < minFrameMs) {
     return;
   }
@@ -796,6 +905,8 @@ function animate() {
       camera.position.z = THREE.MathUtils.damp(camera.position.z, seat.eyeZ, 12, dt);
       localPlayer.x = seat.sitX;
       localPlayer.z = seat.sitZ;
+      localPlayer.vx = 0;
+      localPlayer.vz = 0;
       localPlayer.rotY = seat.rotY;
       localPlayer.animState = 'sit';
     }
@@ -811,14 +922,22 @@ function animate() {
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
 
-      const nextX = localPlayer.x + (rightX * move.x + forwardX * move.y) * speed * dt;
-      const nextZ = localPlayer.z + (rightZ * move.x + forwardZ * move.y) * speed * dt;
+      const prevX = localPlayer.x;
+      const prevZ = localPlayer.z;
+      const nextX = prevX + (rightX * move.x + forwardX * move.y) * speed * dt;
+      const nextZ = prevZ + (rightZ * move.x + forwardZ * move.y) * speed * dt;
       const clamped = room.clampPlayerPosition(nextX, nextZ);
       localPlayer.x = clamped.x;
       localPlayer.z = clamped.z;
+      if (dt > 0.0001) {
+        localPlayer.vx = (clamped.x - prevX) / dt;
+        localPlayer.vz = (clamped.z - prevZ) / dt;
+      }
       localPlayer.animState = 'walk';
       headBobPhase += dt * 9.5;
     } else {
+      localPlayer.vx = 0;
+      localPlayer.vz = 0;
       localPlayer.animState = 'idle';
     }
     localPlayer.rotY = controls.yaw + Math.PI;
@@ -882,10 +1001,10 @@ function animate() {
 
   const workMs = performance.now() - frameWorkStart;
   avgFrameWorkMs = avgFrameWorkMs * 0.92 + workMs * 0.08;
-  if (!thermalCapActive && avgFrameWorkMs > 16.5) {
+  if (!thermalCapActive && avgFrameWorkMs > 20.5) {
     thermalCapActive = true;
-    renderer.setPixelRatio(Math.min(targetPixelRatio, 0.9));
-  } else if (thermalCapActive && avgFrameWorkMs < 8.0 && !lowTierDevice) {
+    renderer.setPixelRatio(Math.min(targetPixelRatio, 0.72));
+  } else if (thermalCapActive && avgFrameWorkMs < 12.5) {
     thermalCapActive = false;
     renderer.setPixelRatio(targetPixelRatio);
   }

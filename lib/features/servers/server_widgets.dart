@@ -290,6 +290,8 @@ class ServerChannelMessageBubble extends StatelessWidget {
     required this.senderRole,
     required this.isMine,
     required this.onLongPress,
+    this.groupedMessages,
+    this.onMessageLongPress,
     this.maxWidth,
     this.animateEntrance = false,
     this.now,
@@ -297,11 +299,13 @@ class ServerChannelMessageBubble extends StatelessWidget {
   });
 
   final ServerChannelMessageRecord message;
+  final List<ServerChannelMessageRecord>? groupedMessages;
   final String senderDisplayName;
   final ProfileRecord? senderProfile;
   final ServerRoleRecord? senderRole;
   final bool isMine;
   final VoidCallback onLongPress;
+  final ValueChanged<ServerChannelMessageRecord>? onMessageLongPress;
   final double? maxWidth;
   final bool animateEntrance;
   final DateTime? now;
@@ -354,75 +358,157 @@ class ServerChannelMessageBubble extends StatelessWidget {
     ),
   );
 
+  Widget _buildSingleItemContent({
+    required ServerChannelMessageRecord item,
+    required DateTime effectiveNow,
+    required double photoMaxWidth,
+    required bool showInlineMeta,
+  }) {
+    final hasCaption = item.text.trim().isNotEmpty;
+    if (item.isDeleted) {
+      return Row(
+        key: Key('server-msg-deleted-${item.id}'),
+        mainAxisSize: MainAxisSize.min,
+        children: const [
+          Icon(
+            Icons.block_rounded,
+            size: 14.5,
+            color: Color(0x99B3BBD4),
+          ),
+          SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              ChatFormatting.deletedMessageText,
+              style: TextStyle(
+                color: Color(0xC2CBD2EA),
+                fontSize: 13.8,
+                fontStyle: FontStyle.italic,
+                height: 1.32,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment:
+          isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (item.hasImage) ...[
+          ChatPhotoAttachment(
+            messageId: item.id,
+            imageUrl: item.imageUrl!,
+            isExpired: item.isImageExpiredAt(effectiveNow),
+            caption: item.text,
+            maxWidth: photoMaxWidth,
+          ),
+          if (hasCaption) const SizedBox(height: 6),
+        ],
+        if (hasCaption || !item.hasImage)
+          LinkifiedMessageText(
+            text: item.text,
+            style: const TextStyle(
+              color: Color(0xFFF5F7FF),
+              fontSize: 14.5,
+              height: 1.34,
+            ),
+          ),
+        if (showInlineMeta && (item.isEdited || item.pinned))
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (item.pinned)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: Icon(
+                      Icons.push_pin_rounded,
+                      size: 10.5,
+                      color: PremiumTheme.cyan,
+                    ),
+                  ),
+                if (item.isEdited)
+                  const Text(
+                    'düzenlendi',
+                    style: TextStyle(
+                      color: Color(0x9EC5CCE2),
+                      fontSize: 9.8,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final timeLabel = ChatFormatting.formatMessageTime(message.createdAt);
+    final items = (groupedMessages != null && groupedMessages!.isNotEmpty)
+        ? groupedMessages!
+        : <ServerChannelMessageRecord>[message];
+    final lastItem = items.last;
+    final isGrouped = items.length > 1;
+    final timeLabel = ChatFormatting.formatMessageTime(lastItem.createdAt);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final effectiveMaxWidth =
         maxWidth ??
         (math.min(screenWidth, 860.0) * 0.74).clamp(120.0, screenWidth);
     final effectiveNow = now ?? DateTime.now();
-    final hasCaption = message.text.trim().isNotEmpty;
     final photoMaxWidth = (effectiveMaxWidth - 26).clamp(150.0, 260.0);
 
     final bubbleTextContent = Padding(
-      padding: const EdgeInsets.fromLTRB(13, 9, 12, 7),
+      padding: const EdgeInsets.fromLTRB(13, 8.5, 12, 7),
       child: Column(
         crossAxisAlignment:
             isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (message.isDeleted)
-            Row(
-              key: Key('server-msg-deleted-${message.id}'),
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Icon(
-                  Icons.block_rounded,
-                  size: 14.5,
-                  color: Color(0x99B3BBD4),
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0)
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: (items[i - 1].hasImage || items[i].hasImage)
+                      ? 5
+                      : 2.5,
                 ),
-                SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    ChatFormatting.deletedMessageText,
-                    style: TextStyle(
-                      color: Color(0xC2CBD2EA),
-                      fontSize: 13.8,
-                      fontStyle: FontStyle.italic,
-                      height: 1.32,
-                    ),
+                child: (items[i - 1].hasImage || items[i].hasImage)
+                    ? const SizedBox(height: 1)
+                    : const SizedBox.shrink(),
+              ),
+            if (isGrouped)
+              InkWell(
+                onLongPress: () => onMessageLongPress != null
+                    ? onMessageLongPress!(items[i])
+                    : onLongPress(),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 1.5),
+                  child: _buildSingleItemContent(
+                    item: items[i],
+                    effectiveNow: effectiveNow,
+                    photoMaxWidth: photoMaxWidth,
+                    showInlineMeta: i < items.length - 1,
                   ),
                 ),
-              ],
-            )
-          else ...[
-            if (message.hasImage) ...[
-              ChatPhotoAttachment(
-                messageId: message.id,
-                imageUrl: message.imageUrl!,
-                isExpired: message.isImageExpiredAt(effectiveNow),
-                caption: message.text,
-                maxWidth: photoMaxWidth,
-              ),
-              if (hasCaption) const SizedBox(height: 6),
-            ],
-            if (hasCaption || !message.hasImage)
-              LinkifiedMessageText(
-                text: message.text,
-                style: const TextStyle(
-                  color: Color(0xFFF5F7FF),
-                  fontSize: 14.5,
-                  height: 1.35,
-                ),
+              )
+            else
+              _buildSingleItemContent(
+                item: items[i],
+                effectiveNow: effectiveNow,
+                photoMaxWidth: photoMaxWidth,
+                showInlineMeta: false,
               ),
           ],
-          if (timeLabel.isNotEmpty || message.isEdited || message.pinned) ...[
+          if (timeLabel.isNotEmpty || lastItem.isEdited || lastItem.pinned) ...[
             const SizedBox(height: 4),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (message.pinned)
+                if (lastItem.pinned)
                   const Padding(
                     padding: EdgeInsets.only(right: 5),
                     child: Icon(
@@ -431,7 +517,7 @@ class ServerChannelMessageBubble extends StatelessWidget {
                       color: PremiumTheme.cyan,
                     ),
                   ),
-                if (message.isEdited)
+                if (lastItem.isEdited)
                   const Padding(
                     padding: EdgeInsets.only(right: 5),
                     child: Text(
@@ -472,11 +558,13 @@ class ServerChannelMessageBubble extends StatelessWidget {
                   decoration: _mineFillDecoration,
                   child: Material(
                     color: Colors.transparent,
-                    child: InkWell(
-                      onLongPress: onLongPress,
-                      borderRadius: _mineInnerRadius,
-                      child: bubbleTextContent,
-                    ),
+                    child: isGrouped
+                        ? bubbleTextContent
+                        : InkWell(
+                            onLongPress: onLongPress,
+                            borderRadius: _mineInnerRadius,
+                            child: bubbleTextContent,
+                          ),
                   ),
                 ),
               ),
@@ -488,11 +576,13 @@ class ServerChannelMessageBubble extends StatelessWidget {
               decoration: _peerDecoration,
               child: Material(
                 color: Colors.transparent,
-                child: InkWell(
-                  onLongPress: onLongPress,
-                  borderRadius: _peerRadius,
-                  child: bubbleTextContent,
-                ),
+                child: isGrouped
+                    ? bubbleTextContent
+                    : InkWell(
+                        onLongPress: onLongPress,
+                        borderRadius: _peerRadius,
+                        child: bubbleTextContent,
+                      ),
               ),
             ),
           );

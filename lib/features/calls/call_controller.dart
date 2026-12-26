@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../core/notifications/push_notification_service.dart';
 import '../profile/profile_model.dart';
@@ -51,6 +52,7 @@ class CallController extends ChangeNotifier {
   CallType _callType = CallType.audio;
   CallRecord? _activeCall;
   ProfileRecord? _peerProfile;
+  ProfileRecord? _localProfile;
   bool _isMinimized = false;
   bool _isMuted = false;
   bool _isSpeakerOn = false;
@@ -79,6 +81,7 @@ class CallController extends ChangeNotifier {
   CallType get callType => _callType;
   CallRecord? get activeCall => _activeCall;
   ProfileRecord? get peerProfile => _peerProfile;
+  ProfileRecord? get localProfile => _localProfile;
   bool get isMinimized => _isMinimized;
   bool get isMuted => _isMuted;
   bool get isSpeakerOn => _isSpeakerOn;
@@ -107,7 +110,35 @@ class CallController extends ChangeNotifier {
   Widget? buildLocalVideoView({bool mirror = true}) =>
       _engine?.buildLocalVideoView(mirror: mirror);
 
+  Widget? buildLocalVideoViewWithFit({
+    bool mirror = true,
+    bool fillScreen = true,
+  }) {
+    final engine = _engine;
+    if (engine is WebRtcCallMediaEngine) {
+      return engine.buildLocalVideoViewWithFit(
+        mirror: mirror,
+        objectFit: fillScreen
+            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+            : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+      );
+    }
+    return engine?.buildLocalVideoView(mirror: mirror);
+  }
+
   Widget? buildRemoteVideoView() => _engine?.buildRemoteVideoView();
+
+  Widget? buildRemoteVideoViewWithFit({bool fillScreen = true}) {
+    final engine = _engine;
+    if (engine is WebRtcCallMediaEngine) {
+      return engine.buildRemoteVideoViewWithFit(
+        objectFit: fillScreen
+            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+            : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+      );
+    }
+    return engine?.buildRemoteVideoView();
+  }
 
   void _safeNotify() {
     if (!_disposed) {
@@ -122,18 +153,28 @@ class CallController extends ChangeNotifier {
   }
 
   /// Starts listening for incoming ringing calls for the signed-in user.
-  void bindUser(String uid) {
+  void bindUser(String uid, {ProfileRecord? profile}) {
     if (_disposed || uid.isEmpty) {
       return;
     }
+    if (profile != null && profile.uid == uid) {
+      _localProfile = profile;
+    }
     if (_currentUid == uid && _incomingSub != null) {
+      if (_localProfile == null || _localProfile!.uid != uid) {
+        unawaited(_refreshLocalProfile(uid));
+      }
       return;
     }
     if (_currentUid != null && _currentUid != uid) {
       unawaited(_cleanupActiveCall(updateRemoteStatus: false));
+      _localProfile = profile?.uid == uid ? profile : null;
     }
     _currentUid = uid;
     _dismissedCallIds.clear();
+    if (_localProfile == null || _localProfile!.uid != uid) {
+      unawaited(_refreshLocalProfile(uid));
+    }
     _incomingSub?.cancel();
     _incomingSub = _resolvedSignaling
         .watchIncomingCalls(uid)
@@ -153,9 +194,64 @@ class CallController extends ChangeNotifier {
         );
   }
 
+  void updateLocalProfile(ProfileRecord? profile) {
+    if (_disposed || profile == null || profile.uid != _currentUid) return;
+    _localProfile = profile;
+    _safeNotify();
+  }
+
+  Future<void> _refreshLocalProfile(String uid) async {
+    try {
+      final loaded = await _resolvedSignaling.loadProfile(uid);
+      if (_disposed || _currentUid != uid) return;
+      if (!_isDefaultFallbackProfile(loaded)) {
+        _localProfile = loaded;
+        _safeNotify();
+      }
+    } catch (_) {}
+  }
+
+  bool _isDefaultFallbackProfile(ProfileRecord profile) {
+    final name = profile.displayName.trim();
+    final hasPhoto = profile.photoUrl?.trim().isNotEmpty == true;
+    final hasTag = profile.username?.trim().isNotEmpty == true;
+    return !hasPhoto &&
+        !hasTag &&
+        (name.isEmpty || name == 'Kullanıcı') &&
+        profile.avatarCharacter == ProfileAvatarCatalog.defaultCharacter &&
+        profile.avatarBackground == ProfileAvatarCatalog.defaultBackground &&
+        profile.avatarPattern == ProfileAvatarCatalog.defaultPattern &&
+        profile.profileBadge == ProfileAvatarCatalog.defaultBadge;
+  }
+
+  Future<void> _refreshPeerProfile(
+    String callId,
+    String peerUid, {
+    bool retryOnce = false,
+  }) async {
+    try {
+      final loaded = await _resolvedSignaling.loadProfile(peerUid);
+      if (_disposed || _activeCall?.id != callId) return;
+      final current = _peerProfile;
+      final loadedIsFallback = _isDefaultFallbackProfile(loaded);
+      final currentIsFallback =
+          current == null || _isDefaultFallbackProfile(current);
+      if (!loadedIsFallback || currentIsFallback) {
+        _peerProfile = loaded;
+        _safeNotify();
+      }
+      if (retryOnce && loadedIsFallback) {
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        if (_disposed || _activeCall?.id != callId) return;
+        await _refreshPeerProfile(callId, peerUid);
+      }
+    } catch (_) {}
+  }
+
   /// Stops incoming call listener and disposes any active WebRTC session on signOut.
   Future<void> unbindUser() async {
     _currentUid = null;
+    _localProfile = null;
     await _incomingSub?.cancel();
     _incomingSub = null;
     _dismissedCallIds.clear();
@@ -196,12 +292,7 @@ class CallController extends ChangeNotifier {
     _subscribeCallDocument(call.id);
     _startRingTimeout(call.id);
 
-    final loadedPeer = await _resolvedSignaling.loadProfile(call.callerUid);
-    if (_disposed || _activeCall?.id != call.id) {
-      return;
-    }
-    _peerProfile = loadedPeer;
-    _safeNotify();
+    await _refreshPeerProfile(call.id, call.callerUid, retryOnce: true);
   }
 
   Future<void> handleRemoteCallAction({
@@ -376,6 +467,10 @@ class CallController extends ChangeNotifier {
         fromCaller: false,
       );
       _startRingTimeout(callRecord.id);
+      if (peer.photoUrl?.trim().isNotEmpty != true ||
+          _isDefaultFallbackProfile(peer)) {
+        unawaited(_refreshPeerProfile(callRecord.id, peer.uid));
+      }
       _safeNotify();
     } on CallOperationException catch (error) {
       await _cleanupActiveCall(updateRemoteStatus: false);
@@ -586,7 +681,12 @@ class CallController extends ChangeNotifier {
       _isCameraEnabled = enabled;
       _errorMessage = null;
       _safeNotify();
-      await _scheduleRenegotiation();
+      final needsRenegotiation =
+          engine is! WebRtcCallMediaEngine ||
+          engine.lastVideoTrackNeedsRenegotiation;
+      if (needsRenegotiation) {
+        await _scheduleRenegotiation();
+      }
     } on CallOperationException catch (error) {
       _errorMessage = error.diagnosticMessage;
       _safeNotify();
@@ -617,7 +717,12 @@ class CallController extends ChangeNotifier {
         _isCameraEnabled = engine.hasLocalVideo;
         _errorMessage = null;
         _safeNotify();
-        await _scheduleRenegotiation();
+        final needsRenegotiation =
+            engine is! WebRtcCallMediaEngine ||
+            engine.lastVideoTrackNeedsRenegotiation;
+        if (needsRenegotiation) {
+          await _scheduleRenegotiation();
+        }
       } on CallOperationException catch (error) {
         _errorMessage = error.diagnosticMessage;
         _safeNotify();
@@ -633,7 +738,12 @@ class CallController extends ChangeNotifier {
       _isScreenSharing = true;
       _errorMessage = null;
       _safeNotify();
-      await _scheduleRenegotiation();
+      final needsRenegotiation =
+          engine is! WebRtcCallMediaEngine ||
+          engine.lastVideoTrackNeedsRenegotiation;
+      if (needsRenegotiation) {
+        await _scheduleRenegotiation();
+      }
     } on CallOperationException catch (error) {
       _isScreenSharing = false;
       _errorMessage = error.diagnosticMessage;
