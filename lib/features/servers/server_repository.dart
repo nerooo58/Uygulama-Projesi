@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -7,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import '../../core/firestore/firestore_paths.dart';
 import '../../core/media/cloudinary_config.dart';
 import '../../core/media/photo_quota_repository.dart';
+import '../../core/notifications/push_notification_service.dart';
 import '../chat/chat_model.dart';
 import '../friends/friends_repository.dart';
 import '../profile/profile_model.dart';
@@ -535,8 +537,83 @@ class ServerRepository implements ServerDataSource {
         );
       }
       await _channelMessagesCol(serverId, channelId).doc().set(payload);
+      final preview = trimmed.isNotEmpty
+          ? ChatFormatting.previewText(trimmed)
+          : '📷 Fotoğraf';
+      unawaited(
+        _dispatchChannelPush(
+          serverId: serverId,
+          channelId: channelId,
+          senderUid: senderUid,
+          preview: preview,
+        ),
+      );
     } on FirebaseException catch (error) {
       throw ServerOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  Future<void> _dispatchChannelPush({
+    required String serverId,
+    required String channelId,
+    required String senderUid,
+    required String preview,
+  }) async {
+    if (!PushDispatchService.isEnabled) return;
+    try {
+      final serverSnapFuture = _serverDoc(serverId).get();
+      final channelSnapFuture = _channelsCol(serverId).doc(channelId).get();
+      final membersSnapFuture = _membersCol(serverId).get();
+      final profilesFuture = _loadProfiles(<String>{senderUid});
+
+      final serverSnap = await serverSnapFuture;
+      final channelSnap = await channelSnapFuture;
+      final membersSnap = await membersSnapFuture;
+      final profiles = await profilesFuture;
+
+      final recipientUids = <String>[];
+      for (final doc in membersSnap.docs) {
+        final rawUid = doc.data()['uid'];
+        final memberUid = (rawUid is String && rawUid.trim().isNotEmpty)
+            ? rawUid.trim()
+            : doc.id.trim();
+        if (memberUid.isNotEmpty && memberUid != senderUid) {
+          recipientUids.add(memberUid);
+        }
+      }
+      if (recipientUids.isEmpty) return;
+
+      final rawServerName = serverSnap.data()?['name'];
+      final serverName = (rawServerName is String && rawServerName.trim().isNotEmpty)
+          ? rawServerName.trim()
+          : 'Sunucu';
+      final rawChannelName = channelSnap.data()?['name'];
+      final channelName =
+          (rawChannelName is String && rawChannelName.trim().isNotEmpty)
+              ? rawChannelName.trim()
+              : 'kanal';
+      final sender = profiles[senderUid];
+      final senderName = PushDispatchService.formatProfileTitle(
+        sender?.displayName,
+        sender?.username,
+        fallback: 'Üye',
+      );
+
+      await PushDispatchService.dispatch(
+        recipientUids: recipientUids,
+        type: 'server_message',
+        title: '$serverName • #$channelName',
+        body: '$senderName: $preview',
+        additionalData: <String, dynamic>{
+          'type': 'server_message',
+          'serverId': serverId,
+          'channelId': channelId,
+          'serverName': serverName,
+          'channelName': channelName,
+        },
+      );
+    } catch (_) {
+      // Push dispatch is best-effort and must never fail message sending.
     }
   }
 

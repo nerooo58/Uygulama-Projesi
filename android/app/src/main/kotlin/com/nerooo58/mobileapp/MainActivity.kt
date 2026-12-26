@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -13,6 +14,29 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.nerooo58.mobileapp/package_installer"
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        NotificationBridge.ensureNotificationChannels(this)
+        applyLockScreenFlagsIfCall(intent)
+        NotificationBridge.handleIntent(this, intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyLockScreenFlagsIfCall(intent)
+        NotificationBridge.handleIntent(this, intent)
+    }
+
+    private fun applyLockScreenFlagsIfCall(intent: Intent?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 &&
+            NotificationBridge.isCallLaunchIntent(intent)
+        ) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -167,6 +191,32 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        val notificationsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            NotificationBridge.METHOD_CHANNEL,
+        )
+        notificationsChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialNotificationAction" -> {
+                    result.success(NotificationBridge.consumeInitialAction(this))
+                }
+                "cancelCallNotification" -> {
+                    val callId = call.argument<String>("callId")?.trim().orEmpty()
+                    if (callId.isNotEmpty()) {
+                        NotificationBridge.cancelCallNotification(this, callId)
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        NotificationBridge.attachChannel(notificationsChannel)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        NotificationBridge.detachChannel()
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     companion object {

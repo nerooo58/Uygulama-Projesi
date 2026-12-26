@@ -262,17 +262,46 @@ class ChatRepository implements ChatDataSource {
       });
       await batch.commit();
       unawaited(
-        PushDispatchService.dispatch(
-          recipientUid: peerUid,
-          type: 'dm',
-          title: 'Yeni Mesaj',
-          body: preview,
+        _dispatchDirectMessagePush(
+          senderUid: currentUid,
+          peerUid: peerUid,
+          preview: preview,
         ),
       );
     } on ChatOperationException {
       rethrow;
     } on FirebaseException catch (error) {
       throw ChatOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  Future<void> _dispatchDirectMessagePush({
+    required String senderUid,
+    required String peerUid,
+    required String preview,
+  }) async {
+    if (!PushDispatchService.isEnabled) return;
+    try {
+      final profiles = await _loadProfiles(<String>{senderUid});
+      final sender = profiles[senderUid];
+      final senderTitle = PushDispatchService.formatProfileTitle(
+        sender?.displayName,
+        sender?.username,
+        fallback: 'Yeni Mesaj',
+      );
+      await PushDispatchService.dispatch(
+        recipientUid: peerUid,
+        type: 'dm',
+        title: senderTitle,
+        body: preview,
+        additionalData: <String, dynamic>{
+          'type': 'dm',
+          'peerUid': senderUid,
+          'peerName': senderTitle,
+        },
+      );
+    } catch (_) {
+      // Push dispatch is best-effort and must never fail message sending.
     }
   }
 

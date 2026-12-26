@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../core/notifications/push_notification_service.dart';
 import '../../core/theme/premium_theme.dart';
 import '../calls/call_controller.dart';
 import '../chat/chat_model.dart';
@@ -124,6 +125,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _subscribeProfile();
     _subscribeThreads();
     _subscribeServers();
+    PushNotificationService.shared.pendingNavigationIntent.addListener(
+      _handlePendingNotificationIntent,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _handlePendingNotificationIntent();
+      }
+    });
     // Start immediately so presence state (incl. sign-out offline write) is
     // tracked even if settings loading is slow; start() itself respects the
     // online-visibility setting before writing online status.
@@ -180,6 +189,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    PushNotificationService.shared.pendingNavigationIntent.removeListener(
+      _handlePendingNotificationIntent,
+    );
     WidgetsBinding.instance.removeObserver(this);
     _settingsStore.removeListener(_handleAppSettingsChanged);
     _profileSubscription?.cancel();
@@ -528,7 +540,83 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _openServerWorkspace(joined);
   }
 
-  void _openServerWorkspace(ServerRecord server) {
+  void _handlePendingNotificationIntent() {
+    if (!mounted) return;
+    final intent = PushNotificationService.shared
+        .consumePendingNavigationIntent();
+    if (intent == null) return;
+    unawaited(_navigateToNotificationTarget(intent));
+  }
+
+  Future<void> _navigateToNotificationTarget(
+    PushNotificationIntent intent,
+  ) async {
+    if (!mounted) return;
+    if (intent.type == PushNotificationType.dm && intent.peerUid.isNotEmpty) {
+      ProfileRecord? peer;
+      for (final preview in _threads) {
+        if (preview.peerUid == intent.peerUid) {
+          peer = preview.peer;
+          break;
+        }
+      }
+      if (peer == null) {
+        try {
+          peer = await _repository.getProfile(intent.peerUid);
+        } catch (_) {
+          // Fall back to metadata carried inside notification payload.
+        }
+      }
+      peer ??= ProfileRecord(
+        uid: intent.peerUid,
+        displayName: intent.peerName.isNotEmpty ? intent.peerName : 'Kullanıcı',
+      );
+      if (!mounted) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      _openChatWithPeer(peer);
+      return;
+    }
+
+    if (intent.type == PushNotificationType.serverMessage &&
+        intent.serverId.isNotEmpty) {
+      ServerRecord? targetServer;
+      for (final srv in _servers) {
+        if (srv.id == intent.serverId) {
+          targetServer = srv;
+          break;
+        }
+      }
+      if (targetServer == null) {
+        try {
+          targetServer = await _serverRepository
+              .watchServer(intent.serverId)
+              .first
+              .timeout(const Duration(seconds: 3), onTimeout: () => null);
+        } catch (_) {
+          // Fall back to metadata carried inside notification payload.
+        }
+      }
+      targetServer ??= ServerRecord(
+        id: intent.serverId,
+        ownerUid: '',
+        name: intent.serverName.isNotEmpty ? intent.serverName : 'Sunucu',
+        iconKey: ServerIconCatalog.defaultKey,
+        colorKey: ServerColorCatalog.defaultKey,
+        memberCount: 1,
+      );
+      if (!mounted) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      _openServerWorkspace(
+        targetServer,
+        initialChannelId: intent.channelId.isNotEmpty ? intent.channelId : null,
+      );
+    }
+  }
+
+  void _openServerWorkspace(
+    ServerRecord server, {
+    String? initialChannelId,
+  }) {
     _closeDrawerIfOpen();
     unawaited(
       Navigator.of(context).push(
@@ -536,6 +624,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           builder: (_) => ServerWorkspacePage(
             currentUid: widget.uid,
             initialServer: server,
+            initialChannelId: initialChannelId,
             currentProfile: _profile,
             serverRepository: _serverRepository,
             nowProvider: widget.nowProvider,

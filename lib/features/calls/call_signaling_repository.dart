@@ -73,11 +73,11 @@ class CallSignalingRepository implements CallSignalingDataSource {
         'updatedAt': FieldValue.serverTimestamp(),
       });
       unawaited(
-        PushDispatchService.dispatch(
-          recipientUid: calleeUid,
-          type: 'call',
-          title: 'Gelen Arama',
-          body: 'ENANO üzerinden aranıyorsunuz.',
+        _dispatchIncomingCallPush(
+          callId: ref.id,
+          callerUid: callerUid,
+          calleeUid: calleeUid,
+          callType: callType,
         ),
       );
       final created = await ref.get();
@@ -224,6 +224,39 @@ class CallSignalingRepository implements CallSignalingDataSource {
       // Fall back to neutral label if profile read fails.
     }
     return ProfileRecord(uid: uid, displayName: 'Kullanıcı');
+  }
+
+  Future<void> _dispatchIncomingCallPush({
+    required String callId,
+    required String callerUid,
+    required String calleeUid,
+    required CallType callType,
+  }) async {
+    if (!PushDispatchService.isEnabled) return;
+    try {
+      final caller = await loadProfile(callerUid);
+      final callerName = PushDispatchService.formatProfileTitle(
+        caller.displayName,
+        caller.username,
+        fallback: 'Gelen Arama',
+      );
+      final isVideo = callType == CallType.video;
+      await PushDispatchService.dispatch(
+        recipientUid: calleeUid,
+        type: 'call',
+        title: callerName,
+        body: isVideo ? 'Görüntülü arama' : 'Sesli arama',
+        additionalData: <String, dynamic>{
+          'type': 'call',
+          'callId': callId,
+          'callerUid': callerUid,
+          'callerName': callerName,
+          'isVideo': isVideo,
+        },
+      );
+    } catch (_) {
+      // Push dispatch is best-effort and must never block call creation.
+    }
   }
 
   CallRecord? _safeParseCall(DocumentSnapshot<Map<String, dynamic>> snap) {

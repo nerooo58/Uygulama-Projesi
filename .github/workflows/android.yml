@@ -129,9 +129,23 @@ jobs:
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release-key.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --build-name "$VERSION_NAME" --build-number "$VERSION_CODE" --dart-define=CLOUDINARY_CLOUD_NAME="${{ secrets.CLOUDINARY_CLOUD_NAME }}" --dart-define=CLOUDINARY_UPLOAD_PRESET="${{ secrets.CLOUDINARY_UPLOAD_PRESET }}" --dart-define=ONESIGNAL_APP_ID="${{ secrets.ONESIGNAL_APP_ID }}" --dart-define=NOTIFY_WEBHOOK_URL="${{ secrets.NOTIFY_WEBHOOK_URL }}"
+          ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${ONESIGNAL_APP_ID:-}" ]]; then
+            echo "::warning::ONESIGNAL_APP_ID secret is empty — push notifications will be disabled."
+          fi
+          if [[ -z "${NOTIFY_WEBHOOK_URL:-}" ]]; then
+            echo "::warning::NOTIFY_WEBHOOK_URL secret is empty — push dispatch will be disabled."
+          elif [[ ! "$NOTIFY_WEBHOOK_URL" =~ ^https?:// ]]; then
+            echo "::error::NOTIFY_WEBHOOK_URL must start with https:// or http://." >&2
+            exit 1
+          fi
+          flutter build apk --release --build-name "$VERSION_NAME" --build-number "$VERSION_CODE" --dart-define=CLOUDINARY_CLOUD_NAME="${{ secrets.CLOUDINARY_CLOUD_NAME }}" --dart-define=CLOUDINARY_UPLOAD_PRESET="${{ secrets.CLOUDINARY_UPLOAD_PRESET }}" --dart-define=ONESIGNAL_APP_ID="${ONESIGNAL_APP_ID}" --dart-define=NOTIFY_WEBHOOK_URL="${NOTIFY_WEBHOOK_URL}"
       - name: Verify package ID, version, release signature, and checksum
         id: verify
         shell: bash

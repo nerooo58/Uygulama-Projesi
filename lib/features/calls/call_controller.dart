@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../../core/notifications/push_notification_service.dart';
 import '../profile/profile_model.dart';
 import 'call_model.dart';
 import 'call_signaling_repository.dart';
@@ -203,6 +204,86 @@ class CallController extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<void> handleRemoteCallAction({
+    required String callId,
+    required PushCallAction action,
+  }) async {
+    final cleanId = callId.trim();
+    final uid = _currentUid;
+    if (_disposed || cleanId.isEmpty || uid == null || uid.isEmpty) {
+      return;
+    }
+    unawaited(PushNotificationService.shared.cancelCallNotification(cleanId));
+
+    final current = _activeCall;
+    if (current != null && current.id == cleanId) {
+      switch (action) {
+        case PushCallAction.decline:
+          await declineIncomingCall();
+          return;
+        case PushCallAction.accept:
+          if (_phase == CallPhase.incoming) {
+            await acceptIncomingCall();
+          } else {
+            maximize();
+          }
+          return;
+        case PushCallAction.open:
+          maximize();
+          return;
+      }
+    }
+
+    if (action == PushCallAction.decline) {
+      _dismissedCallIds.add(cleanId);
+      try {
+        await _resolvedSignaling.updateStatus(
+          callId: cleanId,
+          status: CallStatus.declined,
+        );
+      } on CallOperationException {
+        // Ignore if call already terminated remotely.
+      }
+      return;
+    }
+
+    if (_phase != CallPhase.idle) {
+      return;
+    }
+
+    try {
+      final record = await _resolvedSignaling
+          .watchCall(cleanId)
+          .first
+          .timeout(const Duration(seconds: 6), onTimeout: () => null);
+      if (_disposed || _currentUid != uid) {
+        return;
+      }
+      if (record == null ||
+          record.calleeUid != uid ||
+          record.status.isTerminal) {
+        _noticeMessage = record?.status == CallStatus.missed
+            ? 'Arama cevaplanmadı.'
+            : 'Arama artık aktif değil.';
+        _safeNotify();
+        return;
+      }
+      if (_phase == CallPhase.idle && record.status == CallStatus.ringing) {
+        await _presentIncomingCall(record);
+      }
+      if (action == PushCallAction.accept &&
+          _phase == CallPhase.incoming &&
+          _activeCall?.id == cleanId) {
+        await acceptIncomingCall();
+      }
+    } catch (_) {
+      if (!_disposed) {
+        _noticeMessage = 'Arama bilgisi yüklenemedi.';
+        _safeNotify();
+      }
+    }
+  }
+
   Future<void> startCall({
     required ProfileRecord peer,
     required CallType type,
@@ -331,6 +412,7 @@ class CallController extends ChangeNotifier {
     _errorMessage = null;
     _ringTimeoutTimer?.cancel();
     _ringTimeoutTimer = null;
+    unawaited(PushNotificationService.shared.cancelCallNotification(call.id));
     _safeNotify();
 
     try {
@@ -411,6 +493,7 @@ class CallController extends ChangeNotifier {
     final call = _activeCall;
     if (call != null) {
       _dismissedCallIds.add(call.id);
+      unawaited(PushNotificationService.shared.cancelCallNotification(call.id));
       try {
         await _resolvedSignaling.updateStatus(
           callId: call.id,
@@ -919,6 +1002,11 @@ class CallController extends ChangeNotifier {
     // Reset local call state first so the UI leaves the call screen
     // immediately, even if a remote cleanup step is slow or fails.
     final previousCall = _activeCall;
+    if (previousCall != null) {
+      unawaited(
+        PushNotificationService.shared.cancelCallNotification(previousCall.id),
+      );
+    }
     _activeCall = null;
     _peerProfile = null;
     _phase = CallPhase.idle;

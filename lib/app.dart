@@ -13,7 +13,9 @@ import 'core/update/update_service.dart';
 import 'features/auth/firebase_auth_bootstrap.dart';
 import 'features/calls/call_controller.dart';
 import 'features/calls/call_overlay.dart';
+import 'features/chat/chat_repository.dart';
 import 'features/profile/app_settings_store.dart';
+import 'features/servers/server_repository.dart';
 import 'features/update/update_gate_page.dart';
 import 'features/voice/voice_room_controller.dart';
 import 'features/voice/voice_room_overlay.dart';
@@ -40,6 +42,7 @@ class _MobileAppState extends State<MobileApp> with WidgetsBindingObserver {
   StreamSubscription<User?>? _authSub;
   Timer? _firebaseWaitTimer;
   int _firebaseWaitTicks = 0;
+  PushNotificationIntent? _queuedCallIntent;
 
   @override
   void initState() {
@@ -57,6 +60,11 @@ class _MobileAppState extends State<MobileApp> with WidgetsBindingObserver {
           hasExternalActiveCall: () => _callController.hasCall,
         );
     WidgetsBinding.instance.addObserver(this);
+    PushNotificationService.shared.registerHandlers(
+      onCallAction: _handleRemoteCallIntent,
+      onInlineReply: _handleInlineReply,
+    );
+    unawaited(PushNotificationService.shared.attachNativeBridge());
     unawaited(AppSettingsStore.shared.load());
     AppSettingsStore.shared.addListener(_handleSettingsChanged);
     _tryAttachAuthListener();
@@ -117,18 +125,72 @@ class _MobileAppState extends State<MobileApp> with WidgetsBindingObserver {
     if (user != null && user.emailVerified) {
       _callController.bindUser(user.uid);
       _voiceRoomController.bindUser(user.uid);
-      unawaited(PushNotificationService.shared.initialize());
-      unawaited(PushNotificationService.shared.login(user.uid));
-      unawaited(
-        PushNotificationService.shared.setEnabled(
-          AppSettingsStore.shared.inAppNotificationsEnabled,
-        ),
-      );
+      final queuedCall = _queuedCallIntent;
+      if (queuedCall != null) {
+        _queuedCallIntent = null;
+        unawaited(
+          _callController.handleRemoteCallAction(
+            callId: queuedCall.callId,
+            action: queuedCall.callAction,
+          ),
+        );
+      }
+      unawaited(_bindPushNotifications(user.uid));
     } else {
+      _queuedCallIntent = null;
       unawaited(_callController.unbindUser());
       unawaited(_voiceRoomController.unbindUser());
       unawaited(PushNotificationService.shared.logout());
     }
+  }
+
+  Future<void> _handleRemoteCallIntent(PushNotificationIntent intent) async {
+    if (!mounted || intent.type != PushNotificationType.call) {
+      return;
+    }
+    if (_callController.currentUid == null) {
+      _queuedCallIntent = intent;
+      return;
+    }
+    await _callController.handleRemoteCallAction(
+      callId: intent.callId,
+      action: intent.callAction,
+    );
+  }
+
+  Future<void> _handleInlineReply(PushInlineReply reply) async {
+    if (Firebase.apps.isEmpty) {
+      throw StateError('Firebase hazır değil.');
+    }
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || !user.emailVerified) {
+      throw StateError('Hızlı yanıt için oturum açık olmalıdır.');
+    }
+    if (reply.type == PushNotificationType.dm) {
+      await ChatRepository().sendMessage(
+        currentUid: user.uid,
+        peerUid: reply.peerUid,
+        text: reply.text,
+      );
+      return;
+    }
+    if (reply.type == PushNotificationType.serverMessage) {
+      await ServerRepository().sendChannelMessage(
+        serverId: reply.serverId,
+        channelId: reply.channelId,
+        senderUid: user.uid,
+        text: reply.text,
+      );
+    }
+  }
+
+  Future<void> _bindPushNotifications(String uid) async {
+    await AppSettingsStore.shared.load();
+    await PushNotificationService.shared.initialize();
+    await PushNotificationService.shared.login(uid);
+    await PushNotificationService.shared.setEnabled(
+      AppSettingsStore.shared.inAppNotificationsEnabled,
+    );
   }
 
   @override
@@ -139,6 +201,7 @@ class _MobileAppState extends State<MobileApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    PushNotificationService.shared.registerHandlers();
     AppSettingsStore.shared.removeListener(_handleSettingsChanged);
     _firebaseWaitTimer?.cancel();
     _firebaseWaitTimer = null;

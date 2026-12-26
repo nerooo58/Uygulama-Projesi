@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation("androidx.core:core:1.15.0")
+    implementation("com.onesignal:OneSignal:[5.0.0, 5.99.99]")
 }
 
 android {

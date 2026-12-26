@@ -29,30 +29,52 @@ export default {
     // Firebase ID Token doğrulama (veya isteğe bağlı hafif JWT kontrolü)
     try {
       const body = await request.json();
-      const { recipientUid, type, title, body: messageBody, data } = body;
+      const { recipientUid, recipientUids, type, title, body: messageBody, data } = body;
 
-      if (!recipientUid || !title) {
+      const rawTargets = [];
+      if (typeof recipientUid === 'string' && recipientUid.trim()) {
+        rawTargets.push(recipientUid.trim());
+      }
+      if (Array.isArray(recipientUids)) {
+        for (const uid of recipientUids) {
+          if (typeof uid === 'string' && uid.trim()) {
+            rawTargets.push(uid.trim());
+          }
+        }
+      }
+      const targets = [...new Set(rawTargets)];
+
+      if (targets.length === 0 || !title) {
         return new Response('Bad Request', { status: 400 });
       }
 
-      // OneSignal REST API çağrısı
-      const oneSignalRes = await fetch('https://onesignal.com/api/v1/notifications', {
+      const authScheme = env.ONESIGNAL_REST_API_KEY.startsWith('os_v2_') ? 'Key' : 'Basic';
+      const payload = {
+        app_id: env.ONESIGNAL_APP_ID,
+        target_channel: 'push',
+        include_aliases: { external_id: targets },
+        headings: { en: title, tr: title },
+        contents: { en: messageBody || '', tr: messageBody || '' },
+        data: { type: type || 'general', ...(data || {}) }
+      };
+
+      if (type === 'call') {
+        payload.priority = 10;
+        payload.ttl = 45;
+      }
+
+      const oneSignalRes = await fetch('https://api.onesignal.com/notifications', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
-          'Authorization': `Basic ${env.ONESIGNAL_REST_API_KEY}`
+          'Authorization': `${authScheme} ${env.ONESIGNAL_REST_API_KEY}`
         },
-        body: JSON.stringify({
-          app_id: env.ONESIGNAL_APP_ID,
-          include_external_user_ids: [recipientUid],
-          headings: { en: title },
-          contents: { en: messageBody || '' },
-          data: { type: type || 'general', ...(data || {}) }
-        })
+        body: JSON.stringify(payload)
       });
 
       const result = await oneSignalRes.json();
       return new Response(JSON.stringify(result), {
+        status: oneSignalRes.status,
         headers: { 'Content-Type': 'application/json' }
       });
     } catch (err) {
