@@ -129,13 +129,23 @@ jobs:
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release-key.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
           NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
         shell: bash
         run: |
           set -euo pipefail
+          for env_name in ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!env_name:-}" ]]; then
+              echo "::error::Missing or empty signing variable: $env_name" >&2
+              exit 1
+            fi
+          done
+          test -s "$ANDROID_KEYSTORE_PATH" || {
+            echo "::error::Release keystore file is missing or empty." >&2
+            exit 1
+          }
           if [[ -z "${ONESIGNAL_APP_ID:-}" ]]; then
             echo "::warning::ONESIGNAL_APP_ID secret is empty — push notifications will be disabled."
           fi
