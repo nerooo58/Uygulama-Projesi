@@ -30,6 +30,13 @@ class CallOverlayHost extends StatelessWidget {
       final showIncoming = controller.shouldShowIncomingScreen;
       final showActive = controller.shouldShowActiveScreen;
       final topError = !controller.hasCall ? controller.errorMessage : null;
+      // A single Overlay whose entry is keyed by screen kind: switching
+      // from incoming to active replaces the entry in place instead of
+      // stacking two Overlays, which kept the stale incoming screen (and
+      // its accept button) mounted above the active screen.
+      final overlayKey = showIncoming
+          ? const ValueKey<String>('incoming')
+          : (showActive ? const ValueKey<String>('active') : null);
 
       return Stack(
         fit: StackFit.expand,
@@ -45,22 +52,15 @@ class CallOverlayHost extends StatelessWidget {
               Expanded(child: child),
             ],
           ),
-          if (showIncoming)
+          if (overlayKey != null)
             Positioned.fill(
               child: Overlay(
+                key: overlayKey,
                 initialEntries: [
                   OverlayEntry(
-                    builder: (_) => IncomingCallScreen(controller: controller),
-                  ),
-                ],
-              ),
-            ),
-          if (showActive)
-            Positioned.fill(
-              child: Overlay(
-                initialEntries: [
-                  OverlayEntry(
-                    builder: (_) => ActiveCallScreen(controller: controller),
+                    builder: (_) => showIncoming
+                        ? IncomingCallScreen(controller: controller)
+                        : ActiveCallScreen(controller: controller),
                   ),
                 ],
               ),
