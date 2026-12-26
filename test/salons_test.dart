@@ -153,5 +153,28 @@ void main() {
       expect(salon.isMemberStale('legacy', nowMs), isFalse);
       expect(salon.staleUidsAt(nowMs, excludeUid: 'self'), <String>['ghost']);
     });
+
+    test('SalonLightColorCatalog normalizes hex colors and SalonRecord exposes lighting/videoSeq', () {
+      expect(SalonLightColorCatalog.normalizeHex('#FF4FCB'), 'ff4fcb');
+      expect(SalonLightColorCatalog.normalizeHex('invalid'), SalonLightColorCatalog.defaultColorHex);
+      expect(SalonLightColorCatalog.options.length, greaterThanOrEqualTo(5));
+
+      const salon = SalonRecord(
+        id: 'sal-light',
+        serverId: 'srv-1',
+        name: 'Işıklı Salon',
+        venueType: SalonVenueType.cinema,
+        ownerUid: 'alice',
+        videoSeq: 4,
+        lightsOn: false,
+        lightColor: 'b45dff',
+        lightBrightness: 0.45,
+      );
+
+      expect(salon.videoSeq, 4);
+      expect(salon.lightsOn, isFalse);
+      expect(salon.lightColor, 'b45dff');
+      expect(salon.lightBrightness, 0.45);
+    });
   });
 }

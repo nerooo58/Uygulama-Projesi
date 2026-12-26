@@ -124,6 +124,78 @@ abstract final class SalonCharacterCatalog {
   }
 }
 
+class SalonLightColorOption {
+  const SalonLightColorOption({
+    required this.hex,
+    required this.label,
+    required this.color,
+  });
+
+  final String hex;
+  final String label;
+  final Color color;
+}
+
+abstract final class SalonLightColorCatalog {
+  static const String defaultColorHex = '55e6e0';
+  static const double defaultBrightness = 0.85;
+  static const double minBrightness = 0.15;
+  static const double maxBrightness = 1.0;
+
+  static final RegExp _hexPattern = RegExp(r'^[0-9a-fA-F]{6}$');
+
+  static const List<SalonLightColorOption> options = <SalonLightColorOption>[
+    SalonLightColorOption(
+      hex: '55e6e0',
+      label: 'Buz Camgöbeği',
+      color: Color(0xFF55E6E0),
+    ),
+    SalonLightColorOption(
+      hex: 'ff4fcb',
+      label: 'Neon Pembe',
+      color: Color(0xFFFF4FCB),
+    ),
+    SalonLightColorOption(
+      hex: 'b45dff',
+      label: 'Mor',
+      color: Color(0xFFB45DFF),
+    ),
+    SalonLightColorOption(
+      hex: 'ffb347',
+      label: 'Sıcak Amber',
+      color: Color(0xFFFFB347),
+    ),
+    SalonLightColorOption(
+      hex: 'eef2ff',
+      label: 'Gün Işığı',
+      color: Color(0xFFEEF2FF),
+    ),
+    SalonLightColorOption(
+      hex: '34d399',
+      label: 'Zümrüt',
+      color: Color(0xFF34D399),
+    ),
+    SalonLightColorOption(
+      hex: 'ff5a79',
+      label: 'Kırmızı',
+      color: Color(0xFFFF5A79),
+    ),
+  ];
+
+  static String normalizeHex(String? raw) {
+    if (raw == null) return defaultColorHex;
+    final clean = raw.trim().replaceFirst('#', '').toLowerCase();
+    if (!_hexPattern.hasMatch(clean)) return defaultColorHex;
+    return clean;
+  }
+
+  static Color resolveColor(String? raw) {
+    final hex = normalizeHex(raw);
+    final value = int.tryParse('ff$hex', radix: 16);
+    return value != null ? Color(value) : const Color(0xFF55E6E0);
+  }
+}
+
 class SalonRecord {
   const SalonRecord({
     required this.id,
@@ -138,6 +210,10 @@ class SalonRecord {
     this.videoId = '',
     this.isPlaying = false,
     this.positionSec = 0.0,
+    this.videoSeq = 0,
+    this.lightsOn = true,
+    this.lightColor = SalonLightColorCatalog.defaultColorHex,
+    this.lightBrightness = SalonLightColorCatalog.defaultBrightness,
     this.createdAt,
     this.updatedAt,
   });
@@ -154,6 +230,10 @@ class SalonRecord {
   final String videoId;
   final bool isPlaying;
   final double positionSec;
+  final int videoSeq;
+  final bool lightsOn;
+  final String lightColor;
+  final double lightBrightness;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -281,6 +361,10 @@ class SalonRecord {
     final rawVideo = data['videoId'];
     final rawPlaying = data['isPlaying'];
     final rawPos = data['positionSec'];
+    final rawVideoSeq = data['videoSeq'];
+    final rawLightsOn = data['lightsOn'];
+    final rawLightColor = data['lightColor'];
+    final rawBrightness = data['lightBrightness'];
 
     return SalonRecord(
       id: snapshot.id,
@@ -297,6 +381,17 @@ class SalonRecord {
       videoId: rawVideo is String ? rawVideo.trim() : '',
       isPlaying: rawPlaying is bool ? rawPlaying : false,
       positionSec: rawPos is num ? rawPos.toDouble().clamp(0.0, 86400.0) : 0.0,
+      videoSeq: rawVideoSeq is int && rawVideoSeq >= 0 ? rawVideoSeq : 0,
+      lightsOn: rawLightsOn is bool ? rawLightsOn : true,
+      lightColor: SalonLightColorCatalog.normalizeHex(
+        rawLightColor is String ? rawLightColor : null,
+      ),
+      lightBrightness: rawBrightness is num
+          ? rawBrightness.toDouble().clamp(
+              SalonLightColorCatalog.minBrightness,
+              SalonLightColorCatalog.maxBrightness,
+            )
+          : SalonLightColorCatalog.defaultBrightness,
       createdAt: _toDate(data['createdAt']),
       updatedAt: _toDate(data['updatedAt']),
     );

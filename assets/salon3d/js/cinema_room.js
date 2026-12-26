@@ -20,58 +20,83 @@ export const SEAT_LAYOUT = Object.freeze([
 
 const SCREEN_CENTER = new THREE.Vector3(0, 3.35, -9.82);
 
+function normalizeHexColor(raw) {
+  const clean = String(raw || '').trim().replace(/^#/, '');
+  return /^[0-9a-fA-F]{6}$/.test(clean) ? clean.toLowerCase() : '55e6e0';
+}
+
+function createContactShadowTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(2, 4, 12, 0.58)');
+  grad.addColorStop(0.55, 'rgba(2, 4, 12, 0.28)');
+  grad.addColorStop(1, 'rgba(2, 4, 12, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+}
+
 function createScreenStandbyTexture(statusText) {
   const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 416;
+  canvas.width = 512;
+  canvas.height = 208;
   const ctx = canvas.getContext('2d');
 
   const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-  grad.addColorStop(0, '#090d22');
-  grad.addColorStop(0.5, '#121534');
-  grad.addColorStop(1, '#081326');
+  grad.addColorStop(0, '#070b1d');
+  grad.addColorStop(0.5, '#13173a');
+  grad.addColorStop(1, '#071426');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Subtle ambient radial glows on standby screen
-  const pinkGlow = ctx.createRadialGradient(220, 120, 10, 220, 120, 260);
-  pinkGlow.addColorStop(0, 'rgba(255, 79, 203, 0.22)');
-  pinkGlow.addColorStop(1, 'rgba(255, 79, 203, 0)');
-  ctx.fillStyle = pinkGlow;
+  // Subtle ambient screen glow circles
+  const g1 = ctx.createRadialGradient(110, 64, 6, 110, 64, 140);
+  g1.addColorStop(0, 'rgba(255, 79, 203, 0.20)');
+  g1.addColorStop(1, 'rgba(255, 79, 203, 0)');
+  ctx.fillStyle = g1;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const cyanGlow = ctx.createRadialGradient(800, 300, 10, 800, 300, 280);
-  cyanGlow.addColorStop(0, 'rgba(85, 230, 224, 0.22)');
-  cyanGlow.addColorStop(1, 'rgba(85, 230, 224, 0)');
-  ctx.fillStyle = cyanGlow;
+  const g2 = ctx.createRadialGradient(402, 150, 6, 402, 150, 150);
+  g2.addColorStop(0, 'rgba(85, 230, 224, 0.20)');
+  g2.addColorStop(1, 'rgba(85, 230, 224, 0)');
+  ctx.fillStyle = g2;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Frame border
-  ctx.strokeStyle = 'rgba(85, 230, 224, 0.35)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+  ctx.strokeStyle = 'rgba(85, 230, 224, 0.44)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+  ctx.strokeStyle = 'rgba(255, 79, 203, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(16, 16, canvas.width - 32, canvas.height - 32);
 
-  // ENANO wordmark
-  const brandGrad = ctx.createLinearGradient(380, 0, 644, 0);
+  const brandGrad = ctx.createLinearGradient(175, 0, 337, 0);
   brandGrad.addColorStop(0, '#ff4fcb');
   brandGrad.addColorStop(0.5, '#b45dff');
   brandGrad.addColorStop(1, '#55e6e0');
   ctx.fillStyle = brandGrad;
-  ctx.font = '900 44px sans-serif';
+  ctx.font = '900 26px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('ENANO SİNEMA', canvas.width / 2, 168);
+  ctx.fillText('ENANO SİNEMA', canvas.width / 2, 86);
 
-  ctx.fillStyle = '#e6e9f8';
-  ctx.font = '600 25px sans-serif';
-  ctx.fillText(statusText || 'Salon sahibi henüz bir video açmadı', canvas.width / 2, 232);
+  ctx.fillStyle = '#edf0ff';
+  ctx.font = '600 13.5px sans-serif';
+  ctx.fillText(statusText || 'Salon sahibi henüz bir video açmadı', canvas.width / 2, 120);
 
-  ctx.fillStyle = 'rgba(183, 190, 215, 0.8)';
-  ctx.font = '500 18px sans-serif';
-  ctx.fillText('Ekrana bakıp Video butonunu kullanarak YouTube bağlantısı açabilirsiniz', canvas.width / 2, 278);
+  ctx.fillStyle = 'rgba(183, 190, 215, 0.85)';
+  ctx.font = '500 10.5px sans-serif';
+  ctx.fillText('Perdeye bakıp Video butonunu kullanarak YouTube açabilirsiniz', canvas.width / 2, 146);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
   return texture;
 }
 
@@ -80,19 +105,72 @@ function createFloorTexture() {
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#090c1b';
+
+  ctx.fillStyle = '#11162e';
   ctx.fillRect(0, 0, 256, 256);
 
-  ctx.strokeStyle = 'rgba(85, 230, 224, 0.06)';
+  // Subtle dark carpet weave diamonds
+  ctx.strokeStyle = 'rgba(116, 134, 210, 0.09)';
   ctx.lineWidth = 1;
-  for (let i = 0; i <= 256; i += 32) {
+  for (let i = -256; i <= 512; i += 32) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
-    ctx.lineTo(i, 256);
+    ctx.lineTo(i + 256, 256);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(0, i);
-    ctx.lineTo(256, i);
+    ctx.moveTo(i, 256);
+    ctx.lineTo(i + 256, 0);
+    ctx.stroke();
+  }
+
+  // Subtle tile border accent
+  ctx.strokeStyle = 'rgba(85, 230, 224, 0.12)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(1, 1, 254, 254);
+
+  // Micro fiber texture flecks for crisp close-up detail
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+  for (let y = 6; y < 256; y += 16) {
+    for (let x = 6; x < 256; x += 16) {
+      ctx.fillRect(x + ((y * 3) % 7), y, 2, 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 10);
+  return tex;
+}
+
+function createAisleTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  const grad = ctx.createLinearGradient(0, 0, 128, 0);
+  grad.addColorStop(0, '#22143d');
+  grad.addColorStop(0.12, '#34184a');
+  grad.addColorStop(0.5, '#3e1c57');
+  grad.addColorStop(0.88, '#34184a');
+  grad.addColorStop(1, '#22143d');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+
+  // Woven runner piping lines
+  ctx.fillStyle = 'rgba(85, 230, 224, 0.32)';
+  ctx.fillRect(8, 0, 3, 128);
+  ctx.fillRect(117, 0, 3, 128);
+
+  ctx.strokeStyle = 'rgba(255, 118, 212, 0.14)';
+  ctx.lineWidth = 1;
+  for (let y = 0; y < 128; y += 16) {
+    ctx.beginPath();
+    ctx.moveTo(16, y);
+    ctx.lineTo(64, y + 8);
+    ctx.lineTo(112, y);
     ctx.stroke();
   }
 
@@ -100,33 +178,185 @@ function createFloorTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(9, 10);
+  tex.repeat.set(1, 6);
+  return tex;
+}
+
+function createWallTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, 256);
+  baseGrad.addColorStop(0, '#141936');
+  baseGrad.addColorStop(0.75, '#192043');
+  baseGrad.addColorStop(1, '#0e1328');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Acoustic fabric vertical slats
+  for (let x = 0; x < 256; x += 32) {
+    ctx.fillStyle = 'rgba(8, 10, 22, 0.28)';
+    ctx.fillRect(x, 0, 4, 256);
+    ctx.fillStyle = 'rgba(130, 148, 220, 0.06)';
+    ctx.fillRect(x + 4, 0, 3, 256);
+  }
+
+  // Horizontal panel seams & bottom wainscot molding band
+  ctx.fillStyle = 'rgba(8, 10, 22, 0.35)';
+  ctx.fillRect(0, 126, 256, 3);
+  ctx.fillRect(0, 206, 256, 6);
+  ctx.fillStyle = 'rgba(120, 140, 225, 0.08)';
+  ctx.fillRect(0, 212, 256, 3);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(5, 1);
+  return tex;
+}
+
+function createCeilingTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#0d1124';
+  ctx.fillRect(0, 0, 128, 128);
+
+  // Recessed ceiling coffer bevel
+  ctx.strokeStyle = 'rgba(38, 48, 92, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(4, 4, 120, 120);
+  ctx.fillStyle = 'rgba(7, 9, 20, 0.45)';
+  ctx.fillRect(10, 10, 108, 108);
+
+  // Acoustic pinholes
+  ctx.fillStyle = 'rgba(120, 138, 215, 0.07)';
+  for (let y = 18; y < 114; y += 14) {
+    for (let x = 18; x < 114; x += 14) {
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(6, 7);
+  return tex;
+}
+
+function createVelvetSeatTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#d8deff';
+  ctx.fillRect(0, 0, 128, 128);
+
+  // Quilted luxury theater stitching
+  ctx.strokeStyle = 'rgba(40, 48, 90, 0.28)';
+  ctx.lineWidth = 2;
+  for (let i = -128; i <= 256; i += 32) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + 128, 128);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(i, 128);
+    ctx.lineTo(i + 128, 0);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(5, 5, 118, 118);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+}
+
+function createStageWoodTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#181c36';
+  ctx.fillRect(0, 0, 128, 128);
+
+  for (let y = 0; y < 128; y += 16) {
+    ctx.fillStyle = y % 32 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.16)';
+    ctx.fillRect(0, y, 128, 14);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillRect(0, y + 14, 128, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(5, 1);
+  return tex;
+}
+
+function createExitSignTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#130b20';
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.strokeStyle = '#ff4fcb';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 248, 56);
+
+  ctx.fillStyle = '#ff8fe1';
+  ctx.font = '900 28px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('ÇIKIŞ', 128, 33);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   return tex;
 }
 
 function createSeatNumberBadgeTexture(numLabel) {
   const canvas = document.createElement('canvas');
-  canvas.width = 96;
-  canvas.height = 96;
+  canvas.width = 64;
+  canvas.height = 64;
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, 96, 96);
+  ctx.clearRect(0, 0, 64, 64);
 
   ctx.beginPath();
-  ctx.arc(48, 48, 38, 0, Math.PI * 2);
+  ctx.arc(32, 32, 25, 0, Math.PI * 2);
   ctx.fillStyle = '#0c1026';
   ctx.fill();
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 3;
   ctx.strokeStyle = '#55e6e0';
   ctx.stroke();
 
   ctx.fillStyle = '#f4f5ff';
-  ctx.font = '800 40px sans-serif';
+  ctx.font = '800 26px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(numLabel), 48, 50);
+  ctx.fillText(String(numLabel), 32, 33);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   return tex;
 }
 
@@ -136,21 +366,18 @@ export function buildCinemaRoom(scene) {
   scene.add(roomGroup);
 
   const { halfWidth, halfDepth, height } = ROOM_BOUNDS;
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x0d1124,
-    roughness: 0.86,
-    metalness: 0.14,
-  });
-  const ceilingMat = new THREE.MeshStandardMaterial({
-    color: 0x080a18,
-    roughness: 0.92,
-    metalness: 0.08,
-  });
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: createFloorTexture(),
-    roughness: 0.42,
-    metalness: 0.25,
-  });
+  const wallTex = createWallTexture();
+  const floorTex = createFloorTexture();
+  const ceilingTex = createCeilingTexture();
+  const aisleTex = createAisleTexture();
+  const stageTex = createStageWoodTexture();
+  const velvetTex = createVelvetSeatTexture();
+  const contactShadowTex = createContactShadowTexture();
+
+  const wallMat = new THREE.MeshLambertMaterial({ map: wallTex });
+  const ceilingMat = new THREE.MeshLambertMaterial({ map: ceilingTex });
+  const floorMat = new THREE.MeshLambertMaterial({ map: floorTex });
+  const aisleMat = new THREE.MeshLambertMaterial({ map: aisleTex });
 
   // Floor
   const floor = new THREE.Mesh(
@@ -158,21 +385,15 @@ export function buildCinemaRoom(scene) {
     floorMat,
   );
   floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
   roomGroup.add(floor);
 
-  // Center aisle glowing carpet strip leading toward seats
-  const aisleMat = new THREE.MeshStandardMaterial({
-    color: 0x131937,
-    roughness: 0.55,
-    metalness: 0.18,
-  });
+  // Center aisle luxury carpet runner leading toward seats
   const aisle = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 15.6), aisleMat);
   aisle.rotation.x = -Math.PI / 2;
-  aisle.position.set(0, 0.004, 1.2);
+  aisle.position.set(0, 0.005, 1.2);
   roomGroup.add(aisle);
 
-  // Ceiling (fully encloses top)
+  // Ceiling (fully encloses top with coffered tile texture)
   const ceiling = new THREE.Mesh(
     new THREE.PlaneGeometry(halfWidth * 2, halfDepth * 2),
     ceilingMat,
@@ -181,7 +402,7 @@ export function buildCinemaRoom(scene) {
   ceiling.position.y = height;
   roomGroup.add(ceiling);
 
-  // 4 Enclosed Walls (facing inward)
+  // 4 Enclosed Walls (facing inward with acoustic textured panels)
   const frontWall = new THREE.Mesh(
     new THREE.PlaneGeometry(halfWidth * 2, height),
     wallMat,
@@ -213,19 +434,15 @@ export function buildCinemaRoom(scene) {
   rightWall.position.set(halfWidth, height / 2, 0);
   roomGroup.add(rightWall);
 
-  // Instanced acoustic ribs on left/right walls + rear wall trim
-  const ribGeo = new THREE.BoxGeometry(0.14, height - 0.8, 0.34);
-  const ribMat = new THREE.MeshStandardMaterial({
-    color: 0x151a38,
-    roughness: 0.72,
-    metalness: 0.25,
-  });
-  const ribCount = 16;
+  // Instanced acoustic ribs on left/right walls (1 draw call)
+  const ribGeo = new THREE.BoxGeometry(0.16, height - 0.7, 0.32);
+  const ribMat = new THREE.MeshLambertMaterial({ color: 0x1e254b });
+  const ribCount = 12;
   const ribs = new THREE.InstancedMesh(ribGeo, ribMat, ribCount * 2);
   const dummy = new THREE.Object3D();
   let ribIdx = 0;
   for (let i = 0; i < ribCount; i++) {
-    const z = -8.2 + i * 1.1;
+    const z = -7.6 + i * 1.38;
     dummy.position.set(-halfWidth + 0.08, height / 2, z);
     dummy.updateMatrix();
     ribs.setMatrixAt(ribIdx++, dummy.matrix);
@@ -237,31 +454,55 @@ export function buildCinemaRoom(scene) {
   ribs.instanceMatrix.needsUpdate = true;
   roomGroup.add(ribs);
 
-  // Neon strips along left/right walls & ceiling cove (purple -> cyan)
-  const cyanNeonMat = new THREE.MeshBasicMaterial({ color: 0x55e6e0 });
-  const violetNeonMat = new THREE.MeshBasicMaterial({ color: 0xb45dff });
-  const pinkNeonMat = new THREE.MeshBasicMaterial({ color: 0xff4fcb });
+  // Controllable wall & ceiling lighting accent materials
+  const primaryLightMat = new THREE.MeshBasicMaterial({ color: 0x55e6e0 });
+  const secondaryLightMat = new THREE.MeshBasicMaterial({ color: 0xb45dff });
+  const trimHighlightMat = new THREE.MeshBasicMaterial({ color: 0xff4fcb });
+  const panelMat = new THREE.MeshBasicMaterial({ color: 0x596ec7 });
 
+  // Architectural wall sconces along left/right walls (2 InstancedMesh calls)
+  const sconceHousingMat = new THREE.MeshLambertMaterial({ color: 0x131730 });
+  const sconceHousingGeo = new THREE.BoxGeometry(0.14, 0.92, 0.20);
+  const sconceGlowGeo = new THREE.BoxGeometry(0.06, 0.76, 0.10);
+  const sconceHousings = new THREE.InstancedMesh(sconceHousingGeo, sconceHousingMat, 6);
+  const sconceGlows = new THREE.InstancedMesh(sconceGlowGeo, secondaryLightMat, 6);
+  let sconceIdx = 0;
+  for (const z of [-4.2, 0.8, 5.8]) {
+    for (const side of [-1, 1]) {
+      dummy.position.set(side * (halfWidth - 0.12), 2.85, z);
+      dummy.updateMatrix();
+      sconceHousings.setMatrixAt(sconceIdx, dummy.matrix);
+
+      dummy.position.set(side * (halfWidth - 0.18), 2.85, z);
+      dummy.updateMatrix();
+      sconceGlows.setMatrixAt(sconceIdx, dummy.matrix);
+      sconceIdx++;
+    }
+  }
+  sconceHousings.instanceMatrix.needsUpdate = true;
+  sconceGlows.instanceMatrix.needsUpdate = true;
+  roomGroup.add(sconceHousings);
+  roomGroup.add(sconceGlows);
+
+  const upperStripGeo = new THREE.BoxGeometry(0.05, 0.06, halfDepth * 1.85);
+  const lowerStripGeo = new THREE.BoxGeometry(0.05, 0.04, halfDepth * 1.82);
   for (const side of [-1, 1]) {
     const x = side * (halfWidth - 0.16);
     const upperStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.06, halfDepth * 1.85),
-      side < 0 ? pinkNeonMat : cyanNeonMat,
+      upperStripGeo,
+      side < 0 ? trimHighlightMat : primaryLightMat,
     );
     upperStrip.position.set(x, 4.95, 0);
     roomGroup.add(upperStrip);
 
-    const lowerStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.04, halfDepth * 1.82),
-      violetNeonMat,
-    );
+    const lowerStrip = new THREE.Mesh(lowerStripGeo, secondaryLightMat);
     lowerStrip.position.set(x, 0.38, 0);
     roomGroup.add(lowerStrip);
   }
 
   // Aisle LED floor step dots (InstancedMesh)
   const ledGeo = new THREE.BoxGeometry(0.14, 0.02, 0.24);
-  const leds = new THREE.InstancedMesh(ledGeo, cyanNeonMat, 14);
+  const leds = new THREE.InstancedMesh(ledGeo, primaryLightMat, 14);
   let ledIdx = 0;
   for (let i = 0; i < 7; i++) {
     const z = -5.5 + i * 2.15;
@@ -274,78 +515,174 @@ export function buildCinemaRoom(scene) {
   leds.instanceMatrix.needsUpdate = true;
   roomGroup.add(leds);
 
-  // Ceiling recessed light panels
-  const panelGeo = new THREE.BoxGeometry(2.8, 0.06, 0.45);
-  const panelMat = new THREE.MeshBasicMaterial({ color: 0x4b5ca8 });
+  // Ceiling recessed light panels + trim frames
+  const panelGeo = new THREE.BoxGeometry(2.8, 0.05, 0.45);
+  const panelTrimGeo = new THREE.BoxGeometry(3.02, 0.08, 0.62);
+  const panelTrimMat = new THREE.MeshLambertMaterial({ color: 0x1a2042 });
   for (const z of [-4.2, 0.8, 5.8]) {
+    const trim = new THREE.Mesh(panelTrimGeo, panelTrimMat);
+    trim.position.set(0, height - 0.02, z);
+    roomGroup.add(trim);
+
     const ceilingPanel = new THREE.Mesh(panelGeo, panelMat);
-    ceilingPanel.position.set(0, height - 0.03, z);
+    ceilingPanel.position.set(0, height - 0.045, z);
     roomGroup.add(ceilingPanel);
   }
 
-  // Rear exit door frame + neon arch
+  // Rear exit door frame + paneled door + handle + backlit ÇIKIŞ sign
+  const doorFrameMat = new THREE.MeshLambertMaterial({ color: 0x202854 });
   const doorFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(2.4, 3.1, 0.16),
-    new THREE.MeshStandardMaterial({ color: 0x161b3a, roughness: 0.55, metalness: 0.35 }),
+    new THREE.BoxGeometry(2.44, 3.12, 0.16),
+    doorFrameMat,
   );
-  doorFrame.position.set(0, 1.55, halfDepth - 0.06);
+  doorFrame.position.set(0, 1.56, halfDepth - 0.06);
   roomGroup.add(doorFrame);
 
   const doorLeaf = new THREE.Mesh(
-    new THREE.BoxGeometry(2.05, 2.85, 0.18),
-    new THREE.MeshStandardMaterial({ color: 0x0b0e20, roughness: 0.72, metalness: 0.2 }),
+    new THREE.BoxGeometry(2.06, 2.86, 0.18),
+    new THREE.MeshLambertMaterial({ map: stageTex, color: 0x8f9ad1 }),
   );
   doorLeaf.position.set(0, 1.44, halfDepth - 0.03);
   roomGroup.add(doorLeaf);
 
-  const exitSign = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, 0.08), pinkNeonMat);
-  exitSign.position.set(0, 3.28, halfDepth - 0.08);
-  roomGroup.add(exitSign);
-
-  // Front cinema stage riser
-  const stage = new THREE.Mesh(
-    new THREE.BoxGeometry(14.8, 0.34, 2.1),
-    new THREE.MeshStandardMaterial({ color: 0x11152f, roughness: 0.65, metalness: 0.22 }),
+  const doorHandle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.05, 0.08),
+    new THREE.MeshLambertMaterial({ color: 0xcbd5f5 }),
   );
-  stage.position.set(0, 0.17, -8.9);
-  stage.receiveShadow = true;
+  doorHandle.position.set(-0.74, 1.28, halfDepth - 0.13);
+  roomGroup.add(doorHandle);
+
+  const exitSignMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(1.06, 0.28, 0.08),
+    new THREE.MeshBasicMaterial({ map: createExitSignTexture() }),
+  );
+  exitSignMesh.position.set(0, 3.34, halfDepth - 0.08);
+  roomGroup.add(exitSignMesh);
+
+  // Wall light switch ("Şalter") on the rear wall opposite the cinema screen
+  const switchGroup = new THREE.Group();
+  switchGroup.position.set(2.05, 1.45, halfDepth - 0.08);
+  roomGroup.add(switchGroup);
+
+  const switchPlateMat = new THREE.MeshLambertMaterial({ color: 0x1a2245 });
+  const switchBodyMat = new THREE.MeshLambertMaterial({ color: 0x2a3566 });
+  const switchLedMat = new THREE.MeshBasicMaterial({ color: 0x55e6e0 });
+
+  const switchPlate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.44, 0.64, 0.06),
+    switchPlateMat,
+  );
+  switchGroup.add(switchPlate);
+
+  const switchBezel = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.46, 0.04),
+    switchBodyMat,
+  );
+  switchBezel.position.z = -0.025;
+  switchGroup.add(switchBezel);
+
+  const switchLed = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.05, 0.03),
+    switchLedMat,
+  );
+  switchLed.position.set(0, 0.18, -0.045);
+  switchGroup.add(switchLed);
+
+  const switchLeverPivot = new THREE.Group();
+  switchLeverPivot.position.set(0, -0.04, -0.045);
+  switchLeverPivot.rotation.x = -0.38;
+  switchGroup.add(switchLeverPivot);
+
+  const switchRocker = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.22, 0.10),
+    new THREE.MeshLambertMaterial({ color: 0xe3e9ff }),
+  );
+  switchRocker.position.set(0, 0, -0.035);
+  switchLeverPivot.add(switchRocker);
+
+  const switchRockerStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.11, 0.035, 0.025),
+    switchLedMat,
+  );
+  switchRockerStrip.position.set(0, 0.055, -0.085);
+  switchLeverPivot.add(switchRockerStrip);
+
+  const switchHitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const switchHitMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.75, 0.92, 0.50),
+    switchHitMat,
+  );
+  switchHitMesh.position.set(0, 0, -0.15);
+  switchHitMesh.userData = {
+    kind: 'light_switch',
+    label: 'Işık Şalteri',
+  };
+  switchGroup.add(switchHitMesh);
+
+  // Textured Cinema Stage + Flanking Line-Array Speaker Columns
+  const stage = new THREE.Mesh(
+    new THREE.BoxGeometry(15.4, 0.36, 2.2),
+    new THREE.MeshLambertMaterial({ map: stageTex }),
+  );
+  stage.position.set(0, 0.18, -8.85);
   roomGroup.add(stage);
 
   const stageEdgeNeon = new THREE.Mesh(
-    new THREE.BoxGeometry(14.8, 0.04, 0.05),
-    cyanNeonMat,
+    new THREE.BoxGeometry(15.4, 0.045, 0.06),
+    primaryLightMat,
   );
-  stageEdgeNeon.position.set(0, 0.34, -7.85);
+  stageEdgeNeon.position.set(0, 0.36, -7.75);
   roomGroup.add(stageEdgeNeon);
 
+  const speakerBodyMat = new THREE.MeshLambertMaterial({ color: 0x10142a });
+  const speakerConeMat = new THREE.MeshLambertMaterial({ color: 0x22294e });
+  const speakerBoxGeo = new THREE.BoxGeometry(0.72, 4.4, 0.56);
+  const speakerRingGeo = new THREE.BoxGeometry(0.46, 0.46, 0.05);
+  for (const side of [-1, 1]) {
+    const sx = side * 7.28;
+    const spk = new THREE.Mesh(speakerBoxGeo, speakerBodyMat);
+    spk.position.set(sx, 2.55, -9.45);
+    roomGroup.add(spk);
+
+    for (const dy of [-1.25, 0.0, 1.25]) {
+      const driver = new THREE.Mesh(speakerRingGeo, speakerConeMat);
+      driver.position.set(sx, 2.55 + dy, -9.16);
+      roomGroup.add(driver);
+    }
+
+    const spkStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 4.1, 0.05),
+      secondaryLightMat,
+    );
+    spkStrip.position.set(sx - side * 0.34, 2.55, -9.16);
+    roomGroup.add(spkStrip);
+  }
+
   // Giant cinema screen bezel + standby mesh
-  const screenBezelMat = new THREE.MeshStandardMaterial({
-    color: 0x060812,
-    roughness: 0.48,
-    metalness: 0.45,
-  });
+  const screenBezelMat = new THREE.MeshLambertMaterial({ color: 0x070a17 });
   const screenBezel = new THREE.Mesh(
-    new THREE.BoxGeometry(13.45, 5.75, 0.22),
+    new THREE.BoxGeometry(13.5, 5.78, 0.22),
     screenBezelMat,
   );
   screenBezel.position.set(0, SCREEN_CENTER.y, -9.88);
   roomGroup.add(screenBezel);
 
   const screenTopRim = new THREE.Mesh(
-    new THREE.BoxGeometry(13.48, 0.05, 0.06),
-    cyanNeonMat,
+    new THREE.BoxGeometry(13.52, 0.055, 0.06),
+    primaryLightMat,
   );
-  screenTopRim.position.set(0, SCREEN_CENTER.y + 2.88, -9.76);
+  screenTopRim.position.set(0, SCREEN_CENTER.y + 2.9, -9.76);
   roomGroup.add(screenTopRim);
 
   const screenBottomRim = new THREE.Mesh(
-    new THREE.BoxGeometry(13.48, 0.05, 0.06),
-    violetNeonMat,
+    new THREE.BoxGeometry(13.52, 0.055, 0.06),
+    secondaryLightMat,
   );
-  screenBottomRim.position.set(0, SCREEN_CENTER.y - 2.88, -9.76);
+  screenBottomRim.position.set(0, SCREEN_CENTER.y - 2.9, -9.76);
   roomGroup.add(screenBottomRim);
 
-  const standbyTexture = createScreenStandbyTexture();
+  let lastStandbyText = 'Salon sahibi henüz bir video açmadı';
+  const standbyTexture = createScreenStandbyTexture(lastStandbyText);
   const screenSurfaceMat = new THREE.MeshBasicMaterial({ map: standbyTexture });
   const screenMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(12.8, 5.2),
@@ -359,11 +696,32 @@ export function buildCinemaRoom(scene) {
   roomGroup.add(screenMesh);
 
   // Screen ambient bounce light
-  const screenLight = new THREE.PointLight(0x7c8cff, 2.2, 18, 1.5);
+  const screenLight = new THREE.PointLight(0x7c8cff, 2.1, 18, 1.5);
   screenLight.position.set(0, 3.6, -7.4);
   roomGroup.add(screenLight);
 
-  // Build 5 curved center cinema seats (seatIndex: 0..4)
+  // Shared geometries & static materials across all 5 quilted VIP cinema seats
+  const pedestalGeo = new THREE.CylinderGeometry(0.24, 0.34, 0.34, 14);
+  const baseRingGeo = new THREE.TorusGeometry(0.35, 0.02, 6, 18);
+  const cushionGeo = new THREE.BoxGeometry(0.86, 0.16, 0.72);
+  const backrestGeo = new THREE.BoxGeometry(0.86, 0.92, 0.18);
+  const headrestGeo = new THREE.BoxGeometry(0.56, 0.22, 0.14);
+  const armGeo = new THREE.BoxGeometry(0.11, 0.11, 0.62);
+  const postGeo = new THREE.BoxGeometry(0.08, 0.28, 0.12);
+  const numPlateGeo = new THREE.PlaneGeometry(0.26, 0.26);
+  const shadowQuadGeo = new THREE.PlaneGeometry(1.35, 1.25);
+  const hitGeo = new THREE.BoxGeometry(1.06, 1.45, 0.96);
+
+  const pedestalMat = new THREE.MeshLambertMaterial({ color: 0x0e1228 });
+  const headrestMat = new THREE.MeshLambertMaterial({ map: velvetTex, color: 0x2c3670 });
+  const armMat = new THREE.MeshLambertMaterial({ color: 0x121736 });
+  const seatShadowMat = new THREE.MeshBasicMaterial({
+    map: contactShadowTex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const hitInvisibleMat = new THREE.MeshBasicMaterial({ visible: false });
+
   const seats = [];
   const colliders = [];
 
@@ -374,82 +732,59 @@ export function buildCinemaRoom(scene) {
     seatGroup.rotation.y = rotY;
     roomGroup.add(seatGroup);
 
-    const cushionMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2146,
-      roughness: 0.72,
-      metalness: 0.14,
+    const cushionMat = new THREE.MeshLambertMaterial({
+      map: velvetTex,
+      color: 0x222c5c,
     });
     const trimMat = new THREE.MeshBasicMaterial({ color: 0x5c4bb8 });
 
-    // Pedestal & illuminated ring
-    const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.34, 0.34, 18),
-      new THREE.MeshStandardMaterial({ color: 0x0e1228, roughness: 0.45, metalness: 0.5 }),
-    );
+    // Baked contact shadow disc under seat (0 lighting cost, anchors seat visually)
+    const seatShadow = new THREE.Mesh(shadowQuadGeo, seatShadowMat);
+    seatShadow.rotation.x = -Math.PI / 2;
+    seatShadow.position.y = 0.008;
+    seatGroup.add(seatShadow);
+
+    const pedestal = new THREE.Mesh(pedestalGeo, pedestalMat);
     pedestal.position.y = 0.17;
     seatGroup.add(pedestal);
 
-    const baseRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.35, 0.02, 8, 24),
-      trimMat,
-    );
+    const baseRing = new THREE.Mesh(baseRingGeo, trimMat);
     baseRing.rotation.x = Math.PI / 2;
     baseRing.position.y = 0.02;
     seatGroup.add(baseRing);
 
-    // Seat cushion (top at y = 0.46)
-    const cushion = new THREE.Mesh(
-      new THREE.BoxGeometry(0.86, 0.16, 0.72),
-      cushionMat,
-    );
+    const cushion = new THREE.Mesh(cushionGeo, cushionMat);
     cushion.position.set(0, 0.38, 0.04);
-    cushion.castShadow = true;
-    cushion.receiveShadow = true;
     seatGroup.add(cushion);
 
-    // Backrest (on -Z side of local seat so +Z faces screen)
-    const backrest = new THREE.Mesh(
-      new THREE.BoxGeometry(0.86, 0.92, 0.18),
-      cushionMat,
-    );
+    const backrest = new THREE.Mesh(backrestGeo, cushionMat);
     backrest.position.set(0, 0.86, -0.32);
     backrest.rotation.x = -0.1;
-    backrest.castShadow = true;
     seatGroup.add(backrest);
 
-    const headrest = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.22, 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x242c5c, roughness: 0.65, metalness: 0.2 }),
-    );
+    const headrest = new THREE.Mesh(headrestGeo, headrestMat);
     headrest.position.set(0, 1.38, -0.36);
     seatGroup.add(headrest);
 
-    // Left/right armrests
-    const armMat = new THREE.MeshStandardMaterial({ color: 0x11152e, roughness: 0.5, metalness: 0.35 });
     for (const side of [-1, 1]) {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.62), armMat);
+      const arm = new THREE.Mesh(armGeo, armMat);
       arm.position.set(side * 0.46, 0.62, -0.02);
       seatGroup.add(arm);
 
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.28, 0.12), armMat);
+      const post = new THREE.Mesh(postGeo, armMat);
       post.position.set(side * 0.46, 0.46, -0.2);
       seatGroup.add(post);
     }
 
-    // Glowing seat number plate (1..5) at front base
     const numMat = new THREE.MeshBasicMaterial({
       map: createSeatNumberBadgeTexture(spec.index + 1),
       transparent: true,
     });
-    const numPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.26), numMat);
+    const numPlate = new THREE.Mesh(numPlateGeo, numMat);
     numPlate.position.set(0, 0.22, 0.42);
     seatGroup.add(numPlate);
 
-    // Raycast collider covering seat volume
-    const hitMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.06, 1.45, 0.96),
-      new THREE.MeshBasicMaterial({ visible: false }),
-    );
+    const hitMesh = new THREE.Mesh(hitGeo, hitInvisibleMat);
     hitMesh.position.set(0, 0.75, 0);
     hitMesh.userData = {
       kind: 'seat',
@@ -490,15 +825,15 @@ export function buildCinemaRoom(scene) {
   function refreshSeatVisuals() {
     for (const seat of seats) {
       if (seat.ownerUid) {
-        seat.cushionMat.color.setHex(0x2a183b);
-        seat.cushionMat.emissive.setHex(0x3a0f2e);
+        seat.cushionMat.color.setHex(0x3a2154);
+        seat.cushionMat.emissive.setHex(0x280c24);
         seat.trimMat.color.setHex(0xff4fcb);
       } else if (seat.targeted) {
-        seat.cushionMat.color.setHex(0x1b3754);
-        seat.cushionMat.emissive.setHex(0x144e5e);
+        seat.cushionMat.color.setHex(0x224c70);
+        seat.cushionMat.emissive.setHex(0x104554);
         seat.trimMat.color.setHex(0x55e6e0);
       } else {
-        seat.cushionMat.color.setHex(0x1a2146);
+        seat.cushionMat.color.setHex(0x222c5c);
         seat.cushionMat.emissive.setHex(0x000000);
         seat.trimMat.color.setHex(0x5c4bb8);
       }
@@ -525,14 +860,73 @@ export function buildCinemaRoom(scene) {
     if (changed) refreshSeatVisuals();
   }
 
+  let switchTargeted = false;
+  function setTargetedSwitch(targeted) {
+    const next = Boolean(targeted);
+    if (switchTargeted === next) return;
+    switchTargeted = next;
+    switchBodyMat.color.setHex(next ? 0x3b5c98 : 0x2a3566);
+  }
+
+  const tmpColor = new THREE.Color();
+  const softWhite = new THREE.Color(0xffffff);
+  const softIndigo = new THREE.Color(0x6e85ff);
+  const darkPanelBase = new THREE.Color(0x131830);
+
+  function setLighting(lighting, sceneLights) {
+    const lightsOn = lighting ? lighting.lightsOn !== false : true;
+    const cleanHex = normalizeHexColor(lighting && lighting.lightColor);
+    const brightness = lighting && typeof lighting.lightBrightness === 'number'
+      ? THREE.MathUtils.clamp(lighting.lightBrightness, 0.15, 1.0)
+      : 0.85;
+
+    tmpColor.setHex(parseInt(cleanHex, 16));
+    switchLeverPivot.rotation.x = lightsOn ? -0.38 : 0.38;
+
+    const hemi = sceneLights && sceneLights.hemiLight;
+    const overhead = sceneLights && sceneLights.overheadLight;
+
+    if (lightsOn) {
+      primaryLightMat.color.copy(tmpColor).multiplyScalar(0.45 + 0.55 * brightness);
+      secondaryLightMat.color.copy(tmpColor).lerp(softIndigo, 0.45).multiplyScalar(0.38 + 0.5 * brightness);
+      trimHighlightMat.color.copy(tmpColor).lerp(softWhite, 0.2).multiplyScalar(0.42 + 0.5 * brightness);
+      panelMat.color.copy(darkPanelBase).lerp(tmpColor, 0.25 + 0.65 * brightness);
+      switchLedMat.color.copy(tmpColor);
+
+      if (overhead) {
+        overhead.color.copy(tmpColor).lerp(softWhite, 0.35);
+        overhead.intensity = 0.38 + brightness * 0.95;
+      }
+      if (hemi) {
+        hemi.color.copy(tmpColor).lerp(softIndigo, 0.45);
+        hemi.intensity = 0.40 + brightness * 0.58;
+      }
+    } else {
+      primaryLightMat.color.setHex(0x11172a);
+      secondaryLightMat.color.setHex(0x0f1426);
+      trimHighlightMat.color.setHex(0x15182d);
+      panelMat.color.setHex(0x0b0e1e);
+      switchLedMat.color.copy(tmpColor).multiplyScalar(0.5);
+
+      if (overhead) {
+        overhead.intensity = 0.06;
+      }
+      if (hemi) {
+        hemi.color.setHex(0x3a4880);
+        hemi.intensity = 0.18;
+      }
+    }
+  }
+
   function setScreenActive(hasVideo, messageText) {
     if (hasVideo) {
       screenLight.color.setHex(0xa8bfff);
-      screenLight.intensity = 2.8;
+      screenLight.intensity = 2.6;
     } else {
       screenLight.color.setHex(0x7c8cff);
       screenLight.intensity = 2.0;
-      if (messageText) {
+      if (messageText && messageText !== lastStandbyText) {
+        lastStandbyText = messageText;
         const nextTex = createScreenStandbyTexture(messageText);
         if (screenSurfaceMat.map) {
           screenSurfaceMat.map.dispose();
@@ -573,11 +967,14 @@ export function buildCinemaRoom(scene) {
 
   return {
     screenMesh,
+    switchHitMesh,
     screenCenter: SCREEN_CENTER,
     seats,
-    interactables: [screenMesh, ...seats.map((s) => s.hitMesh)],
+    interactables: [screenMesh, switchHitMesh, ...seats.map((s) => s.hitMesh)],
     setSeatOwners,
     setTargetedSeat,
+    setTargetedSwitch,
+    setLighting,
     setScreenActive,
     clampPlayerPosition,
   };

@@ -1877,17 +1877,40 @@ test('3D salon rules enforce 5-user cap, seat ownership, and owner-only cinema p
     updatedAt: serverTimestamp(),
   }));
 
-  // Non-owner cannot change YouTube videoId/playback; owner can.
+  // Non-owner cannot change YouTube videoId/playback/videoSeq; owner can.
   await assertFails(updateDoc(salonRefBob, {
     videoId: 'dQw4w9WgXcQ',
     isPlaying: true,
     positionSec: 12,
+    videoSeq: 1,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(salonRefBob, {
+    videoSeq: 2,
     updatedAt: serverTimestamp(),
   }));
   await assertSucceeds(updateDoc(salonRefAlice, {
     videoId: 'dQw4w9WgXcQ',
     isPlaying: true,
     positionSec: 0,
+    videoSeq: 1,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Any server member can toggle the wall light switch, pick valid color/brightness,
+  // while invalid hex colors or out-of-range brightness values are rejected.
+  await assertSucceeds(updateDoc(salonRefBob, {
+    lightsOn: false,
+    lightColor: 'ff4fcb',
+    lightBrightness: 0.45,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(salonRefBob, {
+    lightColor: 'not-hex',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(salonRefBob, {
+    lightBrightness: 0.05,
     updatedAt: serverTimestamp(),
   }));
 

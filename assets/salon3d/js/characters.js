@@ -4,6 +4,59 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 const gltfLoader = new GLTFLoader();
 const customGlbCache = new Map();
 
+// Shared static human part geometries so up to 5 avatars share GPU buffers cleanly.
+const SHARED_GEOS = {
+  pelvis: new THREE.BoxGeometry(0.34, 0.13, 0.22),
+  belt: new THREE.BoxGeometry(0.35, 0.035, 0.23),
+  waist: new THREE.BoxGeometry(0.33, 0.2, 0.21),
+  chest: new THREE.BoxGeometry(0.39, 0.28, 0.24),
+  neck: new THREE.CylinderGeometry(0.055, 0.062, 0.1, 8),
+  cranium: new THREE.BoxGeometry(0.24, 0.25, 0.23),
+  ear: new THREE.BoxGeometry(0.035, 0.07, 0.05),
+  nose: new THREE.BoxGeometry(0.032, 0.055, 0.035),
+  eyeWhite: new THREE.BoxGeometry(0.046, 0.032, 0.014),
+  pupil: new THREE.BoxGeometry(0.024, 0.026, 0.016),
+  eyelid: new THREE.BoxGeometry(0.052, 0.038, 0.019),
+  brow: new THREE.BoxGeometry(0.05, 0.015, 0.018),
+  crown: new THREE.BoxGeometry(0.27, 0.08, 0.26),
+  backHair: new THREE.BoxGeometry(0.26, 0.18, 0.06),
+  upperArm: new THREE.BoxGeometry(0.105, 0.25, 0.105),
+  forearm: new THREE.BoxGeometry(0.09, 0.22, 0.09),
+  hand: new THREE.BoxGeometry(0.08, 0.085, 0.085),
+  thigh: new THREE.BoxGeometry(0.138, 0.38, 0.145),
+  shin: new THREE.BoxGeometry(0.122, 0.36, 0.132),
+  shoe: new THREE.BoxGeometry(0.132, 0.09, 0.205),
+  speakRing: new THREE.RingGeometry(0.36, 0.46, 20),
+  shadowQuad: new THREE.PlaneGeometry(0.74, 0.74),
+};
+for (const geo of Object.values(SHARED_GEOS)) {
+  geo.userData.shared = true;
+}
+
+function createAvatarShadowTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 48;
+  canvas.height = 48;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(24, 24, 3, 24, 24, 22);
+  grad.addColorStop(0, 'rgba(2, 4, 12, 0.50)');
+  grad.addColorStop(1, 'rgba(2, 4, 12, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 48, 48);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.userData.shared = true;
+  return tex;
+}
+
+const SHARED_AVATAR_SHADOW_MAT = new THREE.MeshBasicMaterial({
+  map: createAvatarShadowTexture(),
+  transparent: true,
+  depthWrite: false,
+});
+SHARED_AVATAR_SHADOW_MAT.userData.shared = true;
+
 const HUMAN_PRESETS = Object.freeze({
   human_1: {
     name: 'Atlas',
@@ -79,16 +132,16 @@ export function normalizeHumanKey(key) {
 function createNameTagSprite(displayName) {
   const label = (displayName || 'Kullanıcı').trim().slice(0, 20);
   const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 72;
+  canvas.width = 256;
+  canvas.height = 56;
   const ctx = canvas.getContext('2d');
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const w = canvas.width - 24;
-  const h = 48;
-  const x = 12;
-  const y = 12;
-  const r = 24;
+  const w = canvas.width - 16;
+  const h = 38;
+  const x = 8;
+  const y = 9;
+  const r = 19;
 
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -102,14 +155,14 @@ function createNameTagSprite(displayName) {
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
 
-  ctx.fillStyle = 'rgba(11, 14, 30, 0.84)';
+  ctx.fillStyle = 'rgba(11, 14, 30, 0.86)';
   ctx.fill();
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2;
   ctx.strokeStyle = 'rgba(85, 230, 224, 0.65)';
   ctx.stroke();
 
   ctx.fillStyle = '#f4f5ff';
-  ctx.font = '700 24px sans-serif';
+  ctx.font = '700 20px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, canvas.width / 2, y + h / 2 + 1);
@@ -118,7 +171,7 @@ function createNameTagSprite(displayName) {
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.25, 0.28, 1);
+  sprite.scale.set(1.22, 0.27, 1);
   return sprite;
 }
 
@@ -148,14 +201,28 @@ async function tryLoadCustomGlb(characterKey) {
   return promise;
 }
 
+function disposeObjectSubtree(root) {
+  root.traverse((obj) => {
+    if (obj.geometry && !obj.geometry.userData?.shared) {
+      obj.geometry.dispose();
+    }
+    if (obj.material) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m.userData?.shared) continue;
+        if (m.map && !m.map.userData?.shared) m.map.dispose();
+        m.dispose();
+      }
+    }
+  });
+}
+
 function buildHumanHair(head, preset, hairMat) {
-  // Base skull cap
-  const crown = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.08, 0.26), hairMat);
+  const crown = new THREE.Mesh(SHARED_GEOS.crown, hairMat);
   crown.position.set(0, 0.24, -0.01);
-  crown.castShadow = true;
   head.add(crown);
 
-  const backHair = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.18, 0.06), hairMat);
+  const backHair = new THREE.Mesh(SHARED_GEOS.backHair, hairMat);
   backHair.position.set(0, 0.15, -0.12);
   head.add(backHair);
 
@@ -168,8 +235,9 @@ function buildHumanHair(head, preset, hairMat) {
     const drape = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.34, 0.08), hairMat);
     drape.position.set(0, 0.02, -0.12);
     head.add(drape);
+    const lockGeo = new THREE.BoxGeometry(0.06, 0.24, 0.07);
     for (const side of [-1, 1]) {
-      const lock = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.07), hairMat);
+      const lock = new THREE.Mesh(lockGeo, hairMat);
       lock.position.set(side * 0.12, 0.06, 0.05);
       head.add(lock);
     }
@@ -177,19 +245,17 @@ function buildHumanHair(head, preset, hairMat) {
     const topWave = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.09, 0.24), hairMat);
     topWave.position.set(0, 0.26, 0.02);
     head.add(topWave);
-    // Subtle beard & jawline contour
     const beard = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.07, 0.18), hairMat);
     beard.position.set(0, 0.03, 0.04);
     head.add(beard);
   } else if (preset.hairStyle === 'bun') {
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), hairMat);
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), hairMat);
     bun.position.set(0, 0.31, -0.09);
     head.add(bun);
     const bangs = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.05, 0.06), hairMat);
     bangs.position.set(0, 0.21, 0.11);
     head.add(bangs);
   } else {
-    // Parted short-medium hair
     const leftSide = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.07, 0.22), hairMat);
     leftSide.position.set(0.06, 0.25, 0.02);
     head.add(leftSide);
@@ -203,65 +269,35 @@ function buildHumanRig(characterKey) {
   const key = normalizeHumanKey(characterKey);
   const preset = HUMAN_PRESETS[key];
 
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: preset.skin,
-    roughness: 0.68,
-    metalness: 0.04,
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: preset.hair,
-    roughness: 0.78,
-    metalness: 0.08,
-  });
-  const topMat = new THREE.MeshStandardMaterial({
-    color: preset.top,
-    roughness: 0.62,
-    metalness: 0.12,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: preset.topAccent,
-    roughness: 0.42,
-    metalness: 0.28,
-  });
-  const pantsMat = new THREE.MeshStandardMaterial({
-    color: preset.pants,
-    roughness: 0.74,
-    metalness: 0.08,
-  });
-  const shoeMat = new THREE.MeshStandardMaterial({
-    color: preset.shoes,
-    roughness: 0.55,
-    metalness: 0.16,
-  });
+  const skinMat = new THREE.MeshLambertMaterial({ color: preset.skin });
+  const hairMat = new THREE.MeshLambertMaterial({ color: preset.hair });
+  const topMat = new THREE.MeshLambertMaterial({ color: preset.top });
+  const accentMat = new THREE.MeshLambertMaterial({ color: preset.topAccent });
+  const pantsMat = new THREE.MeshLambertMaterial({ color: preset.pants });
+  const shoeMat = new THREE.MeshLambertMaterial({ color: preset.shoes });
   const scleraMat = new THREE.MeshBasicMaterial({ color: 0xf7f8fc });
   const irisMat = new THREE.MeshBasicMaterial({ color: preset.eyeColor });
 
-  // Hips / pelvis root at Y = 0.86 standing
   const hips = new THREE.Group();
   hips.position.y = 0.86;
 
-  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.13, 0.22), pantsMat);
-  pelvis.position.y = 0.0;
-  pelvis.castShadow = true;
+  const pelvis = new THREE.Mesh(SHARED_GEOS.pelvis, pantsMat);
   hips.add(pelvis);
 
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.035, 0.23), accentMat);
+  const belt = new THREE.Mesh(SHARED_GEOS.belt, accentMat);
   belt.position.y = 0.06;
   hips.add(belt);
 
-  // Upper body (torso + neck + head)
   const torso = new THREE.Group();
   torso.position.y = 0.07;
   hips.add(torso);
 
-  const waist = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.2, 0.21), topMat);
+  const waist = new THREE.Mesh(SHARED_GEOS.waist, topMat);
   waist.position.y = 0.11;
-  waist.castShadow = true;
   torso.add(waist);
 
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.28, 0.24), topMat);
+  const chest = new THREE.Mesh(SHARED_GEOS.chest, topMat);
   chest.position.y = 0.33;
-  chest.castShadow = true;
   torso.add(chest);
 
   if (preset.accessory === 'hoodie_stripe') {
@@ -276,18 +312,18 @@ function buildHumanRig(characterKey) {
     const coatSkirt = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.22, 0.24), topMat);
     coatSkirt.position.set(0, -0.05, -0.01);
     torso.add(coatSkirt);
-    const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.32, 0.03), accentMat);
+    const lapelGeo = new THREE.BoxGeometry(0.08, 0.32, 0.03);
+    const lapelL = new THREE.Mesh(lapelGeo, accentMat);
     lapelL.position.set(0.09, 0.31, 0.12);
     lapelL.rotation.z = 0.12;
     torso.add(lapelL);
-    const lapelR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.32, 0.03), accentMat);
+    const lapelR = new THREE.Mesh(lapelGeo, accentMat);
     lapelR.position.set(-0.09, 0.31, 0.12);
     lapelR.rotation.z = -0.12;
     torso.add(lapelR);
   }
 
-  // Neck + Head
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.062, 0.1, 10), skinMat);
+  const neck = new THREE.Mesh(SHARED_GEOS.neck, skinMat);
   neck.position.set(0, 0.5, 0);
   torso.add(neck);
 
@@ -295,40 +331,37 @@ function buildHumanRig(characterKey) {
   head.position.set(0, 0.55, 0);
   torso.add(head);
 
-  const cranium = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.25, 0.23), skinMat);
+  const cranium = new THREE.Mesh(SHARED_GEOS.cranium, skinMat);
   cranium.position.y = 0.13;
-  cranium.castShadow = true;
   head.add(cranium);
 
-  // Ears
   for (const side of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.07, 0.05), skinMat);
+    const ear = new THREE.Mesh(SHARED_GEOS.ear, skinMat);
     ear.position.set(side * 0.13, 0.13, 0);
     head.add(ear);
   }
 
-  // Eyes + Eyebrows + Nose (facing +Z)
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.055, 0.035), skinMat);
+  const nose = new THREE.Mesh(SHARED_GEOS.nose, skinMat);
   nose.position.set(0, 0.115, 0.125);
   head.add(nose);
 
   const eyelids = [];
   for (const side of [-1, 1]) {
-    const eyeWhite = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.032, 0.014), scleraMat);
+    const eyeWhite = new THREE.Mesh(SHARED_GEOS.eyeWhite, scleraMat);
     eyeWhite.position.set(side * 0.052, 0.15, 0.114);
     head.add(eyeWhite);
 
-    const pupil = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.026, 0.016), irisMat);
+    const pupil = new THREE.Mesh(SHARED_GEOS.pupil, irisMat);
     pupil.position.set(side * 0.052, 0.15, 0.116);
     head.add(pupil);
 
-    const eyelid = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.038, 0.019), skinMat);
+    const eyelid = new THREE.Mesh(SHARED_GEOS.eyelid, skinMat);
     eyelid.position.set(side * 0.052, 0.15, 0.117);
     eyelid.scale.y = 0.01;
     head.add(eyelid);
     eyelids.push(eyelid);
 
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.015, 0.018), hairMat);
+    const brow = new THREE.Mesh(SHARED_GEOS.brow, hairMat);
     brow.position.set(side * 0.052, 0.18, 0.116);
     head.add(brow);
   }
@@ -336,35 +369,35 @@ function buildHumanRig(characterKey) {
   buildHumanHair(head, preset, hairMat);
 
   if (preset.accessory === 'headphones') {
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.018, 8, 20, Math.PI), accentMat);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.018, 6, 14, Math.PI), accentMat);
     band.position.set(0, 0.16, 0);
     head.add(band);
+    const cupGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.036, 10);
     for (const side of [-1, 1]) {
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.036, 12), accentMat);
+      const cup = new THREE.Mesh(cupGeo, accentMat);
       cup.rotation.z = Math.PI / 2;
       cup.position.set(side * 0.145, 0.14, 0);
       head.add(cup);
     }
   } else if (preset.accessory === 'glasses') {
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x111426, roughness: 0.3, metalness: 0.7 });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x111426 });
     const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.014, 0.018), frameMat);
     bridge.position.set(0, 0.155, 0.125);
     head.add(bridge);
+    const lensRimGeo = new THREE.BoxGeometry(0.068, 0.046, 0.016);
     for (const side of [-1, 1]) {
-      const lensRim = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.046, 0.016), frameMat);
+      const lensRim = new THREE.Mesh(lensRimGeo, frameMat);
       lensRim.position.set(side * 0.052, 0.152, 0.124);
       head.add(lensRim);
     }
   }
 
-  // Articulated Arms (Shoulder -> UpperArm -> Elbow -> Forearm + Hand)
   function makeArticulatedArm(side) {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 0.245, 0.43, 0);
 
-    const upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.25, 0.105), topMat);
+    const upperArm = new THREE.Mesh(SHARED_GEOS.upperArm, topMat);
     upperArm.position.y = -0.125;
-    upperArm.castShadow = true;
     shoulder.add(upperArm);
 
     const elbow = new THREE.Group();
@@ -372,12 +405,11 @@ function buildHumanRig(characterKey) {
     shoulder.add(elbow);
 
     const sleeveMat = preset.accessory === 'trench' || preset.accessory === 'collar' ? topMat : skinMat;
-    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.22, 0.09), sleeveMat);
+    const forearm = new THREE.Mesh(SHARED_GEOS.forearm, sleeveMat);
     forearm.position.y = -0.11;
-    forearm.castShadow = true;
     elbow.add(forearm);
 
-    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.085, 0.085), skinMat);
+    const hand = new THREE.Mesh(SHARED_GEOS.hand, skinMat);
     hand.position.y = -0.245;
     elbow.add(hand);
 
@@ -387,29 +419,24 @@ function buildHumanRig(characterKey) {
   const leftArm = makeArticulatedArm(1);
   const rightArm = makeArticulatedArm(-1);
 
-  // Articulated Legs (Hip -> Thigh -> Knee -> Shin + Shoe)
-  // Hip sits at y = -0.04 (world y = 0.82); total leg reach = 0.38 + 0.36 + 0.08 = 0.82 -> feet flush on Y=0
   function makeArticulatedLeg(side) {
     const hip = new THREE.Group();
     hip.position.set(side * 0.1, -0.04, 0);
 
-    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.138, 0.38, 0.145), pantsMat);
+    const thigh = new THREE.Mesh(SHARED_GEOS.thigh, pantsMat);
     thigh.position.y = -0.19;
-    thigh.castShadow = true;
     hip.add(thigh);
 
     const knee = new THREE.Group();
     knee.position.set(0, -0.38, 0);
     hip.add(knee);
 
-    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.122, 0.36, 0.132), pantsMat);
+    const shin = new THREE.Mesh(SHARED_GEOS.shin, pantsMat);
     shin.position.y = -0.18;
-    shin.castShadow = true;
     knee.add(shin);
 
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.09, 0.205), shoeMat);
+    const shoe = new THREE.Mesh(SHARED_GEOS.shoe, shoeMat);
     shoe.position.set(0, -0.395, 0.035);
-    shoe.castShadow = true;
     knee.add(shoe);
 
     hips.add(hip);
@@ -462,10 +489,7 @@ export class SalonAvatarInstance {
       opacity: 0.0,
       side: THREE.DoubleSide,
     });
-    this.speakRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.36, 0.46, 28),
-      this.speakRingMat,
-    );
+    this.speakRing = new THREE.Mesh(SHARED_GEOS.speakRing, this.speakRingMat);
     this.speakRing.rotation.x = -Math.PI / 2;
     this.speakRing.position.y = 0.025;
     this.root.add(this.speakRing);
@@ -473,18 +497,23 @@ export class SalonAvatarInstance {
     this.modelContainer = new THREE.Group();
     this.root.add(this.modelContainer);
 
-    this.rig = buildHumanRig(this.characterKey);
-    this.modelContainer.add(this.rig.hips);
-
-    this.nameSprite = createNameTagSprite(this.displayName);
-    this.nameSprite.position.set(0, 2.02, 0);
-    this.root.add(this.nameSprite);
-
     if (this.isLocal) {
+      this.rig = null;
+      this.nameSprite = null;
+      this.shadowQuad = null;
       this.modelContainer.visible = false;
-      this.nameSprite.visible = false;
       this.speakRing.visible = false;
     } else {
+      this.shadowQuad = new THREE.Mesh(SHARED_GEOS.shadowQuad, SHARED_AVATAR_SHADOW_MAT);
+      this.shadowQuad.rotation.x = -Math.PI / 2;
+      this.shadowQuad.position.y = 0.012;
+      this.root.add(this.shadowQuad);
+
+      this.rig = buildHumanRig(this.characterKey);
+      this.modelContainer.add(this.rig.hips);
+      this.nameSprite = createNameTagSprite(this.displayName);
+      this.nameSprite.position.set(0, 2.02, 0);
+      this.root.add(this.nameSprite);
       this._attemptGlbUpgrade();
     }
   }
@@ -503,6 +532,7 @@ export class SalonAvatarInstance {
     const postBox = new THREE.Box3().setFromObject(clone);
     clone.position.y -= postBox.min.y;
 
+    disposeObjectSubtree(this.modelContainer);
     this.modelContainer.clear();
     this.modelContainer.add(clone);
     this.rig = null;
@@ -531,25 +561,25 @@ export class SalonAvatarInstance {
     if (animState) {
       this.animState = animState;
     }
-    if (displayName && displayName !== this.displayName) {
+    if (!this.isLocal && displayName && displayName !== this.displayName) {
       this.displayName = displayName;
-      this.root.remove(this.nameSprite);
-      if (this.nameSprite.material.map) this.nameSprite.material.map.dispose();
-      this.nameSprite.material.dispose();
+      if (this.nameSprite) {
+        this.root.remove(this.nameSprite);
+        if (this.nameSprite.material.map) this.nameSprite.material.map.dispose();
+        this.nameSprite.material.dispose();
+      }
       this.nameSprite = createNameTagSprite(displayName);
       this.nameSprite.position.set(0, 2.02, 0);
-      this.nameSprite.visible = !this.isLocal;
       this.root.add(this.nameSprite);
     }
     const nextKey = normalizeHumanKey(characterKey);
-    if (characterKey && nextKey !== this.characterKey && this.rig) {
+    if (!this.isLocal && characterKey && nextKey !== this.characterKey && this.rig) {
       this.characterKey = nextKey;
+      disposeObjectSubtree(this.modelContainer);
       this.modelContainer.clear();
       this.rig = buildHumanRig(nextKey);
       this.modelContainer.add(this.rig.hips);
-      if (!this.isLocal) {
-        this._attemptGlbUpgrade();
-      }
+      this._attemptGlbUpgrade();
     }
   }
 
@@ -578,13 +608,15 @@ export class SalonAvatarInstance {
       this.speakRingMat.opacity = THREE.MathUtils.damp(this.speakRingMat.opacity, 0, 10, dt);
     }
 
-    const isSeated = this.animState === 'sit';
-    this.nameSprite.position.y = THREE.MathUtils.damp(
-      this.nameSprite.position.y,
-      isSeated ? 1.66 : 2.02,
-      10,
-      dt,
-    );
+    if (this.nameSprite) {
+      const isSeated = this.animState === 'sit';
+      this.nameSprite.position.y = THREE.MathUtils.damp(
+        this.nameSprite.position.y,
+        isSeated ? 1.66 : 2.02,
+        10,
+        dt,
+      );
+    }
 
     if (this.mixer) {
       const desired = this.actions[this.animState] || this.actions.idle;
@@ -602,7 +634,6 @@ export class SalonAvatarInstance {
     const r = this.rig;
     const t = elapsedSec + r.phaseOffset;
 
-    // Natural eye blinking
     r.blinkTimer -= dt;
     if (r.blinkTimer <= 0 && r.blinkProgress <= 0) {
       r.blinkProgress = 0.001;
@@ -662,13 +693,11 @@ export class SalonAvatarInstance {
       targetHeadX = -0.04 + Math.sin(this.walkPhase * 2) * 0.018;
       targetHeadY = swing * 0.04;
 
-      // Natural asymmetric stride with crisp knee lift
       targetHipLX = swing * 0.62;
       targetHipRX = -swing * 0.62;
       targetKneeLX = Math.max(0, -strideCos * 0.68) + Math.max(0, -swing * 0.34) + 0.08;
       targetKneeRX = Math.max(0, strideCos * 0.68) + Math.max(0, swing * 0.34) + 0.08;
 
-      // Natural counter-swinging arms with relaxed elbows
       targetShoulderLX = -swing * 0.54;
       targetShoulderRX = swing * 0.54;
       targetShoulderLZ = 0.09;
@@ -676,7 +705,6 @@ export class SalonAvatarInstance {
       targetElbowLX = -0.32 - Math.max(0, -swing * 0.34);
       targetElbowRX = -0.32 - Math.max(0, swing * 0.34);
     } else if (this.animState === 'sit') {
-      // Relaxed grounded cinema posture with subtle watching drift
       const breath = Math.sin(t * 1.65);
       targetHipsY = 0.5 + breath * 0.006;
       targetHipsZ = -0.06;
@@ -691,7 +719,6 @@ export class SalonAvatarInstance {
       targetKneeLX = Math.PI / 2 - 0.14;
       targetKneeRX = Math.PI / 2 - 0.14;
 
-      // Hands resting naturally forward near thighs/armrests
       targetShoulderLX = -0.46 + breath * 0.012;
       targetShoulderRX = -0.46 + breath * 0.012;
       targetShoulderLZ = 0.18;
@@ -699,7 +726,6 @@ export class SalonAvatarInstance {
       targetElbowLX = -0.82 + Math.sin(t * 0.95) * 0.045;
       targetElbowRX = -0.82 - Math.sin(t * 0.95) * 0.045;
     } else {
-      // Alive breathing idle with gentle weight shift between feet
       const breath = Math.sin(t * 1.85);
       const sway = Math.sin(t * 0.62);
       targetHipsX = sway * 0.028;
@@ -719,7 +745,6 @@ export class SalonAvatarInstance {
       targetElbowLX = -0.24 + Math.sin(t * 1.5) * 0.04;
       targetElbowRX = -0.24 - Math.sin(t * 1.5) * 0.04;
 
-      // Subtle relaxed stance compensation
       targetHipLX = Math.max(0, -sway * 0.05);
       targetHipRX = Math.max(0, sway * 0.05);
       targetKneeLX = Math.max(0, sway * 0.08) + 0.03;
@@ -763,9 +788,11 @@ export class SalonAvatarInstance {
   }
 
   dispose() {
-    if (this.nameSprite.material.map) this.nameSprite.material.map.dispose();
-    this.nameSprite.material.dispose();
-    this.speakRing.geometry.dispose();
+    if (this.nameSprite) {
+      if (this.nameSprite.material.map) this.nameSprite.material.map.dispose();
+      this.nameSprite.material.dispose();
+    }
+    disposeObjectSubtree(this.modelContainer);
     this.speakRingMat.dispose();
   }
 }

@@ -4,6 +4,6 @@
   "versionCode": 9,
   "minimumSupportedVersionCode": 2,
   "apkUrl": "https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.8+9/enano-0.1.8-9.apk",
-  "sha256": "59b8bb0ff3304da1b42c97205d86d1983f82f639f93048fed2fa9664fc3a4af6",
-  "releaseNotes": "Profil V1: hazır avatar galerisi, profil düzenleme ve Firestore Rules ile korunan kullanıcı adı politikası. Uygulama içi güncelleme SHA-256 ile doğrulanır."
+  "sha256": "d4072fd25dd1f0409b32fb7ee97b2aca2f8c2f25086b4133ee68f17cd7ed8382",
+  "releaseNotes": "3D Sinema Salonu v2: geliştirilmiş dokular ve akustik salon detayları, düşük RAM cihazlar için performans iyileştirmeleri, YouTube senkron düzeltmesi, gizli HUD modu ve ışık şalteri. Uygulama içi güncelleme SHA-256 ile doğrulanır."
 }

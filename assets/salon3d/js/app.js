@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CSS3DRenderer, CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
 import { buildCinemaRoom } from './cinema_room.js';
 import { SalonAvatarInstance } from './characters.js';
@@ -25,7 +24,7 @@ function postToFlutter(payload) {
   } catch {}
 }
 
-function showStatusPill(text, durationMs = 2800) {
+function showStatusPill(text, durationMs = 2600) {
   if (!text) {
     statusPillEl.classList.remove('visible');
     return;
@@ -40,7 +39,6 @@ function showStatusPill(text, durationMs = 2800) {
   }
 }
 
-// Detect software WebGL vs hardware GPU for crisp mobile 60 FPS
 function isSoftwareWebGL() {
   try {
     const probe = document.createElement('canvas');
@@ -58,56 +56,46 @@ function isSoftwareWebGL() {
 }
 
 const softGl = isSoftwareWebGL();
+const isAndroidWebView = /Android/i.test(navigator.userAgent || '');
+const deviceMemoryGb = Number(navigator.deviceMemory || (isAndroidWebView ? 3 : 8));
+const lowTierDevice = softGl || deviceMemoryGb <= 3;
+const midTierDevice = !lowTierDevice && (isAndroidWebView || deviceMemoryGb <= 6);
+
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x070916);
-scene.fog = new THREE.FogExp2(0x070916, 0.018);
+scene.fog = new THREE.FogExp2(0x070916, 0.014);
 
 const camera = new THREE.PerspectiveCamera(
   60,
-  window.innerWidth / window.innerHeight,
+  Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
   0.1,
-  45,
+  36,
 );
 camera.rotation.order = 'YXZ';
 
 const renderer = new THREE.WebGLRenderer({
-  antialias: !softGl,
-  powerPreference: 'high-performance',
+  antialias: !lowTierDevice,
+  powerPreference: 'default',
+  stencil: false,
 });
-renderer.setPixelRatio(softGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
+const rawDpr = window.devicePixelRatio || 1;
+const targetPixelRatio = softGl
+  ? 0.75
+  : (lowTierDevice
+    ? Math.min(rawDpr, 0.90)
+    : (midTierDevice ? Math.min(rawDpr, 1.15) : Math.min(rawDpr, 1.4)));
+renderer.setPixelRatio(targetPixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
-renderer.shadowMap.enabled = !softGl;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.shadowMap.enabled = false;
 webglLayer.appendChild(renderer.domElement);
 
-// PMREM Environment lighting for sleek metallic/glossy cinema surfaces
-if (!softGl) {
-  try {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.52;
-    pmrem.dispose();
-  } catch {}
-}
-
-// Base illumination: soft purple/indigo ambient + directional overhead cinema light
-const hemiLight = new THREE.HemisphereLight(0x6e85ff, 0x17142e, 0.72);
+// Lightweight scene lights (no HDR PMREM / no shadow-map pass for smooth 2 GB tablet performance)
+const hemiLight = new THREE.HemisphereLight(0x6e85ff, 0x17142e, 0.80);
 scene.add(hemiLight);
 
-const overheadLight = new THREE.DirectionalLight(0xb8c6ff, 0.95);
+const overheadLight = new THREE.DirectionalLight(0xb8c6ff, 1.05);
 overheadLight.position.set(1.5, 6.0, 2.5);
-if (!softGl) {
-  overheadLight.castShadow = true;
-  overheadLight.shadow.mapSize.set(1024, 1024);
-  overheadLight.shadow.camera.near = 0.5;
-  overheadLight.shadow.camera.far = 20;
-  overheadLight.shadow.camera.left = -8;
-  overheadLight.shadow.camera.right = 8;
-  overheadLight.shadow.camera.top = 9;
-  overheadLight.shadow.camera.bottom = -9;
-}
 scene.add(overheadLight);
 
 // CSS3D renderer mounted in sync for YouTube player on front cinema wall
@@ -119,7 +107,7 @@ css3dLayer.appendChild(cssRenderer.domElement);
 const room = buildCinemaRoom(scene);
 const cssScreenObject = new CSS3DObject(ytShell);
 cssScreenObject.position.copy(room.screenCenter);
-cssScreenObject.scale.set(0.01, 0.01, 0.01); // 1280px -> 12.8m, 520px -> 5.2m
+cssScreenObject.scale.set(0.01, 0.01, 0.01);
 cssScene.add(cssScreenObject);
 
 // YouTube IFrame Player API integration
@@ -129,14 +117,21 @@ let serverClockOffsetMs = 0;
 let isLocalMuted = false;
 let isAppPaused = false;
 let isFocusMode = false;
+let isHudHidden = false;
+let isDisposed = false;
+let rafId = 0;
+let resizeObserver = null;
 let preFocusCamera = { x: 0, y: 1.62, z: 5.8, yaw: 0, pitch: -0.04 };
 let currentVideoState = {
   videoId: '',
   isPlaying: false,
   positionSec: 0,
+  videoSeq: 0,
   updatedAtMs: 0,
 };
 let pendingVideoState = null;
+let lastAppliedVideoSignature = '';
+let lastCssSignature = '';
 
 function serverNowMs() {
   return Date.now() + serverClockOffsetMs;
@@ -170,17 +165,26 @@ function applyLocalMuteState() {
   } catch {}
 }
 
-function applyYouTubeState(state) {
-  currentVideoState = {
+function applyYouTubeState(state, force = false) {
+  const nextState = {
     videoId: (state && state.videoId) || '',
     isPlaying: Boolean(state && state.isPlaying),
-    positionSec: Number((state && state.positionSec) || 0),
+    positionSec: Math.max(0, Number((state && state.positionSec) || 0)),
+    videoSeq: Number((state && state.videoSeq) || 0),
     updatedAtMs: Number((state && state.updatedAtMs) || serverNowMs()),
   };
+  const nextSig = `${nextState.videoId}|${nextState.isPlaying}|${nextState.positionSec.toFixed(2)}|${nextState.videoSeq}`;
+  if (!force && nextSig === lastAppliedVideoSignature && ytReady) {
+    return;
+  }
+
+  currentVideoState = nextState;
   const hasVideo = currentVideoState.videoId.length > 0;
   room.setScreenActive(hasVideo, hasVideo ? null : 'Salon sahibi henüz bir video açmadı');
 
   if (!hasVideo) {
+    lastAppliedVideoSignature = nextSig;
+    lastCssSignature = '';
     ytShell.style.opacity = '0';
     ytShell.style.visibility = 'hidden';
     if (ytReady && ytPlayer && typeof ytPlayer.stopVideo === 'function') {
@@ -198,13 +202,17 @@ function applyYouTubeState(state) {
     return;
   }
 
-  let desiredPos = Math.max(0, currentVideoState.positionSec);
+  let desiredPos = currentVideoState.positionSec;
   if (currentVideoState.isPlaying && currentVideoState.updatedAtMs > 0) {
     desiredPos += Math.max(0, (serverNowMs() - currentVideoState.updatedAtMs) / 1000);
   }
 
   const loadedData = typeof ytPlayer.getVideoData === 'function' ? ytPlayer.getVideoData() : null;
   const loadedId = (loadedData && loadedData.video_id) || '';
+  const playerState = typeof ytPlayer.getPlayerState === 'function' ? Number(ytPlayer.getPlayerState()) : -1;
+
+  lastAppliedVideoSignature = nextSig;
+  lastCssSignature = '';
 
   if (loadedId !== currentVideoState.videoId) {
     if (currentVideoState.isPlaying && !isAppPaused) {
@@ -216,23 +224,31 @@ function applyYouTubeState(state) {
     return;
   }
 
-  if (typeof ytPlayer.getCurrentTime === 'function') {
+  // Never seek while buffering (3) or unstarted (-1) — that traps slow phones in a 0:00 seek loop.
+  if (
+    playerState !== 3 &&
+    playerState !== -1 &&
+    typeof ytPlayer.getCurrentTime === 'function'
+  ) {
     const currentPos = Number(ytPlayer.getCurrentTime() || 0);
-    if (Math.abs(currentPos - desiredPos) > 1.5) {
+    const driftTolerance = currentVideoState.isPlaying ? 4.0 : 1.5;
+    if (Math.abs(currentPos - desiredPos) > driftTolerance) {
       ytPlayer.seekTo(desiredPos, true);
     }
   }
 
   applyLocalMuteState();
   if (currentVideoState.isPlaying && !isAppPaused) {
-    ytPlayer.playVideo();
-  } else {
+    if (playerState !== 1 && playerState !== 3) {
+      ytPlayer.playVideo();
+    }
+  } else if (playerState === 1 || playerState === 3) {
     ytPlayer.pauseVideo();
   }
 }
 
 function initYouTubePlayer() {
-  if (ytPlayer || !window.YT || !window.YT.Player) return;
+  if (ytPlayer || !window.YT || !window.YT.Player || isDisposed) return;
   ytPlayer = new window.YT.Player('yt-player-frame', {
     width: '1280',
     height: '520',
@@ -249,14 +265,15 @@ function initYouTubePlayer() {
     },
     events: {
       onReady: () => {
+        if (isDisposed) return;
         ytReady = true;
         applyLocalMuteState();
         if (pendingVideoState) {
           const st = pendingVideoState;
           pendingVideoState = null;
-          applyYouTubeState(st);
+          applyYouTubeState(st, true);
         } else if (currentVideoState.videoId) {
-          applyYouTubeState(currentVideoState);
+          applyYouTubeState(currentVideoState, true);
         }
       },
       onError: (evt) => {
@@ -345,7 +362,7 @@ const toScreenVec = new THREE.Vector3();
 let currentTarget = null;
 
 function handlePrimaryInteraction() {
-  if (!currentTarget) return;
+  if (!currentTarget || isHudHidden || isFocusMode) return;
   if (currentTarget.kind === 'seat') {
     const seat = room.seats[currentTarget.seatIndex];
     if (!seat) return;
@@ -359,6 +376,16 @@ function handlePrimaryInteraction() {
   } else if (currentTarget.kind === 'screen') {
     controls.exitPointerLockIfNeeded();
     postToFlutter({ type: 'open_screen_controls' });
+  } else if (currentTarget.kind === 'light_switch') {
+    controls.exitPointerLockIfNeeded();
+    postToFlutter({ type: 'open_light_controls' });
+  }
+}
+
+function handleDoubleTap() {
+  if (isHudHidden && !isFocusMode) {
+    window.enanoSalon.setHudHidden(false);
+    postToFlutter({ type: 'hud_show_requested' });
   }
 }
 
@@ -367,6 +394,7 @@ const controls = createSalonControls({
   joystickZone,
   joystickKnob,
   onInteract: handlePrimaryInteraction,
+  onDoubleTap: handleDoubleTap,
 });
 
 contextBtn.addEventListener('click', (e) => {
@@ -388,7 +416,6 @@ function applySeatAssignment(seatIndex) {
     if (localPlayer.seatIndex !== null) {
       const prev = room.seats[localPlayer.seatIndex];
       if (prev) {
-        // Step smoothly forward into aisle when standing up
         localPlayer.x = prev.posX;
         localPlayer.z = prev.posZ + 0.92;
       }
@@ -406,10 +433,18 @@ function applySeatAssignment(seatIndex) {
   localPlayer.z = seat.sitZ;
   localPlayer.rotY = seat.rotY;
   localPlayer.animState = 'sit';
-  // Turn camera softly toward cinema screen when sitting down
   controls.yaw = 0;
   controls.pitch = 0.04;
   standBtn.classList.add('visible');
+}
+
+function clearTargetUi() {
+  currentTarget = null;
+  room.setTargetedSeat(-1);
+  room.setTargetedSwitch(false);
+  crosshairEl.classList.remove('active');
+  targetHintEl.classList.remove('visible');
+  contextBtn.classList.remove('visible');
 }
 
 // Public bridge API called by Flutter
@@ -434,6 +469,9 @@ window.enanoSalon = {
       if (mySeat !== localPlayer.seatIndex) {
         applySeatAssignment(mySeat);
       }
+    }
+    if (payload.lighting) {
+      room.setLighting(payload.lighting, { hemiLight, overheadLight });
     }
     if (payload.video) {
       applyYouTubeState(payload.video);
@@ -464,6 +502,7 @@ window.enanoSalon = {
     isFocusMode = next;
     document.body.classList.toggle('focus-mode', isFocusMode);
     if (isFocusMode) {
+      clearTargetUi();
       preFocusCamera = {
         x: camera.position.x,
         y: camera.position.y,
@@ -477,6 +516,19 @@ window.enanoSalon = {
       controls.pitch = preFocusCamera.pitch;
     }
   },
+  setHudHidden(enabled) {
+    const next = Boolean(enabled);
+    if (next === isHudHidden) return;
+    isHudHidden = next;
+    document.body.classList.toggle('hud-hidden', isHudHidden);
+    if (isHudHidden) {
+      clearTargetUi();
+      controls.exitPointerLockIfNeeded();
+      showStatusPill('HUD gizlendi • Geri açmak için çift dokun', 2200);
+    } else {
+      statusPillEl.classList.remove('visible');
+    }
+  },
   setAppPaused(paused) {
     isAppPaused = Boolean(paused);
     if (isAppPaused) {
@@ -486,9 +538,9 @@ window.enanoSalon = {
         } catch {}
       }
     } else {
-      clock.getDelta(); // prevent huge dt jump on resume
+      clock.getDelta();
       if (currentVideoState.videoId) {
-        applyYouTubeState(currentVideoState);
+        applyYouTubeState(currentVideoState, true);
       }
     }
   },
@@ -500,6 +552,43 @@ window.enanoSalon = {
     }
   },
   dispose() {
+    if (isDisposed) return;
+    isDisposed = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    window.removeEventListener('resize', handleViewportResize);
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    }
+    for (const inst of avatars.values()) {
+      scene.remove(inst.root);
+      inst.dispose();
+    }
+    avatars.clear();
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
+    const disposedTexs = new Set();
+    scene.traverse((obj) => {
+      if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+        disposedGeos.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m || disposedMats.has(m)) continue;
+          disposedMats.add(m);
+          if (m.map && !disposedTexs.has(m.map)) {
+            disposedTexs.add(m.map);
+            m.map.dispose();
+          }
+          m.dispose();
+        }
+      }
+    });
     if (ytPlayer && typeof ytPlayer.destroy === 'function') {
       try {
         ytPlayer.destroy();
@@ -523,6 +612,12 @@ function updateCrosshairTarget() {
       }
       break;
     }
+    if (data.kind === 'light_switch') {
+      if (hit.distance <= 4.2) {
+        nextTarget = { kind: 'light_switch', distance: hit.distance };
+      }
+      break;
+    }
     if (data.kind === 'screen') {
       if (hit.distance <= 17.5) {
         nextTarget = { kind: 'screen', distance: hit.distance };
@@ -537,6 +632,7 @@ function updateCrosshairTarget() {
       ? nextTarget.seatIndex
       : -1,
   );
+  room.setTargetedSwitch(Boolean(nextTarget && nextTarget.kind === 'light_switch'));
 
   if (!nextTarget) {
     crosshairEl.classList.remove('active');
@@ -559,6 +655,11 @@ function updateCrosshairTarget() {
       targetHintEl.textContent = `Koltuk ${seatNum}`;
       contextBtn.textContent = 'Otur';
     }
+    targetHintEl.classList.add('visible');
+    contextBtn.classList.add('visible');
+  } else if (nextTarget.kind === 'light_switch') {
+    targetHintEl.textContent = 'Işık Şalteri';
+    contextBtn.textContent = 'Ayarla';
     targetHintEl.classList.add('visible');
     contextBtn.classList.add('visible');
   } else {
@@ -606,20 +707,25 @@ function maybeEmitLocalTransform(nowMs) {
   });
 }
 
+let viewportWidth = Math.max(1, window.innerWidth || 1);
+let viewportHeight = Math.max(1, window.innerHeight || 1);
+
 function handleViewportResize() {
-  const w = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
-  const h = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
-  camera.aspect = w / h;
+  viewportWidth = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+  viewportHeight = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+  camera.aspect = viewportWidth / viewportHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
-  cssRenderer.setSize(w, h);
+  renderer.setSize(viewportWidth, viewportHeight);
+  cssRenderer.setSize(viewportWidth, viewportHeight);
+  lastCssSignature = '';
 }
 
 window.addEventListener('resize', handleViewportResize);
 if (typeof ResizeObserver !== 'undefined') {
   const rootEl = document.getElementById('scene-root');
   if (rootEl) {
-    new ResizeObserver(handleViewportResize).observe(rootEl);
+    resizeObserver = new ResizeObserver(handleViewportResize);
+    resizeObserver.observe(rootEl);
   }
 }
 
@@ -627,12 +733,14 @@ const clock = new THREE.Clock();
 let headBobPhase = 0;
 let lastRayAtMs = 0;
 let lastProgressAtMs = 0;
+let lastRenderAtMs = 0;
+let avgFrameWorkMs = 8;
+let thermalCapActive = false;
 
 function computeFocusCameraPose() {
   const aspect = Math.max(1.0, camera.aspect || 1.77);
   const vFovRad = THREE.MathUtils.degToRad(camera.fov);
   const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
-  // Fit 12.8m x 5.2m screen snugly inside landscape viewport
   const distH = 6.7 / Math.tan(hFovRad / 2);
   const distV = 2.85 / Math.tan(vFovRad / 2);
   const dist = Math.max(distH, distV);
@@ -644,12 +752,24 @@ function computeFocusCameraPose() {
 }
 
 function animate() {
-  requestAnimationFrame(animate);
+  if (isDisposed) return;
+  rafId = requestAnimationFrame(animate);
   if (isAppPaused) return;
+
+  const nowMs = performance.now();
+  // Adaptive frame pacing: full speed on fast GPUs, auto-throttled on low-RAM/software GL or when frame work spikes.
+  const hasVideo = currentVideoState.videoId.length > 0;
+  const minFrameMs = softGl
+    ? 40
+    : (lowTierDevice || thermalCapActive ? (hasVideo ? 32 : 22) : (hasVideo && midTierDevice ? 22 : 0));
+  if (minFrameMs > 0 && nowMs - lastRenderAtMs < minFrameMs) {
+    return;
+  }
+  lastRenderAtMs = nowMs;
+  const frameWorkStart = nowMs;
 
   const dt = Math.min(clock.getDelta(), 0.05);
   const elapsed = clock.elapsedTime;
-  const nowMs = performance.now();
 
   if (isFocusMode) {
     const targetPose = computeFocusCameraPose();
@@ -706,7 +826,7 @@ function animate() {
     inst.update(dt, elapsed);
   }
 
-  if (!isFocusMode && nowMs - lastRayAtMs >= 50) {
+  if (!isFocusMode && !isHudHidden && nowMs - lastRayAtMs >= 120) {
     lastRayAtMs = nowMs;
     updateCrosshairTarget();
   }
@@ -715,7 +835,7 @@ function animate() {
     maybeEmitLocalTransform(nowMs);
   }
 
-  if (ytReady && ytPlayer && currentVideoState.videoId && nowMs - lastProgressAtMs >= 1000) {
+  if (ytReady && ytPlayer && hasVideo && nowMs - lastProgressAtMs >= 1000) {
     lastProgressAtMs = nowMs;
     try {
       const pos = Number(ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0);
@@ -728,19 +848,39 @@ function animate() {
     } catch {}
   }
 
-  // Prevent CSS3D behind-camera projection inversion when looking away from screen
+  // Prevent CSS3D behind-camera projection inversion AND only re-render DOM transform
+  // when camera pose / visibility / viewport actually changed.
   camera.getWorldDirection(camForwardVec);
   toScreenVec.copy(room.screenCenter).sub(camera.position).normalize();
-  const screenVisible = currentVideoState.videoId.length > 0 && camForwardVec.dot(toScreenVec) > 0.12;
-  cssScreenObject.visible = screenVisible;
-  ytShell.style.opacity = screenVisible ? '1' : '0';
-  ytShell.style.visibility = screenVisible ? 'visible' : 'hidden';
+  const screenVisible = hasVideo && camForwardVec.dot(toScreenVec) > 0.12;
+  if (cssScreenObject.visible !== screenVisible) {
+    cssScreenObject.visible = screenVisible;
+    ytShell.style.opacity = screenVisible ? '1' : '0';
+    ytShell.style.visibility = screenVisible ? 'visible' : 'hidden';
+    lastCssSignature = '';
+  }
 
   renderer.render(scene, camera);
-  cssRenderer.render(cssScene, camera);
+
+  if (screenVisible) {
+    const cssSig = `${viewportWidth}x${viewportHeight}|${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)}|${camera.rotation.x.toFixed(4)},${camera.rotation.y.toFixed(4)}`;
+    if (cssSig !== lastCssSignature) {
+      lastCssSignature = cssSig;
+      cssRenderer.render(cssScene, camera);
+    }
+  }
+
+  const workMs = performance.now() - frameWorkStart;
+  avgFrameWorkMs = avgFrameWorkMs * 0.92 + workMs * 0.08;
+  if (!thermalCapActive && avgFrameWorkMs > 16.5) {
+    thermalCapActive = true;
+    renderer.setPixelRatio(Math.min(targetPixelRatio, 0.9));
+  } else if (thermalCapActive && avgFrameWorkMs < 8.0 && !lowTierDevice) {
+    thermalCapActive = false;
+    renderer.setPixelRatio(targetPixelRatio);
+  }
 }
 
-// Signal Flutter that Three.js scene is initialized and ready for payloads
 window.__enanoSceneReady = true;
 handleViewportResize();
 postToFlutter({ type: 'scene_ready' });

@@ -354,14 +354,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       }
       final currentNow = widget.nowProvider?.call();
-      final stillActive = _peerTypingByUid.values.any(
-        (record) => record != null && record.isActive(now: currentNow),
-      );
+      var anyExpired = false;
+      var stillActive = false;
+      final keys = _peerTypingByUid.keys.toList(growable: false);
+      for (final uid in keys) {
+        final record = _peerTypingByUid[uid];
+        if (record == null) continue;
+        if (record.isActive(now: currentNow)) {
+          stillActive = true;
+        } else {
+          _peerTypingByUid[uid] = null;
+          anyExpired = true;
+        }
+      }
       if (!stillActive) {
         _typingStalenessTimer?.cancel();
         _typingStalenessTimer = null;
       }
-      setState(() {});
+      if (anyExpired) {
+        setState(() {});
+      }
     });
   }
 
@@ -2012,50 +2024,38 @@ class _ChatsNavButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => EnanoPressable(
-    child: DecoratedBox(
-      decoration: BoxDecoration(
+    child: Material(
+      color: const Color(0xA620253A),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x2055E6E0),
-            blurRadius: 16,
-            offset: Offset(0, 4),
-          ),
-        ],
+        side: const BorderSide(color: Color(0x36FFFFFF), width: 1.1),
       ),
-      child: Material(
-        color: const Color(0xA620253A),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: Color(0x36FFFFFF), width: 1.1),
-        ),
-        child: InkWell(
-          onTap: onPressed,
-          borderRadius: BorderRadius.circular(14),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  size: 21,
-                  color: PremiumTheme.cyan,
-                ),
-                SizedBox(width: 12),
-                Flexible(
-                  child: Text(
-                    'Sohbetler',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Color(0xFFF4F5FF),
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(14),
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          child: Row(
+            children: [
+              Icon(
+                Icons.chat_bubble_outline_rounded,
+                size: 21,
+                color: PremiumTheme.cyan,
+              ),
+              SizedBox(width: 12),
+              Flexible(
+                child: Text(
+                  'Sohbetler',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(0xFFF4F5FF),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

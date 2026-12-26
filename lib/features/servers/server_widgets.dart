@@ -144,13 +144,6 @@ class ServerIconBadge extends StatelessWidget {
             color: colorOption.primary.withValues(alpha: 0.72),
             width: 1.2,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: colorOption.primary.withValues(alpha: 0.22),
-              blurRadius: 10,
-              offset: const Offset(0, 3),
-            ),
-          ],
         ),
         child: Center(
           child: Icon(
@@ -341,18 +334,6 @@ class ServerChannelMessageBubble extends StatelessWidget {
       colors: [Color(0xFF47E6DF), Color(0xFF8C7DFF), Color(0xFFFF59C7)],
     ),
     borderRadius: _mineOuterRadius,
-    boxShadow: [
-      BoxShadow(
-        color: Color(0x2855E6E0),
-        blurRadius: 12,
-        offset: Offset(-2, 3),
-      ),
-      BoxShadow(
-        color: Color(0x24FF4FCB),
-        blurRadius: 12,
-        offset: Offset(2, 3),
-      ),
-    ],
   );
 
   static const BoxDecoration _mineFillDecoration = BoxDecoration(

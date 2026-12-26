@@ -328,18 +328,6 @@ class MessageBubble extends StatelessWidget {
       colors: [Color(0xFF47E6DF), Color(0xFF8C7DFF), Color(0xFFFF59C7)],
     ),
     borderRadius: _mineOuterRadius,
-    boxShadow: [
-      BoxShadow(
-        color: Color(0x2855E6E0),
-        blurRadius: 14,
-        offset: Offset(-2, 4),
-      ),
-      BoxShadow(
-        color: Color(0x24FF4FCB),
-        blurRadius: 14,
-        offset: Offset(2, 4),
-      ),
-    ],
   );
 
   static const BoxDecoration _mineFillDecoration = BoxDecoration(
@@ -358,13 +346,6 @@ class MessageBubble extends StatelessWidget {
     border: Border.fromBorderSide(
       BorderSide(color: Color(0x479AA5C7), width: 1.0),
     ),
-    boxShadow: [
-      BoxShadow(
-        color: Color(0x28000000),
-        blurRadius: 10,
-        offset: Offset(0, 4),
-      ),
-    ],
   );
 
   static bool isReadByPeer({

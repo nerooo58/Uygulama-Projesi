@@ -65,6 +65,9 @@ class ProfileBanner extends StatelessWidget {
         _profileBackgroundGradients[background] ??
         _profileBackgroundGradients[ProfileAvatarCatalog.defaultBackground]!;
     final resolvedBannerUrl = bannerUrl?.trim();
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+    final bannerCacheWidth = (480 * dpr).round();
+    final bannerCacheHeight = (height * dpr).clamp(80, 512).round();
     final content = SizedBox(
       height: height,
       width: double.infinity,
@@ -83,6 +86,10 @@ class ProfileBanner extends StatelessWidget {
               Image.network(
                 resolvedBannerUrl,
                 fit: BoxFit.cover,
+                cacheWidth: bannerCacheWidth,
+                cacheHeight: bannerCacheHeight,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.low,
                 errorBuilder: (_, _, _) => const SizedBox.shrink(),
               ),
             const DecoratedBox(decoration: _bannerScrimDecoration),
@@ -145,6 +152,8 @@ class ProfileAvatar extends StatelessWidget {
     final badgeIcon = _badges[badge];
     final theme = Theme.of(context);
     final resolvedPhotoUrl = photoUrl?.trim();
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+    final decodeDim = (size * dpr).clamp(32.0, 320.0).round();
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(circular ? size / 2 : size * .32),
@@ -172,6 +181,10 @@ class ProfileAvatar extends StatelessWidget {
                 Image.network(
                   resolvedPhotoUrl,
                   fit: BoxFit.cover,
+                  cacheWidth: decodeDim,
+                  cacheHeight: decodeDim,
+                  gaplessPlayback: true,
+                  filterQuality: FilterQuality.low,
                   errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
               if (badgeIcon != null)

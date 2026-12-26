@@ -1308,6 +1308,22 @@ service cloud.firestore {
             );
         }
 
+        function validSalonLightingFields(data) {
+          let lightColor = data.get('lightColor', '55e6e0');
+          let brightness = data.get('lightBrightness', 0.85);
+          return data.get('lightsOn', true) is bool
+            && lightColor is string
+            && lightColor.matches('^[0-9a-fA-F]{6}$')
+            && (brightness is int || brightness is float)
+            && brightness >= 0.15
+            && brightness <= 1.0;
+        }
+
+        function validSalonVideoSeq(data) {
+          let seq = data.get('videoSeq', 0);
+          return seq is int && seq >= 0;
+        }
+
         allow get: if verifiedUser() && (resource == null || hasServerMember(serverId, request.auth.uid));
         allow list: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
 
@@ -1315,7 +1331,7 @@ service cloud.firestore {
           && hasServerMember(serverId, request.auth.uid)
           && (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageChannels'))
           && request.resource.data.keys().hasAll(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'characterOwners', 'memberHeartbeats', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'characterOwners', 'memberHeartbeats', 'videoId', 'isPlaying', 'positionSec', 'videoSeq', 'lightsOn', 'lightColor', 'lightBrightness', 'createdAt', 'updatedAt'])
           && validText(request.resource.data.name, 48)
           && request.resource.data.venueType in ['cinema']
           && request.resource.data.ownerUid == request.auth.uid
@@ -1330,13 +1346,15 @@ service cloud.firestore {
           && request.resource.data.isPlaying is bool
           && (request.resource.data.positionSec is int || request.resource.data.positionSec is float)
           && request.resource.data.positionSec >= 0
+          && validSalonVideoSeq(request.resource.data)
+          && validSalonLightingFields(request.resource.data)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
 
         allow update: if verifiedUser()
           && hasServerMember(serverId, request.auth.uid)
           && request.resource.data.keys().hasAll(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'characterOwners', 'memberHeartbeats', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'characterOwners', 'memberHeartbeats', 'videoId', 'isPlaying', 'positionSec', 'videoSeq', 'lightsOn', 'lightColor', 'lightBrightness', 'createdAt', 'updatedAt'])
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.venueType == resource.data.venueType
           && request.resource.data.createdAt == resource.data.createdAt
@@ -1347,12 +1365,14 @@ service cloud.firestore {
           && request.resource.data.isPlaying is bool
           && (request.resource.data.positionSec is int || request.resource.data.positionSec is float)
           && request.resource.data.positionSec >= 0
+          && validSalonVideoSeq(request.resource.data)
+          && validSalonLightingFields(request.resource.data)
           && validSalonActiveUidsSelfUpdate(resource.data.activeUids, request.resource.data.activeUids, request.auth.uid)
           && validSalonSeatTransition(resource.data.seatOwners, request.resource.data.seatOwners, request.auth.uid)
           && validSalonCharacterTransition(resource.data.get('characterOwners', {}), request.resource.data.get('characterOwners', {}), request.auth.uid)
           && validSalonHeartbeatUpdate(resource.data.get('memberHeartbeats', {}), request.resource.data.get('memberHeartbeats', {}), resource.data.activeUids, request.resource.data.activeUids, request.auth.uid)
           && (
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['videoId', 'isPlaying', 'positionSec', 'name'])
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['videoId', 'isPlaying', 'positionSec', 'videoSeq', 'name'])
             || resource.data.ownerUid == request.auth.uid
             || isServerOwner(serverId, request.auth.uid)
           );

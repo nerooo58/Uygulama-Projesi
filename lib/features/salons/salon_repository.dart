@@ -56,6 +56,14 @@ abstract interface class SalonDataSource {
     required double positionSec,
   });
 
+  Future<void> updateLighting({
+    required String serverId,
+    required String salonId,
+    required bool lightsOn,
+    required String lightColor,
+    required double lightBrightness,
+  });
+
   Future<void> deleteSalon({
     required String serverId,
     required String salonId,
@@ -211,6 +219,10 @@ class FirebaseSalonRepository implements SalonDataSource {
         'videoId': '',
         'isPlaying': false,
         'positionSec': 0.0,
+        'videoSeq': 0,
+        'lightsOn': true,
+        'lightColor': SalonLightColorCatalog.defaultColorHex,
+        'lightBrightness': SalonLightColorCatalog.defaultBrightness,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -476,6 +488,32 @@ class FirebaseSalonRepository implements SalonDataSource {
         'videoId': videoId.trim(),
         'isPlaying': isPlaying,
         'positionSec': positionSec < 0 ? 0.0 : positionSec,
+        'videoSeq': FieldValue.increment(1),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      throw SalonOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> updateLighting({
+    required String serverId,
+    required String salonId,
+    required bool lightsOn,
+    required String lightColor,
+    required double lightBrightness,
+  }) async {
+    final normalizedHex = SalonLightColorCatalog.normalizeHex(lightColor);
+    final clampedBrightness = lightBrightness.clamp(
+      SalonLightColorCatalog.minBrightness,
+      SalonLightColorCatalog.maxBrightness,
+    );
+    try {
+      await _salonDoc(serverId, salonId).update(<String, Object?>{
+        'lightsOn': lightsOn,
+        'lightColor': normalizedHex,
+        'lightBrightness': clampedBrightness,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } on FirebaseException catch (error) {

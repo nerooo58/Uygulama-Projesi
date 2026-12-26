@@ -78,6 +78,11 @@ class ChatPhotoAttachment extends StatelessWidget {
             child: Image.network(
               imageUrl,
               fit: BoxFit.cover,
+              cacheWidth: (maxWidth * MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0))
+                  .clamp(220.0, 640.0)
+                  .round(),
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.low,
               loadingBuilder: (context, child, loadingProgress) {
                 if (loadingProgress == null) return child;
                 return const SizedBox(

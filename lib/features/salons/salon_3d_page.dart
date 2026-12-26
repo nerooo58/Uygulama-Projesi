@@ -76,12 +76,14 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   List<SalonAvatarState> _latestAvatars = const <SalonAvatarState>[];
   int _serverTimeOffsetMs = 0;
   String _lastVideoKey = '';
+  String _lastLightingKey = '';
   int _videoAnchorMs = 0;
   bool _sceneReady = false;
   bool _isBootstrapping = true;
   bool _hasLeftCleanup = false;
   bool _orientationRestored = false;
   bool _isFocusMode = false;
+  bool _isHudHidden = false;
   bool _isLocalMuted = false;
   String _loadingStage = 'Salona bağlanılıyor...';
   String? _bootError;
@@ -95,6 +97,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     _salon = widget.initialSalon;
     _salonNotifier = ValueNotifier<SalonRecord>(_salon);
     _lastVideoKey = _buildVideoKey(_salon);
+    _lastLightingKey = _buildLightingKey(_salon);
     _videoAnchorMs =
         _salon.updatedAt?.millisecondsSinceEpoch ??
         DateTime.now().millisecondsSinceEpoch;
@@ -114,7 +117,10 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   }
 
   String _buildVideoKey(SalonRecord record) =>
-      '${record.videoId}|${record.isPlaying}|${record.positionSec.toStringAsFixed(2)}';
+      '${record.videoId}|${record.isPlaying}|${record.positionSec.toStringAsFixed(2)}|${record.videoSeq}';
+
+  String _buildLightingKey(SalonRecord record) =>
+      '${record.lightsOn}|${record.lightColor}|${record.lightBrightness.toStringAsFixed(2)}';
 
   int _serverNowMs() =>
       DateTime.now().millisecondsSinceEpoch + _serverTimeOffsetMs;
@@ -184,7 +190,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
             serverTimeOffsetMs: _serverTimeOffsetMs,
           ),
         );
-        _pushRoomState(includeVideo: true);
+        _pushRoomState(includeVideo: true, includeLighting: true);
         _pushAvatars();
         _pushSpeakingUids();
       case AppLifecycleState.inactive:
@@ -431,28 +437,25 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
             return;
           }
 
-          final prev = _salon;
           final nextVideoKey = _buildVideoKey(record);
-          final nonVideoChanged =
-              !listEquals(prev.activeUids, record.activeUids) ||
-              !mapEquals(prev.seatOwners, record.seatOwners) ||
-              !mapEquals(prev.characterOwners, record.characterOwners) ||
-              !mapEquals(prev.memberHeartbeats, record.memberHeartbeats);
-          final videoFieldsChanged = nextVideoKey != _lastVideoKey;
-          final videoTimestampRefreshed =
-              !nonVideoChanged &&
-              record.updatedAt != null &&
-              record.updatedAt != prev.updatedAt;
-          final shouldPushVideo = videoFieldsChanged || videoTimestampRefreshed;
+          final nextLightingKey = _buildLightingKey(record);
+          final shouldPushVideo = nextVideoKey != _lastVideoKey;
+          final shouldPushLighting = nextLightingKey != _lastLightingKey;
           if (shouldPushVideo) {
             _lastVideoKey = nextVideoKey;
             _videoAnchorMs =
                 record.updatedAt?.millisecondsSinceEpoch ?? _serverNowMs();
           }
+          if (shouldPushLighting) {
+            _lastLightingKey = nextLightingKey;
+          }
 
           setState(() => _salon = record);
           _salonNotifier.value = record;
-          _pushRoomState(includeVideo: shouldPushVideo);
+          _pushRoomState(
+            includeVideo: shouldPushVideo,
+            includeLighting: shouldPushLighting,
+          );
           _pushAvatars();
           _evictAnyStaleMembers(record);
         }, onError: (_) {});
@@ -489,7 +492,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
           'window.enanoSalon && window.enanoSalon.setServerTimeOffset($_serverTimeOffsetMs);',
         );
         _evalJs('window.enanoSalon && window.enanoSalon.setMuted($_isLocalMuted);');
-        _pushRoomState(includeVideo: true);
+        _pushRoomState(includeVideo: true, includeLighting: true);
         _pushAvatars();
         _pushSpeakingUids();
       } else if (type == 'scene_error') {
@@ -538,6 +541,12 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
         unawaited(_standSeat());
       } else if (type == 'open_screen_controls') {
         unawaited(_openCinemaControls());
+      } else if (type == 'open_light_controls') {
+        unawaited(_openLightControls());
+      } else if (type == 'hud_show_requested') {
+        if (mounted && _isHudHidden) {
+          setState(() => _isHudHidden = false);
+        }
       } else if (type == 'video_progress') {
         final pos = decoded['positionSec'];
         final dur = decoded['durationSec'];
@@ -572,16 +581,27 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     _evalJs('window.enanoSalon && window.enanoSalon.initSelf($payload);');
   }
 
-  void _pushRoomState({bool includeVideo = false}) {
+  void _pushRoomState({
+    bool includeVideo = false,
+    bool includeLighting = false,
+  }) {
     final map = <String, Object?>{
       'seatOwners': _salon.seatOwners,
       'characterOwners': _salon.characterOwners,
     };
+    if (includeLighting) {
+      map['lighting'] = <String, Object?>{
+        'lightsOn': _salon.lightsOn,
+        'lightColor': _salon.lightColor,
+        'lightBrightness': _salon.lightBrightness,
+      };
+    }
     if (includeVideo) {
       map['video'] = <String, Object?>{
         'videoId': _salon.videoId,
         'isPlaying': _salon.isPlaying,
         'positionSec': _salon.positionSec,
+        'videoSeq': _salon.videoSeq,
         'updatedAtMs': _videoAnchorMs,
       };
     }
@@ -666,9 +686,24 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   }
 
   void _toggleFocusMode() {
-    setState(() => _isFocusMode = !_isFocusMode);
+    final next = !_isFocusMode;
+    setState(() {
+      _isFocusMode = next;
+      if (next) _isHudHidden = false;
+    });
+    if (next) {
+      _evalJs('window.enanoSalon && window.enanoSalon.setHudHidden(false);');
+    }
     _evalJs(
       'window.enanoSalon && window.enanoSalon.setFocusMode($_isFocusMode);',
+    );
+  }
+
+  void _setHudHidden(bool hidden) {
+    if (_isHudHidden == hidden) return;
+    setState(() => _isHudHidden = hidden);
+    _evalJs(
+      'window.enanoSalon && window.enanoSalon.setHudHidden($_isHudHidden);',
     );
   }
 
@@ -801,11 +836,38 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _openLightControls() async {
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xF711152D),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _SalonLightControlsSheet(
+        salonListenable: _salonNotifier,
+        onUpdateLighting: ({
+          required bool lightsOn,
+          required String lightColor,
+          required double lightBrightness,
+        }) => _repository.updateLighting(
+          serverId: widget.serverId,
+          salonId: _salon.id,
+          lightsOn: lightsOn,
+          lightColor: lightColor,
+          lightBrightness: lightBrightness,
+        ),
+      ),
+    );
+  }
+
   Future<void> _cleanupOnExit() async {
     if (_hasLeftCleanup) return;
     _hasLeftCleanup = true;
     _sceneReadyTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _evalJs('window.enanoSalon && window.enanoSalon.dispose();');
     unawaited(_salonSub?.cancel());
     unawaited(_avatarsSub?.cancel());
     unawaited(_timeOffsetSub?.cancel());
@@ -862,7 +924,9 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
-          if (_isFocusMode) {
+          if (_isHudHidden) {
+            _setHudHidden(false);
+          } else if (_isFocusMode) {
             _toggleFocusMode();
           } else {
             unawaited(_exitSalon());
@@ -1008,16 +1072,17 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
                   ),
                 ),
 
-              // Compact Landscape Game Top HUD Bar
-              SafeArea(
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                    child: _isFocusMode
-                        ? Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
+              // Compact Landscape Game Top HUD Bar (completely hidden in pure HUD-hide mode)
+              if (!_isHudHidden)
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      child: _isFocusMode
+                          ? Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
                               _HudActionPill(
                                 key: const Key('salon-exit-focus-button'),
                                 icon: Icons.fullscreen_exit_rounded,
@@ -1145,6 +1210,13 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
                               if (_sceneReady) ...[
                                 const SizedBox(width: 6),
                                 _HudIconButton(
+                                  key: const Key('salon-hide-hud-button'),
+                                  icon: Icons.visibility_off_rounded,
+                                  tooltip: 'HUD gizle (Tam odak)',
+                                  onTap: () => _setHudHidden(true),
+                                ),
+                                const SizedBox(width: 6),
+                                _HudIconButton(
                                   key: const Key('salon-focus-mode-button'),
                                   icon: Icons.fullscreen_rounded,
                                   tooltip: 'Odak modu',
@@ -1166,9 +1238,9 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
                               ],
                             ],
                           ),
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -1266,14 +1338,6 @@ class _HudIconButton extends StatelessWidget {
                 : const Color(0x38FFFFFF),
             width: glowing ? 1.6 : 1,
           ),
-          boxShadow: glowing
-              ? [
-                  BoxShadow(
-                    color: activeColor.withValues(alpha: 0.45),
-                    blurRadius: 12,
-                  ),
-                ]
-              : const [],
         ),
         child: Material(
           color: Colors.transparent,
@@ -1663,6 +1727,273 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                       ),
                     ),
                   ],
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Kapat'),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _SalonLightControlsSheet extends StatefulWidget {
+  const _SalonLightControlsSheet({
+    required this.salonListenable,
+    required this.onUpdateLighting,
+  });
+
+  final ValueListenable<SalonRecord> salonListenable;
+  final Future<void> Function({
+    required bool lightsOn,
+    required String lightColor,
+    required double lightBrightness,
+  })
+  onUpdateLighting;
+
+  @override
+  State<_SalonLightControlsSheet> createState() =>
+      _SalonLightControlsSheetState();
+}
+
+class _SalonLightControlsSheetState extends State<_SalonLightControlsSheet> {
+  double? _dragBrightness;
+  String? _error;
+
+  Future<void> _apply({
+    required bool lightsOn,
+    required String lightColor,
+    required double lightBrightness,
+  }) async {
+    try {
+      setState(() => _error = null);
+      await widget.onUpdateLighting(
+        lightsOn: lightsOn,
+        lightColor: lightColor,
+        lightBrightness: lightBrightness,
+      );
+    } on SalonOperationException catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.diagnosticMessage);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Theme(
+      data: PremiumTheme.darkTheme,
+      child: SafeArea(
+        top: false,
+        child: ValueListenableBuilder<SalonRecord>(
+          valueListenable: widget.salonListenable,
+          builder: (context, salon, _) {
+            final activeColor = SalonLightColorCatalog.resolveColor(
+              salon.lightColor,
+            );
+            final brightness =
+                _dragBrightness ??
+                salon.lightBrightness.clamp(
+                  SalonLightColorCatalog.minBrightness,
+                  SalonLightColorCatalog.maxBrightness,
+                );
+
+            return SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(18, 10, 18, 18 + bottomInset),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0x40FFFFFF),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Icon(
+                        salon.lightsOn
+                            ? Icons.lightbulb_rounded
+                            : Icons.lightbulb_outline_rounded,
+                        color: salon.lightsOn
+                            ? activeColor
+                            : PremiumTheme.mutedText,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Salon Işık Şalteri',
+                          style: TextStyle(
+                            color: Color(0xFFF4F5FF),
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Switch(
+                        key: const Key('salon-light-switch-toggle'),
+                        value: salon.lightsOn,
+                        activeThumbColor: activeColor,
+                        activeTrackColor: activeColor.withValues(alpha: 0.45),
+                        onChanged: (nextOn) => unawaited(
+                          _apply(
+                            lightsOn: nextOn,
+                            lightColor: salon.lightColor,
+                            lightBrightness: brightness,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Salon ışıklarını açıp kapatabilir, renk ve parlaklığı odadaki herkes için değiştirebilirsin.',
+                    style: TextStyle(
+                      color: PremiumTheme.mutedText,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Işık Rengi',
+                    style: TextStyle(
+                      color: Color(0xFFF4F5FF),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final option in SalonLightColorCatalog.options)
+                        GestureDetector(
+                          key: Key('salon-light-color-${option.hex}'),
+                          onTap: () => unawaited(
+                            _apply(
+                              lightsOn: true,
+                              lightColor: option.hex,
+                              lightBrightness: brightness,
+                            ),
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: salon.lightColor == option.hex
+                                  ? option.color.withValues(alpha: 0.22)
+                                  : const Color(0xFF191F3D),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: salon.lightColor == option.hex
+                                    ? option.color
+                                    : const Color(0x28FFFFFF),
+                                width: salon.lightColor == option.hex ? 1.6 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 14,
+                                  height: 14,
+                                  decoration: BoxDecoration(
+                                    color: option.color,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 7),
+                                Text(
+                                  option.label,
+                                  style: const TextStyle(
+                                    color: Color(0xFFF4F5FF),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Parlaklık',
+                        style: TextStyle(
+                          color: Color(0xFFF4F5FF),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '${(brightness * 100).round()}%',
+                        style: TextStyle(
+                          color: activeColor,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: activeColor,
+                      inactiveTrackColor: const Color(0x33FFFFFF),
+                      thumbColor: activeColor,
+                      trackHeight: 3.5,
+                    ),
+                    child: Slider(
+                      key: const Key('salon-light-brightness-slider'),
+                      value: brightness,
+                      min: SalonLightColorCatalog.minBrightness,
+                      max: SalonLightColorCatalog.maxBrightness,
+                      onChanged: salon.lightsOn
+                          ? (val) => setState(() => _dragBrightness = val)
+                          : null,
+                      onChangeEnd: salon.lightsOn
+                          ? (val) {
+                              setState(() => _dragBrightness = null);
+                              unawaited(
+                                _apply(
+                                  lightsOn: salon.lightsOn,
+                                  lightColor: salon.lightColor,
+                                  lightBrightness: val,
+                                ),
+                              );
+                            }
+                          : null,
+                    ),
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _error!,
+                      style: const TextStyle(
+                        color: Color(0xFFFF8AA1),
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Kapat'),

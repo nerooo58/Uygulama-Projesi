@@ -1680,15 +1680,6 @@ class _ChatPageState extends State<ChatPage> {
                         : const Color(0x7A55E6E0),
                     width: 1.15,
                   ),
-                  boxShadow: disabled
-                      ? null
-                      : const [
-                          BoxShadow(
-                            color: Color(0x2655E6E0),
-                            blurRadius: 12,
-                            offset: Offset(0, 3),
-                          ),
-                        ],
                 ),
                 child: Material(
                   color: Colors.transparent,
@@ -1811,13 +1802,6 @@ class _CallActionButton extends StatelessWidget {
           shape: BoxShape.circle,
           gradient: _gradient,
           border: Border.all(color: const Color(0xA6C974EC), width: 1.1),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x2EFF4FCB),
-              blurRadius: 10,
-              offset: Offset(0, 3),
-            ),
-          ],
         ),
         child: Material(
           color: Colors.transparent,

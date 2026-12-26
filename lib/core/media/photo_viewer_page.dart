@@ -34,6 +34,10 @@ class PhotoViewerPage extends StatelessWidget {
                   child: Image.network(
                     imageUrl,
                     fit: BoxFit.contain,
+                    cacheWidth: (MediaQuery.sizeOf(context).width *
+                            MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0))
+                        .clamp(720.0, 1440.0)
+                        .round(),
                     loadingBuilder: (context, child, loadingProgress) {
                       if (loadingProgress == null) return child;
                       return const Center(

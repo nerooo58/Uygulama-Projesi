@@ -401,14 +401,7 @@ class PremiumGlassPanel extends StatelessWidget {
       colors: [Color(0xDC1C2040), Color(0xD4141730)],
     ),
     borderRadius: BorderRadius.all(Radius.circular(26)),
-    border: Border.fromBorderSide(BorderSide(color: Color(0x24FFFFFF))),
-    boxShadow: [
-      BoxShadow(
-        color: Color(0x2A000000),
-        blurRadius: 18,
-        offset: Offset(0, 8),
-      ),
-    ],
+    border: Border.fromBorderSide(BorderSide(color: Color(0x28FFFFFF))),
   );
 
   @override
@@ -444,13 +437,7 @@ class PremiumBrandHeader extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: PremiumTheme.accentGradient,
           borderRadius: BorderRadius.circular(24),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x3855E6E0),
-              blurRadius: 22,
-              offset: Offset(0, 8),
-            ),
-          ],
+          border: Border.all(color: const Color(0x38FFFFFF)),
         ),
         child: Icon(icon, size: 36, color: PremiumTheme.midnight),
       ),
@@ -499,13 +486,6 @@ class PremiumGradientButton extends StatelessWidget {
   static const _enabledDecoration = BoxDecoration(
     gradient: PremiumTheme.accentGradient,
     borderRadius: BorderRadius.all(Radius.circular(16)),
-    boxShadow: [
-      BoxShadow(
-        color: Color(0x33FF4FCB),
-        blurRadius: 22,
-        offset: Offset(0, 8),
-      ),
-    ],
   );
 
   static const _disabledDecoration = BoxDecoration(

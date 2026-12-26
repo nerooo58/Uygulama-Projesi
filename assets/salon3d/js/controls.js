@@ -5,6 +5,7 @@ export function createSalonControls({
   joystickZone,
   joystickKnob,
   onInteract,
+  onDoubleTap,
 }) {
   const state = {
     yaw: 0,
@@ -23,6 +24,46 @@ export function createSalonControls({
   let joyCenterY = 0;
   const maxRadius = 36;
   const deadzone = 0.14;
+
+  // Quick double-tap tracking (used to exit HUD-hide mode seamlessly)
+  let tapStartX = 0;
+  let tapStartY = 0;
+  let tapStartTime = 0;
+  let tapMoved = false;
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+
+  function beginTapCandidate(clientX, clientY) {
+    tapStartX = clientX;
+    tapStartY = clientY;
+    tapStartTime = performance.now();
+    tapMoved = false;
+  }
+
+  function trackTapMovement(clientX, clientY) {
+    if (!tapMoved && Math.hypot(clientX - tapStartX, clientY - tapStartY) > 14) {
+      tapMoved = true;
+    }
+  }
+
+  function finishTapCandidate(clientX, clientY) {
+    const now = performance.now();
+    if (!tapMoved && now - tapStartTime < 260) {
+      if (
+        lastTapTime > 0 &&
+        now - lastTapTime < 340 &&
+        Math.hypot(clientX - lastTapX, clientY - lastTapY) < 48
+      ) {
+        lastTapTime = 0;
+        if (onDoubleTap) onDoubleTap();
+        return;
+      }
+      lastTapTime = now;
+      lastTapX = clientX;
+      lastTapY = clientY;
+    }
+  }
 
   function updateJoystickVisual(nx, ny) {
     const px = nx * maxRadius;
@@ -66,6 +107,7 @@ export function createSalonControls({
     joyCenterX = rect.left + rect.width / 2;
     joyCenterY = rect.top + rect.height / 2;
     joyPointerId = e.pointerId;
+    beginTapCandidate(e.clientX, e.clientY);
     try {
       joystickZone.setPointerCapture(e.pointerId);
     } catch {}
@@ -75,11 +117,15 @@ export function createSalonControls({
   joystickZone.addEventListener('pointermove', (e) => {
     if (e.pointerId !== joyPointerId) return;
     e.preventDefault();
+    trackTapMovement(e.clientX, e.clientY);
     handleJoystickMove(e.clientX, e.clientY);
   });
 
   joystickZone.addEventListener('pointerup', (e) => {
-    if (e.pointerId === joyPointerId) resetJoystick();
+    if (e.pointerId === joyPointerId) {
+      finishTapCandidate(e.clientX, e.clientY);
+      resetJoystick();
+    }
   });
   joystickZone.addEventListener('pointercancel', (e) => {
     if (e.pointerId === joyPointerId) resetJoystick();
@@ -91,6 +137,7 @@ export function createSalonControls({
     lookPointerId = e.pointerId;
     lastLookX = e.clientX;
     lastLookY = e.clientY;
+    beginTapCandidate(e.clientX, e.clientY);
     try {
       lookSurface.setPointerCapture(e.pointerId);
     } catch {}
@@ -113,6 +160,7 @@ export function createSalonControls({
       return;
     }
     if (e.pointerId !== lookPointerId) return;
+    trackTapMovement(e.clientX, e.clientY);
     const dx = e.clientX - lastLookX;
     const dy = e.clientY - lastLookY;
     lastLookX = e.clientX;
@@ -123,6 +171,9 @@ export function createSalonControls({
 
   function releaseLook(e) {
     if (e.pointerId === lookPointerId) {
+      if (e.type === 'pointerup') {
+        finishTapCandidate(e.clientX, e.clientY);
+      }
       lookPointerId = null;
     }
   }
