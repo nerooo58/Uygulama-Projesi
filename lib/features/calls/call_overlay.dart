@@ -1139,6 +1139,10 @@ class _LargeDecisionButton extends StatelessWidget {
     children: [
       EnanoPressable(
         child: Material(
+          // The key must live on the tappable surface: on the Column its
+          // center falls in the gap between the circle and the label, so
+          // taps (and finders using the widget center) miss the InkWell.
+          key: key,
           color: color,
           shape: const CircleBorder(),
           child: InkWell(

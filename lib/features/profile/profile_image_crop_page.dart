@@ -62,6 +62,11 @@ class _ProfileImageCropPageState extends State<ProfileImageCropPage> {
           _lastCropWidth = 0;
           _lastCropHeight = 0;
         });
+      }, onError: (_, _) {
+        // Keep the default 1:1 ratio when the image cannot be decoded
+        // (e.g. corrupt bytes). decodeImageFromList reports failures via
+        // this callback, not synchronously, so without it the error would
+        // surface as an unhandled zone error.
       });
     } catch (_) {
       // Keep default 1:1 ratio if dimensions cannot be pre-decoded.
@@ -89,6 +94,7 @@ class _ProfileImageCropPageState extends State<ProfileImageCropPage> {
         (_baseDisplayHeight - displayHeight).abs() < 0.5) {
       return;
     }
+    final hadCropSize = _lastCropWidth > 0;
     _lastCropWidth = cropWidth;
     _lastCropHeight = cropHeight;
     _baseDisplayWidth = displayWidth;
@@ -99,6 +105,15 @@ class _ProfileImageCropPageState extends State<ProfileImageCropPage> {
       displayWidth: displayWidth,
       displayHeight: displayHeight,
     );
+    // The confirm button is disabled while _lastCropWidth <= 0, which is
+    // only assigned here during build. On the first layout (0 -> cropWidth)
+    // schedule a rebuild so the button becomes enabled; without this it
+    // stays disabled forever because build never re-runs on its own.
+    if (!hadCropSize && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   void _resetTransform({

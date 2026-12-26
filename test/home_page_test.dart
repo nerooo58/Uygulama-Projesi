@@ -425,7 +425,9 @@ void main() {
         updatedAt: now.subtract(const Duration(seconds: 1)),
       ),
     );
-    await tester.pump();
+    // Broadcast stream events are delivered asynchronously; a single pump
+    // may run before the listener fires, so settle first.
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('home-thread-typing-bob')), findsOneWidget);
     expect(find.text('yazıyor...'), findsOneWidget);
 

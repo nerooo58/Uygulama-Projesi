@@ -18,20 +18,12 @@ import 'package:uygulama_projesi/features/profile/profile_pages.dart';
 import 'package:uygulama_projesi/features/servers/server_model.dart';
 
 void main() {
-  final validPngHeader = Uint8List.fromList(<int>[
-    0x89,
-    0x50,
-    0x4E,
-    0x47,
-    0x0D,
-    0x0A,
-    0x1A,
-    0x0A,
-    1,
-    2,
-    3,
-    4,
-  ]);
+  // Real minimal 1x1 transparent PNG (decodable). The old fixture was only
+  // the PNG signature + 4 junk bytes, which dart:ui cannot decode and which
+  // made the crop page throw "Invalid image data".
+  final validPngHeader = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  );
 
   group('CloudinaryConfig & MediaUploadService', () {
     test('empty Cloudinary config reports clear Turkish error message', () async {
@@ -381,12 +373,22 @@ void main() {
       await tester.tap(uploadPhotoBtn);
       await tester.pumpAndSettle();
 
+      // Avatar picker opens the crop page; confirm to upload the cropped PNG.
+      expect(find.byKey(const Key('profile-image-crop-page')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('profile-crop-confirm-button')));
+      await tester.pumpAndSettle();
+
       // Upload custom banner.
       final uploadBannerBtn = find.byKey(
         const Key('profile-upload-banner-button'),
       );
       await tester.ensureVisible(uploadBannerBtn);
       await tester.tap(uploadBannerBtn);
+      await tester.pumpAndSettle();
+
+      // Banner picker also opens the crop page; confirm to upload.
+      expect(find.byKey(const Key('profile-image-crop-page')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('profile-crop-confirm-button')));
       await tester.pumpAndSettle();
 
       expect(media.uploadedFolders, [

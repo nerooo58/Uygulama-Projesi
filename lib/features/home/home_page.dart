@@ -297,7 +297,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               _peerTypingByUid[peerUid] = record;
               final nextActive = _isPeerTyping(peerUid);
               _ensureTypingStalenessTimer();
-              if (previousActive != nextActive) {
+              // Always rebuild so a fresh typing record (even with the same
+              // active flag) refreshes the tile before any staleness timer
+              // can run; the active flag itself only flips on transitions.
+              if (previousActive != nextActive || nextActive) {
                 setState(() {});
               }
             },

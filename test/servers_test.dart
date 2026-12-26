@@ -391,10 +391,13 @@ void main() {
       );
       await tester.tap(find.text('Sunucuyu aç'));
       await tester.pumpAndSettle();
-      expect(find.text('Gece Takımı'), findsOneWidget);
-
+      // Header shows the active channel name ('genel'); the server name is
+      // only rendered in the sidebar, which is collapsed into the drawer on
+      // phone widths, so open the drawer first.
       await tester.tap(find.byKey(const Key('server-menu-button')));
       await tester.pumpAndSettle();
+      expect(find.text('Gece Takımı'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('server-sidebar-home-button')));
       await tester.pumpAndSettle();
 
@@ -486,7 +489,7 @@ void main() {
       expect(textField.focusNode?.hasFocus, isTrue);
 
       // Owner opens ServerSettingsSheet -> deletes server -> pops to Ana Sayfa.
-      await tester.tap(find.byKey(const Key('server-settings-button')));
+      await tester.tap(find.byKey(const Key('server-header-settings-button')));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const Key('server-delete-button')));
       await tester.tap(find.byKey(const Key('server-delete-button')));
