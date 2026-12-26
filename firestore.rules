@@ -1208,6 +1208,87 @@ service cloud.firestore {
         allow read, create, update: if false;
         allow delete: if isServerOwner(serverId, request.auth.uid);
       }
+
+      match /salons/{salonId} {
+        function validSalonSeatOwnersMap(seats) {
+          return seats is map
+            && seats.keys().hasOnly(['0', '1', '2', '3', '4']);
+        }
+
+        function validSeatSlotChange(beforeSeats, afterSeats, slot, uid) {
+          let oldVal = beforeSeats.get(slot, null);
+          let newVal = afterSeats.get(slot, null);
+          return newVal == oldVal
+            || ((oldVal == null || oldVal == '') && newVal == uid)
+            || (oldVal == uid && (newVal == null || newVal == ''));
+        }
+
+        function validSalonSeatTransition(beforeSeats, afterSeats, uid) {
+          return validSalonSeatOwnersMap(afterSeats)
+            && validSeatSlotChange(beforeSeats, afterSeats, '0', uid)
+            && validSeatSlotChange(beforeSeats, afterSeats, '1', uid)
+            && validSeatSlotChange(beforeSeats, afterSeats, '2', uid)
+            && validSeatSlotChange(beforeSeats, afterSeats, '3', uid)
+            && validSeatSlotChange(beforeSeats, afterSeats, '4', uid);
+        }
+
+        function validSalonActiveUidsSelfUpdate(beforeList, afterList, uid) {
+          return afterList is list
+            && afterList.size() <= 5
+            && (
+              afterList == beforeList
+              || (uid in afterList && !(uid in beforeList) && afterList.size() == beforeList.size() + 1 && afterList.hasAll(beforeList))
+              || (!(uid in afterList) && uid in beforeList && beforeList.size() == afterList.size() + 1 && beforeList.hasAll(afterList))
+            );
+        }
+
+        allow get: if verifiedUser() && (resource == null || hasServerMember(serverId, request.auth.uid));
+        allow list: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
+
+        allow create: if verifiedUser()
+          && hasServerMember(serverId, request.auth.uid)
+          && (isServerOwner(serverId, request.auth.uid) || hasServerPermission(serverId, 'manageChannels'))
+          && request.resource.data.keys().hasAll(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && validText(request.resource.data.name, 48)
+          && request.resource.data.venueType in ['cinema']
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.activeUids is list
+          && request.resource.data.activeUids.size() == 0
+          && validSalonSeatOwnersMap(request.resource.data.seatOwners)
+          && request.resource.data.videoId is string
+          && request.resource.data.videoId.size() <= 32
+          && request.resource.data.isPlaying is bool
+          && (request.resource.data.positionSec is int || request.resource.data.positionSec is float)
+          && request.resource.data.positionSec >= 0
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if verifiedUser()
+          && hasServerMember(serverId, request.auth.uid)
+          && request.resource.data.keys().hasAll(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'venueType', 'ownerUid', 'activeUids', 'seatOwners', 'videoId', 'isPlaying', 'positionSec', 'createdAt', 'updatedAt'])
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.venueType == resource.data.venueType
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && validText(request.resource.data.name, 48)
+          && request.resource.data.videoId is string
+          && request.resource.data.videoId.size() <= 32
+          && request.resource.data.isPlaying is bool
+          && (request.resource.data.positionSec is int || request.resource.data.positionSec is float)
+          && request.resource.data.positionSec >= 0
+          && validSalonActiveUidsSelfUpdate(resource.data.activeUids, request.resource.data.activeUids, request.auth.uid)
+          && validSalonSeatTransition(resource.data.seatOwners, request.resource.data.seatOwners, request.auth.uid)
+          && (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['videoId', 'isPlaying', 'positionSec', 'name'])
+            || resource.data.ownerUid == request.auth.uid
+            || isServerOwner(serverId, request.auth.uid)
+          );
+
+        allow delete: if verifiedUser()
+          && (resource.data.ownerUid == request.auth.uid || isServerOwner(serverId, request.auth.uid));
+      }
     }
 
     match /serverInvites/{inviteCode} {

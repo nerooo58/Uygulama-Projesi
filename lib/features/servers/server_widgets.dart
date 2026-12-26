@@ -8,6 +8,7 @@ import '../chat/chat_model.dart';
 import '../chat/linkified_message_text.dart';
 import '../profile/profile_image.dart';
 import '../profile/profile_model.dart';
+import '../salons/salon_model.dart';
 import '../voice/voice_room_model.dart';
 import 'server_model.dart';
 
@@ -642,6 +643,10 @@ class ServerSidebarPanel extends StatelessWidget {
     this.isVoiceDeafened = false,
     this.onToggleVoiceMute,
     this.onToggleVoiceDeafen,
+    this.salons = const <SalonRecord>[],
+    this.onSelectSalon,
+    this.onCreateSalonPressed,
+    this.onDeleteSalonPressed,
     super.key,
   });
 
@@ -665,6 +670,10 @@ class ServerSidebarPanel extends StatelessWidget {
   final bool isVoiceDeafened;
   final VoidCallback? onToggleVoiceMute;
   final VoidCallback? onToggleVoiceDeafen;
+  final List<SalonRecord> salons;
+  final ValueChanged<SalonRecord>? onSelectSalon;
+  final VoidCallback? onCreateSalonPressed;
+  final ValueChanged<SalonRecord>? onDeleteSalonPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -926,6 +935,43 @@ class ServerSidebarPanel extends StatelessWidget {
                                 const <VoiceParticipantRecord>[],
                             onTap: () => onSelectChannel(ch),
                             onEdit: () => onEditChannelPressed(ch),
+                          ),
+                      const SizedBox(height: 18),
+                      _ChannelSectionHeader(
+                        label: '3D SALONLAR',
+                        canAdd: (permissions.isOwner ||
+                                permissions.canManageChannels) &&
+                            onCreateSalonPressed != null &&
+                            salons.length < SalonLimits.maxSalonsPerServer,
+                        addKey: const Key('server-add-salon-button'),
+                        onAdd: onCreateSalonPressed ?? () {},
+                      ),
+                      const SizedBox(height: 6),
+                      if (salons.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          child: Text(
+                            'Henüz 3D salon yok',
+                            style: TextStyle(
+                              color: PremiumTheme.mutedText,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        )
+                      else
+                        for (final salon in salons)
+                          _SalonTile(
+                            key: Key('server-salon-tile-${salon.id}'),
+                            salon: salon,
+                            canManage: permissions.isOwner ||
+                                salon.ownerUid == currentProfile?.uid,
+                            onTap: () => onSelectSalon?.call(salon),
+                            onDelete: onDeleteSalonPressed != null
+                                ? () => onDeleteSalonPressed!(salon)
+                                : null,
                           ),
                     ],
                   ),
@@ -1406,4 +1452,110 @@ class _SidebarActionPill extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _SalonTile extends StatelessWidget {
+  const _SalonTile({
+    required this.salon,
+    required this.canManage,
+    required this.onTap,
+    this.onDelete,
+    super.key,
+  });
+
+  final SalonRecord salon;
+  final bool canManage;
+  final VoidCallback onTap;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFull = salon.isFull;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: (canManage && onDelete != null) ? onDelete : null,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: Row(
+              children: [
+                Icon(
+                  salon.venueType.icon,
+                  size: 18,
+                  color: PremiumTheme.cyan,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    salon.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFE6E9F8),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                DecoratedBox(
+                  key: Key('server-salon-count-${salon.id}'),
+                  decoration: BoxDecoration(
+                    color: isFull
+                        ? const Color(0x2EFF718A)
+                        : const Color(0x2855E6E0),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isFull
+                          ? const Color(0x66FF718A)
+                          : const Color(0x5255E6E0),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    child: Text(
+                      '${salon.occupancy}/${SalonLimits.maxOccupancy}',
+                      style: TextStyle(
+                        color: isFull
+                            ? const Color(0xFFFF8AA1)
+                            : PremiumTheme.cyan,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+                if (canManage && onDelete != null) ...[
+                  const SizedBox(width: 2),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 26,
+                      height: 26,
+                    ),
+                    tooltip: 'Salonu sil',
+                    onPressed: onDelete,
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 15,
+                      color: Color(0x99B7BED7),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

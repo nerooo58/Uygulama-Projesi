@@ -1143,6 +1143,9 @@ class ServerRepository implements ServerDataSource {
       }
 
       await _deleteCollectionInChunks(_rolesCol(server.id));
+      await _deleteCollectionInChunks(
+        _serverDoc(server.id).collection('salons'),
+      );
 
       final membersSnap = await _membersCol(server.id).get();
       final otherMemberRefs = membersSnap.docs

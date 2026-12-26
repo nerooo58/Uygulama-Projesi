@@ -1791,6 +1791,83 @@ test('accepted calls allow bidirectional WebRTC renegotiation offer/answer witho
   }));
 });
 
+test('3D salon rules enforce 5-user cap, seat ownership, and owner-only cinema playback', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const caraDb = verified('cara').firestore();
+  const outsiderDb = verified('zoe').firestore();
+  await seedServer('srv-salon');
+  await seed([
+    ['servers/srv-salon/members/eva', serverMember('eva', 'basic')],
+    ['servers/srv-salon/members/finn', serverMember('finn', 'basic')],
+  ]);
+
+  const salonRefAlice = doc(aliceDb, 'servers', 'srv-salon', 'salons', 'cinema-1');
+  const salonRefBob = doc(bobDb, 'servers', 'srv-salon', 'salons', 'cinema-1');
+  const salonRefCara = doc(caraDb, 'servers', 'srv-salon', 'salons', 'cinema-1');
+
+  // Basic member cannot create salon; owner can create cinema salon.
+  await assertFails(setDoc(salonRefBob, {
+    name: 'Sinema',
+    venueType: 'cinema',
+    ownerUid: 'bob',
+    activeUids: [],
+    seatOwners: {},
+    videoId: '',
+    isPlaying: false,
+    positionSec: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(salonRefAlice, {
+    name: 'Gece Sineması',
+    venueType: 'cinema',
+    ownerUid: 'alice',
+    activeUids: [],
+    seatOwners: {},
+    videoId: '',
+    isPlaying: false,
+    positionSec: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Non-member cannot read salon.
+  await assertFails(getDoc(doc(outsiderDb, 'servers', 'srv-salon', 'salons', 'cinema-1')));
+
+  // Bob can join activeUids and claim empty seat 0.
+  await assertSucceeds(updateDoc(salonRefBob, {
+    activeUids: ['bob'],
+    seatOwners: { '0': 'bob' },
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Cara cannot steal Bob's occupied seat 0, nor join if activeUids exceeds 5.
+  await assertFails(updateDoc(salonRefCara, {
+    activeUids: ['bob', 'cara'],
+    seatOwners: { '0': 'cara' },
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(salonRefCara, {
+    activeUids: ['alice', 'bob', 'cara', 'dave', 'eva', 'finn'],
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Non-owner cannot change YouTube videoId/playback; owner can.
+  await assertFails(updateDoc(salonRefBob, {
+    videoId: 'dQw4w9WgXcQ',
+    isPlaying: true,
+    positionSec: 12,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(salonRefAlice, {
+    videoId: 'dQw4w9WgXcQ',
+    isPlaying: true,
+    positionSec: 0,
+    updatedAt: serverTimestamp(),
+  }));
+});
+
 test('unmatched paths remain denied for verified clients', async () => {
   const database = verified('alice').firestore();
   await assertFails(getDoc(doc(database, 'unmodeledCollection', 'record')));

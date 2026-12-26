@@ -13,6 +13,10 @@ import '../calls/call_controller.dart';
 import '../chat/chat_model.dart';
 import '../profile/profile_model.dart';
 import '../profile/report_user_sheet.dart';
+import '../salons/salon_3d_page.dart';
+import '../salons/salon_model.dart';
+import '../salons/salon_repository.dart';
+import '../salons/salon_sheets.dart';
 import '../voice/voice_room_controller.dart';
 import '../voice/voice_room_model.dart';
 import '../voice/voice_room_repository.dart';
@@ -30,6 +34,7 @@ class ServerWorkspacePage extends StatefulWidget {
     this.serverRepository,
     this.reportRepository,
     this.voiceRepository,
+    this.salonRepository,
     this.nowProvider,
     this.mediaService,
     this.photoQuotaRepository,
@@ -43,6 +48,7 @@ class ServerWorkspacePage extends StatefulWidget {
   final ServerDataSource? serverRepository;
   final ReportDataSource? reportRepository;
   final VoiceRoomSignalingDataSource? voiceRepository;
+  final SalonDataSource? salonRepository;
   final DateTime Function()? nowProvider;
   final MediaUploadDataSource? mediaService;
   final PhotoQuotaDataSource? photoQuotaRepository;
@@ -62,12 +68,14 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
   late final MediaUploadDataSource _mediaService;
   late final PhotoQuotaDataSource _photoQuotaRepository;
   VoiceRoomSignalingDataSource? _voiceRepository;
+  SalonDataSource? _salonRepository;
 
   StreamSubscription<ServerRecord?>? _serverSub;
   StreamSubscription<List<ServerRoleRecord>>? _rolesSub;
   StreamSubscription<List<ServerMemberRecord>>? _membersSub;
   StreamSubscription<List<ServerChannelRecord>>? _channelsSub;
   StreamSubscription<List<ServerChannelMessageRecord>>? _messagesSub;
+  StreamSubscription<List<SalonRecord>>? _salonsSub;
   final Map<String, StreamSubscription<List<VoiceParticipantRecord>>>
   _voiceChannelSubs =
       <String, StreamSubscription<List<VoiceParticipantRecord>>>{};
@@ -82,6 +90,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
   List<ServerRoleRecord> _roles = const <ServerRoleRecord>[];
   List<ServerMemberRecord> _members = const <ServerMemberRecord>[];
   List<ServerChannelRecord> _channels = const <ServerChannelRecord>[];
+  List<SalonRecord> _salons = const <SalonRecord>[];
   String? _activeChannelId;
 
   List<ServerChannelMessageRecord> _messages =
@@ -105,6 +114,17 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
     return null;
   }
 
+  SalonDataSource? get _resolvedSalonRepository {
+    if (_salonRepository != null) {
+      return _salonRepository;
+    }
+    if (Firebase.apps.isNotEmpty) {
+      _salonRepository = FirebaseSalonRepository();
+      return _salonRepository;
+    }
+    return null;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -114,6 +134,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         widget.photoQuotaRepository ??
         PhotoQuotaRepository(nowProvider: widget.nowProvider);
     _voiceRepository = widget.voiceRepository;
+    _salonRepository = widget.salonRepository;
     _inputFocusNode.onKeyEvent = _handleComposerKeyEvent;
     _server = widget.initialServer;
     _activeChannelId = widget.initialChannelId;
@@ -128,6 +149,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
     _membersSub?.cancel();
     _channelsSub?.cancel();
     _messagesSub?.cancel();
+    _salonsSub?.cancel();
     for (final sub in _voiceChannelSubs.values) {
       unawaited(sub.cancel());
     }
@@ -186,6 +208,14 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         _subscribeMessages(nextActiveId);
       }
     }, onError: (_) {});
+
+    final salonRepo = _resolvedSalonRepository;
+    if (salonRepo != null) {
+      _salonsSub = salonRepo.watchServerSalons(serverId).listen((salons) {
+        if (!mounted) return;
+        setState(() => _salons = salons);
+      }, onError: (_) {});
+    }
   }
 
   void _syncVoiceSubscriptions(List<ServerChannelRecord> channels) {
@@ -805,6 +835,109 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
     );
   }
 
+  void _openCreateSalon() {
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+    }
+    final salonRepo = _resolvedSalonRepository;
+    if (salonRepo == null) {
+      _showNotice('3D Salon servisi hazır değil.');
+      return;
+    }
+    unawaited(
+      showCreateSalonSheet(
+        context: context,
+        serverId: _server.id,
+        ownerUid: widget.currentUid,
+        repository: salonRepo,
+      ).then((created) {
+        if (created != null && mounted) {
+          _showNotice('"${created.name}" oluşturuldu.');
+        }
+      }),
+    );
+  }
+
+  Future<void> _enterSalon(SalonRecord salon) async {
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+    }
+    final salonRepo = _resolvedSalonRepository;
+    if (salonRepo == null) {
+      _showNotice('3D Salon servisi hazır değil.');
+      return;
+    }
+    if (salon.isFull && !salon.containsUid(widget.currentUid)) {
+      _showNotice('Bu salon dolu (${SalonLimits.maxOccupancy}/${SalonLimits.maxOccupancy}).');
+      return;
+    }
+    final myMember = _memberFor(widget.currentUid);
+    final myProfile = widget.currentProfile ?? myMember?.profile;
+    final defaultCharacter =
+        myProfile?.avatarCharacter ?? SalonCharacterCatalog.defaultKey;
+    final chosen = await showSalonCharacterPickerSheet(
+      context: context,
+      salon: salon,
+      initialKey: defaultCharacter,
+    );
+    if (chosen == null || !mounted) return;
+
+    final displayName = myMember?.displayName ??
+        (myProfile?.displayName.trim().isNotEmpty == true
+            ? myProfile!.displayName.trim()
+            : 'Kullanıcı');
+    final canManageVideo =
+        salon.ownerUid == widget.currentUid ||
+        _server.ownerUid == widget.currentUid;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Salon3dPage(
+          serverId: _server.id,
+          initialSalon: salon,
+          currentUid: widget.currentUid,
+          displayName: displayName,
+          character: chosen,
+          canManageVideo: canManageVideo,
+          repository: salonRepo,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteSalon(SalonRecord salon) async {
+    final salonRepo = _resolvedSalonRepository;
+    if (salonRepo == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: PremiumTheme.panel,
+        title: const Text('3D Salonu Sil'),
+        content: Text('"${salon.name}" salonu silinecek. Emin misiniz?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text(
+              'Sil',
+              style: TextStyle(color: Color(0xFFFF718A)),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await salonRepo.deleteSalon(serverId: _server.id, salonId: salon.id);
+      if (mounted) _showNotice('"${salon.name}" silindi.');
+    } on SalonOperationException catch (error) {
+      if (mounted) _showNotice(error.diagnosticMessage);
+    }
+  }
+
   void _showNotice(String text) {
     ScaffoldMessenger.maybeOf(context)
       ?..removeCurrentSnackBar()
@@ -877,6 +1010,10 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
       onToggleVoiceDeafen: voiceController != null
           ? () => unawaited(voiceController.toggleDeafen())
           : null,
+      salons: _salons,
+      onSelectSalon: (salon) => unawaited(_enterSalon(salon)),
+      onCreateSalonPressed: _openCreateSalon,
+      onDeleteSalonPressed: (salon) => unawaited(_confirmDeleteSalon(salon)),
     );
 
     final chatPane = _buildChannelChatPane(

@@ -1,0 +1,107 @@
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:uygulama_projesi/core/firestore/firestore_paths.dart';
+import 'package:uygulama_projesi/features/salons/salon_model.dart';
+
+void main() {
+  group('YouTube URL parser', () {
+    test('extracts valid IDs from watch, youtu.be, shorts, embed, and live URLs', () {
+      expect(
+        parseYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+        'dQw4w9WgXcQ',
+      );
+      expect(
+        parseYouTubeVideoId('https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=42s'),
+        'dQw4w9WgXcQ',
+      );
+      expect(
+        parseYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?si=abc123'),
+        'dQw4w9WgXcQ',
+      );
+      expect(
+        parseYouTubeVideoId('https://youtube.com/shorts/dQw4w9WgXcQ'),
+        'dQw4w9WgXcQ',
+      );
+      expect(
+        parseYouTubeVideoId('https://www.youtube.com/embed/dQw4w9WgXcQ'),
+        'dQw4w9WgXcQ',
+      );
+      expect(
+        parseYouTubeVideoId('https://www.youtube.com/live/dQw4w9WgXcQ?feature=share'),
+        'dQw4w9WgXcQ',
+      );
+    });
+
+    test('rejects invalid URLs, wrong hosts, and malformed video IDs', () {
+      expect(parseYouTubeVideoId(''), isNull);
+      expect(parseYouTubeVideoId('   '), isNull);
+      expect(parseYouTubeVideoId('https://vimeo.com/123456789'), isNull);
+      expect(parseYouTubeVideoId('https://evil-youtube.com/watch?v=dQw4w9WgXcQ'), isNull);
+      expect(parseYouTubeVideoId('https://youtu.be/short'), isNull);
+      expect(parseYouTubeVideoId('not a url'), isNull);
+    });
+  });
+
+  group('SalonRecord & SalonCharacterCatalog', () {
+    test('capacity and seat lookup enforce 5-person max and seat ownership', () {
+      const salon = SalonRecord(
+        id: 'sal-1',
+        serverId: 'srv-1',
+        name: 'Gece Sineması',
+        venueType: SalonVenueType.cinema,
+        ownerUid: 'alice',
+        activeUids: <String>['alice', 'bob', 'cara', 'dave', 'eva'],
+        seatOwners: <String, String>{'0': 'alice', '2': 'bob'},
+        videoId: 'dQw4w9WgXcQ',
+        isPlaying: true,
+        positionSec: 15.5,
+      );
+
+      expect(salon.occupancy, 5);
+      expect(salon.isFull, isTrue);
+      expect(salon.hasVideo, isTrue);
+      expect(salon.seatOwner(0), 'alice');
+      expect(salon.seatOwner(1), isNull);
+      expect(salon.seatIndexForUid('bob'), 2);
+      expect(salon.seatIndexForUid('cara'), isNull);
+    });
+
+    test('character catalog defines 5 human models and maps custom GLB paths', () {
+      expect(SalonCharacterCatalog.options.length, 5);
+      for (var i = 1; i <= 5; i++) {
+        final key = 'human_$i';
+        expect(
+          SalonCharacterCatalog.resolve(key).glbAssetPath,
+          'assets/salon3d/models/$key.glb',
+        );
+      }
+      expect(SalonCharacterCatalog.resolve('unknown').key, 'human_1');
+      expect(SalonCharacterCatalog.resolve('astronaut').key, 'human_1');
+    });
+
+    test('SalonAvatarState parses RTDB map safely', () {
+      final parsed = SalonAvatarState.fromRtdbMap('bob', <String, Object?>{
+        'x': 1.25,
+        'z': -2.5,
+        'rotY': 3.14,
+        'animState': 'sit',
+        'characterKey': 'human_3',
+        'seatIndex': 2,
+        'displayName': 'Bob',
+        'updatedAt': 1700000000000,
+      });
+
+      expect(parsed, isNotNull);
+      expect(parsed!.uid, 'bob');
+      expect(parsed.animState, 'sit');
+      expect(parsed.characterKey, 'human_3');
+      expect(parsed.seatIndex, 2);
+      expect(parsed.displayName, 'Bob');
+    });
+
+    test('FirestorePaths defines serverSalons and serverSalon paths', () {
+      expect(FirestorePaths.serverSalons('s1'), 'servers/s1/salons');
+      expect(FirestorePaths.serverSalon('s1', 'sal1'), 'servers/s1/salons/sal1');
+    });
+  });
+}

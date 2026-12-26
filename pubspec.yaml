@@ -1,7 +1,7 @@
 name: uygulama_projesi
 description: Android için modüler Flutter uygulaması ve zorunlu güncelleme altyapısı.
 publish_to: none
-version: 0.1.7+8
+version: 0.1.8+9
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -13,6 +13,9 @@ dependencies:
   cloud_firestore: ^7.3.0
   firebase_auth: ^7.2.0
   firebase_core: ^5.3.0
+  firebase_database: ^13.2.0
+  webview_flutter: ^4.14.1
+  webview_flutter_android: ^4.14.1
   crypto: ^3.0.6
   http: ^1.3.0
   package_info_plus: ^8.3.0
@@ -29,3 +32,12 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/salon3d/
+    - assets/salon3d/js/
+    - assets/salon3d/models/
+    - assets/salon3d/vendor/
+    - assets/salon3d/vendor/addons/environments/
+    - assets/salon3d/vendor/addons/loaders/
+    - assets/salon3d/vendor/addons/renderers/
+    - assets/salon3d/vendor/addons/utils/

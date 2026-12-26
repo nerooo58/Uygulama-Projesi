@@ -1,0 +1,17 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "salons": {
+      "$salonId": {
+        "avatars": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "!newData.exists() || (newData.hasChildren(['x', 'z', 'rotY', 'animState', 'characterKey', 'displayName', 'updatedAt']) && newData.child('x').isNumber() && newData.child('z').isNumber() && newData.child('rotY').isNumber() && (newData.child('animState').val() === 'idle' || newData.child('animState').val() === 'walk' || newData.child('animState').val() === 'sit') && (newData.child('characterKey').val() === 'human_1' || newData.child('characterKey').val() === 'human_2' || newData.child('characterKey').val() === 'human_3' || newData.child('characterKey').val() === 'human_4' || newData.child('characterKey').val() === 'human_5') && newData.child('displayName').isString() && newData.child('displayName').val().length <= 80 && (!newData.hasChild('seatIndex') || newData.child('seatIndex').val() == null || (newData.child('seatIndex').isNumber() && newData.child('seatIndex').val() >= 0 && newData.child('seatIndex').val() <= 4)))"
+          }
+        }
+      }
+    }
+  }
+}
