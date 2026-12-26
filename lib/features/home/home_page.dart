@@ -68,9 +68,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final PresenceHeartbeatController _presenceHeartbeat;
   late final AppSettingsStore _settingsStore;
 
+  static const int _maxTypingStreams = 15;
+
   StreamSubscription<ProfileRecord?>? _profileSubscription;
   StreamSubscription<List<ChatThreadPreview>>? _threadsSubscription;
   StreamSubscription<List<ServerRecord>>? _serversSubscription;
+  final Map<String, StreamSubscription<ChatTypingRecord?>> _typingSubscriptions =
+      <String, StreamSubscription<ChatTypingRecord?>>{};
+  final Map<String, ChatTypingRecord?> _peerTypingByUid =
+      <String, ChatTypingRecord?>{};
+  final Set<String> _optimisticallyHiddenPeerUids = <String>{};
+  Timer? _typingStalenessTimer;
 
   ProfileRecord? _profile;
   bool _profileLoading = true;
@@ -82,9 +90,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _threadsError;
 
   List<ServerRecord> _servers = const <ServerRecord>[];
+  bool _serversLoading = true;
+  String? _serversError;
 
   late String _appVersion;
   bool _lastShowOnlineStatus = true;
+
+  List<ChatThreadPreview> get _visibleThreads => _threads
+      .where(
+        (preview) =>
+            !_optimisticallyHiddenPeerUids.contains(preview.peerUid) &&
+            !preview.thread.isHiddenFor(widget.uid),
+      )
+      .toList(growable: false);
 
   @override
   void initState() {
@@ -140,6 +158,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didUpdateWidget(covariant HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.uid != widget.uid) {
+      _cancelTypingSubscriptions();
+      _optimisticallyHiddenPeerUids.clear();
       _profile = null;
       _profileLoading = true;
       _profileHasError = false;
@@ -148,6 +168,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _threadsLoading = true;
       _threadsError = null;
       _servers = const <ServerRecord>[];
+      _serversLoading = true;
+      _serversError = null;
       _subscribeProfile();
       _subscribeThreads();
       _subscribeServers();
@@ -163,6 +185,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _profileSubscription?.cancel();
     _threadsSubscription?.cancel();
     _serversSubscription?.cancel();
+    _cancelTypingSubscriptions();
     _presenceHeartbeat.dispose();
     super.dispose();
   }
@@ -174,10 +197,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .listen(
           (servers) {
             if (!mounted) return;
-            setState(() => _servers = servers);
+            setState(() {
+              _servers = servers;
+              _serversLoading = false;
+              _serversError = null;
+            });
           },
-          onError: (_) {},
+          onError: (Object error) {
+            if (!mounted) return;
+            final message = error is ServerOperationException
+                ? error.diagnosticMessage
+                : 'Sunucular yüklenemedi. Lütfen tekrar deneyin.';
+            setState(() {
+              _serversLoading = false;
+              _serversError = message;
+            });
+          },
         );
+  }
+
+  void _retryServers() {
+    _serverRepository.clearCache();
+    setState(() {
+      _serversLoading = true;
+      _serversError = null;
+    });
+    _subscribeServers();
   }
 
   void _subscribeThreads() {
@@ -187,11 +232,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .listen(
           (threads) {
             if (!mounted) return;
+            for (final preview in threads) {
+              if (_optimisticallyHiddenPeerUids.contains(preview.peerUid) &&
+                  preview.thread.isHiddenFor(widget.uid)) {
+                _optimisticallyHiddenPeerUids.remove(preview.peerUid);
+              }
+            }
             setState(() {
               _threads = threads;
               _threadsLoading = false;
               _threadsError = null;
             });
+            _syncTypingSubscriptions();
           },
           onError: (Object error) {
             if (!mounted) return;
@@ -209,11 +261,169 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _refreshThreads() async {
     _chatRepository.clearCache();
     setState(() {
-      _threadsLoading = _threads.isEmpty;
+      _threadsLoading = _visibleThreads.isEmpty;
       _threadsError = null;
     });
     _subscribeThreads();
     await Future<void>.delayed(const Duration(milliseconds: 220));
+  }
+
+  void _syncTypingSubscriptions() {
+    if (!mounted) return;
+    final targetPeers = _visibleThreads
+        .take(_maxTypingStreams)
+        .map((preview) => preview.peerUid)
+        .where((uid) => uid.isNotEmpty)
+        .toSet();
+
+    final removedPeers = _typingSubscriptions.keys
+        .where((uid) => !targetPeers.contains(uid))
+        .toList(growable: false);
+    for (final uid in removedPeers) {
+      unawaited(_typingSubscriptions.remove(uid)?.cancel());
+      _peerTypingByUid.remove(uid);
+    }
+
+    for (final peerUid in targetPeers) {
+      if (_typingSubscriptions.containsKey(peerUid)) {
+        continue;
+      }
+      _typingSubscriptions[peerUid] = _chatRepository
+          .watchTyping(currentUid: widget.uid, peerUid: peerUid)
+          .listen(
+            (record) {
+              if (!mounted) return;
+              final previousActive = _isPeerTyping(peerUid);
+              _peerTypingByUid[peerUid] = record;
+              final nextActive = _isPeerTyping(peerUid);
+              _ensureTypingStalenessTimer();
+              if (previousActive != nextActive) {
+                setState(() {});
+              }
+            },
+            onError: (_) {
+              if (!mounted) return;
+              _peerTypingByUid.remove(peerUid);
+            },
+          );
+    }
+    _ensureTypingStalenessTimer();
+  }
+
+  bool _isPeerTyping(String peerUid) {
+    final record = _peerTypingByUid[peerUid];
+    if (record == null) return false;
+    return record.isActive(now: widget.nowProvider?.call());
+  }
+
+  void _ensureTypingStalenessTimer() {
+    final now = widget.nowProvider?.call();
+    final hasAnyActive = _peerTypingByUid.values.any(
+      (record) => record != null && record.isActive(now: now),
+    );
+    if (!hasAnyActive) {
+      _typingStalenessTimer?.cancel();
+      _typingStalenessTimer = null;
+      return;
+    }
+    _typingStalenessTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted) {
+        _typingStalenessTimer?.cancel();
+        _typingStalenessTimer = null;
+        return;
+      }
+      final currentNow = widget.nowProvider?.call();
+      final stillActive = _peerTypingByUid.values.any(
+        (record) => record != null && record.isActive(now: currentNow),
+      );
+      if (!stillActive) {
+        _typingStalenessTimer?.cancel();
+        _typingStalenessTimer = null;
+      }
+      setState(() {});
+    });
+  }
+
+  void _cancelTypingSubscriptions() {
+    _typingStalenessTimer?.cancel();
+    _typingStalenessTimer = null;
+    for (final sub in _typingSubscriptions.values) {
+      unawaited(sub.cancel());
+    }
+    _typingSubscriptions.clear();
+    _peerTypingByUid.clear();
+  }
+
+  Future<bool> _showHideThreadDialog(ChatThreadPreview preview) async {
+    final peer = preview.peer;
+    final displayName = peer.displayName.trim().isNotEmpty
+        ? peer.displayName.trim()
+        : (peer.username?.trim().isNotEmpty == true
+              ? '@${peer.username!.trim()}'
+              : 'Bu kullanıcı');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('hide-thread-dialog'),
+        backgroundColor: PremiumTheme.surface,
+        title: const Text(
+          'Sohbeti benden sil',
+          style: TextStyle(color: Color(0xFFF6F7FF)),
+        ),
+        content: Text(
+          '$displayName ile olan sohbet yalnızca sizin sohbet listenizden kaldırılacak. Yeni mesaj gelirse sohbet yeniden görünür.',
+          style: const TextStyle(color: PremiumTheme.mutedText),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            key: const Key('confirm-hide-thread-button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFE11D48),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Sil'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _performHideThread(ChatThreadPreview preview) async {
+    if (!mounted) return;
+    setState(() {
+      _optimisticallyHiddenPeerUids.add(preview.peerUid);
+    });
+    _syncTypingSubscriptions();
+    try {
+      await _chatRepository.hideThread(
+        currentUid: widget.uid,
+        peerUid: preview.peerUid,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _optimisticallyHiddenPeerUids.remove(preview.peerUid);
+      });
+      _syncTypingSubscriptions();
+      final msg = error is ChatOperationException
+          ? error.diagnosticMessage
+          : 'Sohbet gizlenemedi. Lütfen tekrar deneyin.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+    }
+  }
+
+  Future<void> _confirmAndHideThread(ChatThreadPreview preview) async {
+    final confirmed = await _showHideThreadDialog(preview);
+    if (!confirmed || !mounted) return;
+    await _performHideThread(preview);
   }
 
   void _subscribeProfile() {
@@ -446,6 +656,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _signOut() async {
     _closeDrawerIfOpen();
+    _cancelTypingSubscriptions();
+    _optimisticallyHiddenPeerUids.clear();
     final callController = CallScope.maybeOf(context);
     final voiceController = VoiceRoomScope.maybeOf(context);
     // Clear local caches before any best-effort presence/network cleanup so
@@ -469,9 +681,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final isTablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+    final visibleThreads = _visibleThreads;
     final sidePanel = _NavigationPanel(
       profile: _profile,
       servers: _servers,
+      serversLoading: _serversLoading,
+      serversError: _serversError,
+      onRetryServersPressed: _retryServers,
       isLoading: _profileLoading,
       hasError: _profileHasError,
       version: _appVersion,
@@ -520,9 +736,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       currentUid: widget.uid,
                       showMenuButton: false,
                       notificationCount: _incomingRequestCount,
-                      threads: _threads,
+                      threads: visibleThreads,
                       threadsLoading: _threadsLoading,
                       threadsError: _threadsError,
+                      isPeerTyping: _isPeerTyping,
                       presenceRepository: _presenceRepository,
                       nowProvider: widget.nowProvider,
                       onMenuPressed: () {},
@@ -533,6 +750,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       onCreateServerPressed: () => unawaited(_openCreateServer()),
                       onSettingsPressed: _openSettings,
                       onOpenThread: (preview) => _openChatWithPeer(preview.peer),
+                      onConfirmSwipeHideThread: _showHideThreadDialog,
+                      onHideThreadDismissed: (preview) =>
+                          unawaited(_performHideThread(preview)),
+                      onLongPressHideThread: (preview) =>
+                          unawaited(_confirmAndHideThread(preview)),
                       onRefreshThreads: _refreshThreads,
                     ),
                   ),
@@ -543,9 +765,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 currentUid: widget.uid,
                 showMenuButton: true,
                 notificationCount: _incomingRequestCount,
-                threads: _threads,
+                threads: visibleThreads,
                 threadsLoading: _threadsLoading,
                 threadsError: _threadsError,
+                isPeerTyping: _isPeerTyping,
                 presenceRepository: _presenceRepository,
                 nowProvider: widget.nowProvider,
                 onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
@@ -555,6 +778,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onCreateServerPressed: () => unawaited(_openCreateServer()),
                 onSettingsPressed: _openSettings,
                 onOpenThread: (preview) => _openChatWithPeer(preview.peer),
+                onConfirmSwipeHideThread: _showHideThreadDialog,
+                onHideThreadDismissed: (preview) =>
+                    unawaited(_performHideThread(preview)),
+                onLongPressHideThread: (preview) =>
+                    unawaited(_confirmAndHideThread(preview)),
                 onRefreshThreads: _refreshThreads,
               ),
           ],
@@ -701,6 +929,7 @@ class _HomeWorkspace extends StatelessWidget {
     required this.threads,
     required this.threadsLoading,
     required this.threadsError,
+    required this.isPeerTyping,
     required this.presenceRepository,
     required this.onMenuPressed,
     required this.onNewChatPressed,
@@ -709,6 +938,9 @@ class _HomeWorkspace extends StatelessWidget {
     required this.onCreateServerPressed,
     required this.onSettingsPressed,
     required this.onOpenThread,
+    required this.onConfirmSwipeHideThread,
+    required this.onHideThreadDismissed,
+    required this.onLongPressHideThread,
     required this.onRefreshThreads,
     this.nowProvider,
   });
@@ -719,6 +951,7 @@ class _HomeWorkspace extends StatelessWidget {
   final List<ChatThreadPreview> threads;
   final bool threadsLoading;
   final String? threadsError;
+  final bool Function(String peerUid) isPeerTyping;
   final PresenceDataSource presenceRepository;
   final VoidCallback onMenuPressed;
   final VoidCallback onNewChatPressed;
@@ -727,6 +960,10 @@ class _HomeWorkspace extends StatelessWidget {
   final VoidCallback onCreateServerPressed;
   final VoidCallback onSettingsPressed;
   final ValueChanged<ChatThreadPreview> onOpenThread;
+  final Future<bool> Function(ChatThreadPreview preview)
+      onConfirmSwipeHideThread;
+  final ValueChanged<ChatThreadPreview> onHideThreadDismissed;
+  final ValueChanged<ChatThreadPreview> onLongPressHideThread;
   final Future<void> Function() onRefreshThreads;
   final DateTime Function()? nowProvider;
 
@@ -851,9 +1088,13 @@ class _HomeWorkspace extends StatelessWidget {
                 threads: threads,
                 isLoading: threadsLoading,
                 errorMessage: threadsError,
+                isPeerTyping: isPeerTyping,
                 presenceRepository: presenceRepository,
                 nowProvider: nowProvider,
                 onOpenThread: onOpenThread,
+                onConfirmSwipeHideThread: onConfirmSwipeHideThread,
+                onHideThreadDismissed: onHideThreadDismissed,
+                onLongPressHideThread: onLongPressHideThread,
                 onStartNewChat: onNewChatPressed,
                 onRefresh: onRefreshThreads,
               ),
@@ -882,8 +1123,12 @@ class _DirectChatsBody extends StatelessWidget {
     required this.threads,
     required this.isLoading,
     required this.errorMessage,
+    required this.isPeerTyping,
     required this.presenceRepository,
     required this.onOpenThread,
+    required this.onConfirmSwipeHideThread,
+    required this.onHideThreadDismissed,
+    required this.onLongPressHideThread,
     required this.onStartNewChat,
     required this.onRefresh,
     this.nowProvider,
@@ -893,8 +1138,13 @@ class _DirectChatsBody extends StatelessWidget {
   final List<ChatThreadPreview> threads;
   final bool isLoading;
   final String? errorMessage;
+  final bool Function(String peerUid) isPeerTyping;
   final PresenceDataSource presenceRepository;
   final ValueChanged<ChatThreadPreview> onOpenThread;
+  final Future<bool> Function(ChatThreadPreview preview)
+      onConfirmSwipeHideThread;
+  final ValueChanged<ChatThreadPreview> onHideThreadDismissed;
+  final ValueChanged<ChatThreadPreview> onLongPressHideThread;
   final VoidCallback onStartNewChat;
   final Future<void> Function() onRefresh;
   final DateTime Function()? nowProvider;
@@ -1014,12 +1264,48 @@ class _DirectChatsBody extends StatelessWidget {
             key: ValueKey<String>('thread-boundary-${preview.peerUid}'),
             padding: const EdgeInsets.only(bottom: 8),
             child: RepaintBoundary(
-              child: _DirectThreadTile(
-                currentUid: currentUid,
-                preview: preview,
-                presenceRepository: presenceRepository,
-                nowProvider: nowProvider,
-                onTap: () => onOpenThread(preview),
+              child: Dismissible(
+                key: ValueKey<String>('dismiss-thread-${preview.peerUid}'),
+                direction: DismissDirection.endToStart,
+                confirmDismiss: (_) => onConfirmSwipeHideThread(preview),
+                onDismissed: (_) => onHideThreadDismissed(preview),
+                background: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF881337),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0x66FF4F7A)),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  alignment: Alignment.centerRight,
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.delete_outline_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      SizedBox(width: 6),
+                      Text(
+                        'Benden sil',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                child: _DirectThreadTile(
+                  currentUid: currentUid,
+                  preview: preview,
+                  isPeerTyping: isPeerTyping(preview.peerUid),
+                  presenceRepository: presenceRepository,
+                  nowProvider: nowProvider,
+                  onTap: () => onOpenThread(preview),
+                  onLongPress: () => onLongPressHideThread(preview),
+                ),
               ),
             ),
           );
@@ -1035,6 +1321,8 @@ class _DirectThreadTile extends StatefulWidget {
     required this.preview,
     required this.presenceRepository,
     required this.onTap,
+    required this.onLongPress,
+    this.isPeerTyping = false,
     this.nowProvider,
   });
 
@@ -1042,6 +1330,8 @@ class _DirectThreadTile extends StatefulWidget {
   final ChatThreadPreview preview;
   final PresenceDataSource presenceRepository;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
+  final bool isPeerTyping;
   final DateTime Function()? nowProvider;
 
   @override
@@ -1108,6 +1398,7 @@ class _DirectThreadTileState extends State<_DirectThreadTile> {
         child: InkWell(
           key: Key('chat-thread-${peer.uid}'),
           onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
           borderRadius: BorderRadius.circular(18),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -1159,20 +1450,33 @@ class _DirectThreadTileState extends State<_DirectThreadTile> {
                       Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              subtitleText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: hasUnread
-                                    ? const Color(0xFFE6E9F8)
-                                    : PremiumTheme.mutedText,
-                                fontSize: 13,
-                                fontWeight: hasUnread
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                              ),
-                            ),
+                            child: widget.isPeerTyping
+                                ? Text(
+                                    'yazıyor...',
+                                    key: Key('home-thread-typing-${peer.uid}'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: PremiumTheme.cyan,
+                                      fontSize: 13,
+                                      fontStyle: FontStyle.italic,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  )
+                                : Text(
+                                    subtitleText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: hasUnread
+                                          ? const Color(0xFFE6E9F8)
+                                          : PremiumTheme.mutedText,
+                                      fontSize: 13,
+                                      fontWeight: hasUnread
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                    ),
+                                  ),
                           ),
                           if (hasUnread) ...[
                             const SizedBox(width: 8),
@@ -1361,6 +1665,9 @@ class _NavigationPanel extends StatelessWidget {
   const _NavigationPanel({
     required this.profile,
     required this.servers,
+    required this.serversLoading,
+    required this.serversError,
+    required this.onRetryServersPressed,
     required this.isLoading,
     required this.hasError,
     required this.version,
@@ -1376,6 +1683,9 @@ class _NavigationPanel extends StatelessWidget {
 
   final ProfileRecord? profile;
   final List<ServerRecord> servers;
+  final bool serversLoading;
+  final String? serversError;
+  final VoidCallback onRetryServersPressed;
   final bool isLoading;
   final bool hasError;
   final String version;
@@ -1410,13 +1720,41 @@ class _NavigationPanel extends StatelessWidget {
                   const SizedBox(height: 24),
                   const _PanelHeading('SUNUCULAR VE GRUPLAR'),
                   const SizedBox(height: 10),
-                  if (servers.isEmpty)
+                  if (serversError != null && servers.isEmpty)
+                    Expanded(
+                      child: _ServersErrorState(
+                        message: serversError!,
+                        onRetry: onRetryServersPressed,
+                      ),
+                    )
+                  else if (serversLoading && servers.isEmpty)
+                    const Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: SizedBox.square(
+                            dimension: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (servers.isEmpty)
                     const Expanded(child: _EmptyServersState())
                   else
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (serversError != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: _ServersErrorState(
+                                message: serversError!,
+                                compact: true,
+                                onRetry: onRetryServersPressed,
+                              ),
+                            ),
                           for (final server in servers)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 8),
@@ -1653,6 +1991,71 @@ class _EmptyServersState extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    ),
+  );
+}
+
+class _ServersErrorState extends StatelessWidget {
+  const _ServersErrorState({
+    required this.message,
+    required this.onRetry,
+    this.compact = false,
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.symmetric(
+      vertical: compact ? 6 : 18,
+      horizontal: compact ? 0 : 8,
+    ),
+    child: Center(
+      child: DecoratedBox(
+        key: const Key('drawer-servers-error'),
+        decoration: BoxDecoration(
+          color: const Color(0x385A162D),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0x66FF718A)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.error_outline_rounded,
+                size: 22,
+                color: Color(0xFFFF718A),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Color(0xFFFFE4EA),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                key: const Key('drawer-servers-retry-button'),
+                onPressed: onRetry,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: PremiumTheme.cyan,
+                  side: const BorderSide(color: Color(0x6655E6E0)),
+                ),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Tekrar dene'),
+              ),
+            ],
+          ),
+        ),
       ),
     ),
   );

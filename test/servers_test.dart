@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:uygulama_projesi/core/theme/premium_theme.dart';
@@ -353,6 +354,149 @@ void main() {
       await voiceController.leaveRoom();
       await tester.pumpAndSettle();
     });
+
+    testWidgets('phone drawer Ana Sayfa closes drawer and pops back to Home route', (
+      tester,
+    ) async {
+      final repo = _FakeServerRepository();
+      addTearDown(repo.dispose);
+
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PremiumTheme.darkTheme,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ServerWorkspacePage(
+                        currentUid: 'alice',
+                        initialServer: repo.server,
+                        serverRepository: repo,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Sunucuyu aç'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Sunucuyu aç'));
+      await tester.pumpAndSettle();
+      expect(find.text('Gece Takımı'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('server-menu-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('server-sidebar-home-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sunucuyu aç'), findsOneWidget);
+      expect(find.text('Gece Takımı'), findsNothing);
+    });
+
+    testWidgets('owner can delete server from settings, Shift+Enter inserts newline, Enter sends with focus retained, links & soft-delete render', (
+      tester,
+    ) async {
+      final fixedNow = DateTime(2026, 5, 10, 14, 30);
+      final repo = _FakeServerRepository(
+        messages: [
+          ServerChannelMessageRecord(
+            id: 'm-link',
+            senderUid: 'alice',
+            text: 'Site: https://enano.app adresini açın',
+            createdAt: fixedNow.subtract(const Duration(minutes: 4)),
+          ),
+          ServerChannelMessageRecord(
+            id: 'm-del',
+            senderUid: 'mert',
+            text: 'Bu mesaj silindi',
+            isDeleted: true,
+            deletedAt: fixedNow.subtract(const Duration(minutes: 2)),
+            expiresAt: fixedNow.add(const Duration(minutes: 58)),
+            createdAt: fixedNow.subtract(const Duration(minutes: 5)),
+          ),
+        ],
+      );
+      addTearDown(repo.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PremiumTheme.darkTheme,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ServerWorkspacePage(
+                        currentUid: 'alice',
+                        initialServer: repo.server,
+                        serverRepository: repo,
+                        nowProvider: () => fixedNow,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Ana Sayfa'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Ana Sayfa'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('server-msg-deleted-m-del')), findsOneWidget);
+      expect(find.text('Bu mesaj silindi'), findsOneWidget);
+      expect(find.textContaining('https://enano.app'), findsOneWidget);
+
+      // Physical keyboard Shift+Enter inserts newline; Enter sends and keeps focus.
+      await tester.tap(find.byKey(const Key('server-message-input')));
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const Key('server-message-input')),
+        'Satır 1',
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(repo.sentChannelTexts, isEmpty);
+
+      await tester.enterText(
+        find.byKey(const Key('server-message-input')),
+        'Enter kanal mesajı',
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(repo.sentChannelTexts, contains('Enter kanal mesajı'));
+      final textField = tester.widget<TextField>(
+        find.byKey(const Key('server-message-input')),
+      );
+      expect(textField.focusNode?.hasFocus, isTrue);
+
+      // Owner opens ServerSettingsSheet -> deletes server -> pops to Ana Sayfa.
+      await tester.tap(find.byKey(const Key('server-settings-button')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('server-delete-button')));
+      await tester.tap(find.byKey(const Key('server-delete-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('server-delete-confirm-button')));
+      await tester.pumpAndSettle();
+
+      expect(repo.deletedServerIds, contains('srv-1'));
+      expect(find.text('Ana Sayfa'), findsOneWidget);
+    });
   });
 }
 
@@ -367,6 +511,8 @@ class _FakeServerRepository implements ServerDataSource {
 
   final List<String> _createdIds;
   final List<ServerChannelMessageRecord> _messages;
+  final List<String> sentChannelTexts = <String>[];
+  final List<String> deletedServerIds = <String>[];
   final _messagesController =
       StreamController<List<ServerChannelMessageRecord>>.broadcast();
 
@@ -540,7 +686,9 @@ class _FakeServerRepository implements ServerDataSource {
     int retentionSeconds = 0,
     String? imageUrl,
     DateTime? imageExpiresAt,
-  }) async {}
+  }) async {
+    sentChannelTexts.add(text);
+  }
 
   @override
   Future<void> editChannelMessage({
@@ -664,6 +812,14 @@ class _FakeServerRepository implements ServerDataSource {
     required List<ServerMemberRecord> members,
     required List<ServerRoleRecord> roles,
   }) async => false;
+
+  @override
+  Future<void> deleteServer({
+    required ServerRecord server,
+    required String ownerUid,
+  }) async {
+    deletedServerIds.add(server.id);
+  }
 }
 
 class _FakeServerVoicePermissions implements CallPermissionService {

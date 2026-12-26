@@ -1608,6 +1608,189 @@ test('DM, channel messages, and publicProfiles validate Cloudinary URLs and 24h 
   }));
 });
 
+test('server owner can delete server with members/voiceSignals while non-owner cannot', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  await seedServer('srv-del');
+  await seed([
+    ['serverQuota/alice', { uid: 'alice', createdServerIds: ['srv-del'], updatedAt: timestamp }],
+    ['servers/srv-del/voiceSignals/sig-1', {
+      fromUid: 'bob',
+      toUid: 'alice',
+      channelId: 'general',
+      type: 'offer',
+      createdAt: timestamp,
+    }],
+  ]);
+
+  await assertFails(deleteDoc(doc(bobDb, 'servers', 'srv-del')));
+  await assertFails(deleteDoc(doc(bobDb, 'servers', 'srv-del', 'voiceSignals', 'sig-1')));
+
+  await assertSucceeds(deleteDoc(doc(aliceDb, 'servers', 'srv-del', 'voiceSignals', 'sig-1')));
+  const finalBatch = writeBatch(aliceDb);
+  finalBatch.delete(doc(aliceDb, 'servers', 'srv-del', 'members', 'alice'));
+  finalBatch.delete(doc(aliceDb, 'servers', 'srv-del'));
+  finalBatch.set(doc(aliceDb, 'serverQuota', 'alice'), {
+    uid: 'alice',
+    createdServerIds: [],
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(finalBatch.commit());
+});
+
+test('DM hiddenAt per-user hide and DM/server soft-delete 1h expiry rules enforce authorship and timestamps', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const oneHourLater = new Date(Date.now() + 60 * 60 * 1000);
+  const tenHoursLater = new Date(Date.now() + 10 * 60 * 60 * 1000);
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'friendships', 'alice', 'relationships', 'bob'), {
+      memberUids: ['alice', 'bob'],
+      requesterUid: 'alice',
+      receiverUid: 'bob',
+      status: 'accepted',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'directConversations', 'alice', 'threads', 'bob'), {
+      memberUids: ['alice', 'bob'],
+      lastMessageText: 'Selam',
+      lastMessageSenderUid: 'bob',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    await setDoc(doc(adminDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'm1'), {
+      senderUid: 'alice',
+      text: 'Gizli metin',
+      pinned: false,
+      createdAt: timestamp,
+    });
+  });
+  await seedServer('srv-soft');
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'servers', 'srv-soft', 'channels', 'general', 'messages', 'cm1'), {
+      senderUid: 'bob',
+      text: 'Kanal mesajı',
+      pinned: false,
+      createdAt: timestamp,
+    });
+  });
+
+  // Self hiddenAt update allowed; forging other user's hiddenAt denied.
+  await assertFails(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob'), {
+    'hiddenAt.bob': serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob'), {
+    'hiddenAt.alice': serverTimestamp(),
+  }));
+
+  // Non-author cannot soft-delete; >2h expiry or wrong placeholder denied; valid 1h soft-delete succeeds.
+  await assertFails(updateDoc(doc(bobDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'm1'), {
+    text: 'Bu mesaj silindi',
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    expiresAt: oneHourLater,
+    pinned: false,
+    imageUrl: null,
+    imageExpiresAt: null,
+  }));
+  await assertFails(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'm1'), {
+    text: 'Bu mesaj silindi',
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    expiresAt: tenHoursLater,
+    pinned: false,
+    imageUrl: null,
+    imageExpiresAt: null,
+  }));
+  await assertSucceeds(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'm1'), {
+    text: 'Bu mesaj silindi',
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    expiresAt: oneHourLater,
+    pinned: false,
+    imageUrl: null,
+    imageExpiresAt: null,
+  }));
+  // Already soft-deleted message cannot be edited or pinned.
+  await assertFails(updateDoc(doc(aliceDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'm1'), {
+    text: 'Geri getir',
+    editedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(bobDb, 'directConversations', 'alice', 'threads', 'bob', 'messages', 'm1'), {
+    pinned: true,
+  }));
+
+  // Server message soft-delete works for author and blocks non-author / further edits.
+  await assertFails(updateDoc(doc(aliceDb, 'servers', 'srv-soft', 'channels', 'general', 'messages', 'cm1'), {
+    text: 'Bu mesaj silindi',
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    expiresAt: oneHourLater,
+    pinned: false,
+    imageUrl: null,
+    imageExpiresAt: null,
+  }));
+  await assertSucceeds(updateDoc(doc(bobDb, 'servers', 'srv-soft', 'channels', 'general', 'messages', 'cm1'), {
+    text: 'Bu mesaj silindi',
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    expiresAt: oneHourLater,
+    pinned: false,
+    imageUrl: null,
+    imageExpiresAt: null,
+  }));
+  await assertFails(updateDoc(doc(bobDb, 'servers', 'srv-soft', 'channels', 'general', 'messages', 'cm1'), {
+    text: 'Düzenleme',
+    editedAt: serverTimestamp(),
+  }));
+});
+
+test('accepted calls allow bidirectional WebRTC renegotiation offer/answer without spoofing peer UID', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'calls', 'call-reneg'), {
+      memberUids: ['alice', 'bob'],
+      callerUid: 'alice',
+      calleeUid: 'bob',
+      callType: 'audio',
+      status: 'accepted',
+      offer: { type: 'offer', sdp: 'v=0\r\ninit-offer' },
+      offerSeq: 1,
+      offerByUid: 'alice',
+      answer: { type: 'answer', sdp: 'v=0\r\ninit-answer' },
+      answerSeq: 1,
+      answerByUid: 'bob',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+  });
+
+  // Callee (bob) can send renegotiation offer (e.g., turning on camera/screen share) & caller answers.
+  await assertFails(updateDoc(doc(bobDb, 'calls', 'call-reneg'), {
+    offer: { type: 'offer', sdp: 'v=0\r\nspoof' },
+    offerSeq: 2,
+    offerByUid: 'alice',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(bobDb, 'calls', 'call-reneg'), {
+    offer: { type: 'offer', sdp: 'v=0\r\nbob-screen-offer' },
+    offerSeq: 2,
+    offerByUid: 'bob',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(aliceDb, 'calls', 'call-reneg'), {
+    answer: { type: 'answer', sdp: 'v=0\r\nalice-screen-answer' },
+    answerSeq: 2,
+    answerByUid: 'alice',
+    updatedAt: serverTimestamp(),
+  }));
+});
+
 test('unmatched paths remain denied for verified clients', async () => {
   const database = verified('alice').firestore();
   await assertFails(getDoc(doc(database, 'unmodeledCollection', 'record')));

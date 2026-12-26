@@ -311,8 +311,38 @@ class ChatRepository implements ChatDataSource {
     required String messageId,
   }) async {
     try {
-      await _messagesCol(currentUid, peerUid).doc(messageId).delete();
+      final expiresAt = DateTime.now().toUtc().add(
+        ChatFormatting.deletedMessageLifetime,
+      );
+      await _messagesCol(currentUid, peerUid).doc(messageId).update(
+        <String, Object?>{
+          'text': ChatFormatting.deletedMessageText,
+          'isDeleted': true,
+          'deletedAt': FieldValue.serverTimestamp(),
+          'expiresAt': Timestamp.fromDate(expiresAt),
+          'imageUrl': null,
+          'imageExpiresAt': null,
+          'pinned': false,
+        },
+      );
     } on FirebaseException catch (error) {
+      throw ChatOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> hideThread({
+    required String currentUid,
+    required String peerUid,
+  }) async {
+    try {
+      await _threadDoc(currentUid, peerUid).update(<String, Object?>{
+        'hiddenAt.$currentUid': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      if (error.code == 'not-found') {
+        return;
+      }
       throw ChatOperationException(_friendlyError(error), code: error.code);
     }
   }

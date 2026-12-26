@@ -126,7 +126,11 @@ class CallRecord {
     required this.callType,
     required this.status,
     this.offer,
+    this.offerSeq = 0,
+    this.offerByUid,
     this.answer,
+    this.answerSeq = 0,
+    this.answerByUid,
     this.createdAt,
     this.updatedAt,
     this.endedAt,
@@ -139,7 +143,11 @@ class CallRecord {
   final CallType callType;
   final CallStatus status;
   final CallSessionDescription? offer;
+  final int offerSeq;
+  final String? offerByUid;
   final CallSessionDescription? answer;
+  final int answerSeq;
+  final String? answerByUid;
   final DateTime? createdAt;
   final DateTime? updatedAt;
   final DateTime? endedAt;
@@ -168,6 +176,12 @@ class CallRecord {
     if (callerUid is! String || calleeUid is! String || status == null) {
       return null;
     }
+    final parsedOffer = CallSessionDescription.fromMap(data['offer']);
+    final parsedAnswer = CallSessionDescription.fromMap(data['answer']);
+    final rawOfferSeq = data['offerSeq'];
+    final rawAnswerSeq = data['answerSeq'];
+    final rawOfferBy = data['offerByUid'];
+    final rawAnswerBy = data['answerByUid'];
     return CallRecord(
       id: snapshot.id,
       memberUids: members,
@@ -175,8 +189,18 @@ class CallRecord {
       calleeUid: calleeUid,
       callType: CallType.fromWire(data['callType']),
       status: status,
-      offer: CallSessionDescription.fromMap(data['offer']),
-      answer: CallSessionDescription.fromMap(data['answer']),
+      offer: parsedOffer,
+      offerSeq: rawOfferSeq is int ? rawOfferSeq : (parsedOffer != null ? 1 : 0),
+      offerByUid: rawOfferBy is String
+          ? rawOfferBy
+          : (parsedOffer != null ? callerUid : null),
+      answer: parsedAnswer,
+      answerSeq: rawAnswerSeq is int
+          ? rawAnswerSeq
+          : (parsedAnswer != null ? 1 : 0),
+      answerByUid: rawAnswerBy is String
+          ? rawAnswerBy
+          : (parsedAnswer != null ? calleeUid : null),
       createdAt: _toDate(data['createdAt']),
       updatedAt: _toDate(data['updatedAt']),
       endedAt: _toDate(data['endedAt']),
@@ -285,6 +309,20 @@ abstract interface class CallSignalingDataSource {
     required CallSessionDescription offer,
   });
 
+  Future<void> updateRenegotiationOffer({
+    required String callId,
+    required CallSessionDescription offer,
+    required int offerSeq,
+    required String offerByUid,
+  });
+
+  Future<void> updateRenegotiationAnswer({
+    required String callId,
+    required CallSessionDescription answer,
+    required int answerSeq,
+    required String answerByUid,
+  });
+
   Future<void> addIceCandidate({
     required String callId,
     required List<String> memberUids,
@@ -309,6 +347,7 @@ abstract interface class CallMediaEngine {
   ValueChanged<CallIceCandidateData>? onLocalIceCandidate;
   ValueChanged<CallConnectionQuality>? onConnectionQualityChanged;
   VoidCallback? onConnected;
+  VoidCallback? onLocalMediaChanged;
   VoidCallback? onRemoteMediaChanged;
   VoidCallback? onDisconnected;
 

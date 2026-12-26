@@ -63,6 +63,7 @@ class _ChatPageState extends State<ChatPage> {
   late final MediaUploadDataSource _mediaService;
   late final PhotoQuotaDataSource _photoQuotaRepository;
   final TextEditingController _inputController = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
 
   StreamSubscription<List<ChatMessageRecord>>? _messagesSub;
@@ -111,6 +112,7 @@ class _ChatPageState extends State<ChatPage> {
     _photoQuotaRepository =
         widget.photoQuotaRepository ??
         PhotoQuotaRepository(nowProvider: widget.nowProvider);
+    _inputFocusNode.onKeyEvent = _handleComposerKeyEvent;
     _scrollController.addListener(_handleScroll);
     _inputController.addListener(_handleInputChanged);
     unawaited(_bootstrap());
@@ -137,6 +139,7 @@ class _ChatPageState extends State<ChatPage> {
     _typingSub?.cancel();
     _threadReadSub?.cancel();
     _threadDocSub?.cancel();
+    _inputFocusNode.dispose();
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -515,6 +518,7 @@ class _ChatPageState extends State<ChatPage> {
         _editingMessage = null;
         _isSending = false;
       });
+      _keepInputFocus();
     } on ChatOperationException catch (error) {
       if (!mounted) {
         return;
@@ -532,6 +536,48 @@ class _ChatPageState extends State<ChatPage> {
         _sendError = 'Mesaj gönderilemedi. Lütfen tekrar deneyin.';
       });
     }
+  }
+
+  KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final value = _inputController.value;
+      final selection = value.selection;
+      final start = selection.isValid ? selection.start : value.text.length;
+      final end = selection.isValid ? selection.end : value.text.length;
+      final safeStart = math.max(0, math.min(start, value.text.length));
+      final safeEnd = math.max(safeStart, math.min(end, value.text.length));
+      final updated = value.text.replaceRange(safeStart, safeEnd, '\n');
+      _inputController.value = TextEditingValue(
+        text: updated,
+        selection: TextSelection.collapsed(offset: safeStart + 1),
+      );
+      return KeyEventResult.handled;
+    }
+    if (!_isInitializing && _initError == null) {
+      unawaited(_submit());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _keepInputFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _isInitializing || _initError != null) {
+        return;
+      }
+      if (!_inputFocusNode.hasFocus) {
+        _inputFocusNode.requestFocus();
+      }
+    });
   }
 
   Future<void> _togglePin(ChatMessageRecord? message) async {
@@ -727,6 +773,9 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _showMessageActions(ChatMessageRecord message) {
+    if (message.isDeleted) {
+      return;
+    }
     final isMine = message.senderUid == widget.currentUid;
     final isPinned = _thread?.pinnedMessageId == message.id;
     unawaited(
@@ -802,6 +851,7 @@ class _ChatPageState extends State<ChatPage> {
                           offset: message.text.length,
                         ),
                       );
+                      _keepInputFocus();
                     },
                   ),
                 ListTile(
@@ -1575,6 +1625,7 @@ class _ChatPageState extends State<ChatPage> {
                     child: TextField(
                       key: const Key('chat-message-input'),
                       controller: _inputController,
+                      focusNode: _inputFocusNode,
                       enabled: !disabled,
                       minLines: 1,
                       maxLines: 4,

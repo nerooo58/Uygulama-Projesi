@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uygulama_projesi/features/calls/call_controller.dart';
 import 'package:uygulama_projesi/features/calls/call_model.dart';
@@ -526,6 +527,77 @@ void main() {
     expect(chatRepo.lastPinnedMessageId, 'active-dm');
     expect(find.byKey(const Key('chat-pinned-banner')), findsOneWidget);
   });
+
+  testWidgets('ChatPage linkifies only http/https URLs, supports Shift+Enter/Enter with focus retained, and renders soft-deleted placeholder', (
+    tester,
+  ) async {
+    final baseNow = DateTime(2026, 6, 1, 12, 0);
+    final chatRepo = _FakeChatRepository(
+      initialMessages: [
+        ChatMessageRecord(
+          id: 'link-msg',
+          senderUid: 'alice',
+          text: 'Aç: https://enano.app ama javascript:alert(1) link değil',
+          createdAt: baseNow.subtract(const Duration(minutes: 3)),
+        ),
+        ChatMessageRecord(
+          id: 'del-msg',
+          senderUid: 'bob',
+          text: 'Bu mesaj silindi',
+          isDeleted: true,
+          deletedAt: baseNow.subtract(const Duration(minutes: 2)),
+          expiresAt: baseNow.add(const Duration(minutes: 58)),
+          createdAt: baseNow.subtract(const Duration(minutes: 4)),
+        ),
+      ],
+    );
+    final presenceRepo = _FakePresenceRepository();
+    addTearDown(chatRepo.dispose);
+    addTearDown(presenceRepo.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(
+          currentUid: 'alice',
+          peer: const ProfileRecord(uid: 'bob', displayName: 'Bob'),
+          chatRepository: chatRepo,
+          presenceRepository: presenceRepo,
+          nowProvider: () => baseNow,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('msg-deleted-del-msg')), findsOneWidget);
+    expect(find.text('Bu mesaj silindi'), findsOneWidget);
+    expect(find.textContaining('https://enano.app'), findsOneWidget);
+
+    // Long pressing deleted message does not open edit/pin/delete sheet.
+    await tester.longPress(find.byKey(const Key('msg-deleted-del-msg')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('message-action-edit')), findsNothing);
+    expect(find.byKey(const Key('message-action-delete')), findsNothing);
+
+    // Shift+Enter inserts newline without sending; Enter sends and preserves focus.
+    final inputFinder = find.byKey(const Key('chat-message-input'));
+    await tester.tap(inputFinder);
+    await tester.pump();
+    await tester.enterText(inputFinder, 'Merhaba');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(chatRepo.sentTexts, isEmpty);
+
+    await tester.enterText(inputFinder, 'Klavye Enter testi');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(chatRepo.sentTexts, contains('Klavye Enter testi'));
+    final field = tester.widget<TextField>(inputFinder);
+    expect(field.focusNode?.hasFocus, isTrue);
+  });
 }
 
 class _FakePresenceRepository implements PresenceDataSource {
@@ -654,6 +726,12 @@ class _FakeChatRepository implements ChatDataSource {
     required String currentUid,
     required String peerUid,
     required String messageId,
+  }) async {}
+
+  @override
+  Future<void> hideThread({
+    required String currentUid,
+    required String peerUid,
   }) async {}
 
   @override
@@ -838,6 +916,22 @@ class _ChatTestCallSignaling implements CallSignalingDataSource {
   }) async {}
 
   @override
+  Future<void> updateRenegotiationOffer({
+    required String callId,
+    required CallSessionDescription offer,
+    required int offerSeq,
+    required String offerByUid,
+  }) async {}
+
+  @override
+  Future<void> updateRenegotiationAnswer({
+    required String callId,
+    required CallSessionDescription answer,
+    required int answerSeq,
+    required String answerByUid,
+  }) async {}
+
+  @override
   Future<void> addIceCandidate({
     required String callId,
     required List<String> memberUids,
@@ -873,6 +967,9 @@ class _ChatTestCallEngine implements CallMediaEngine {
 
   @override
   VoidCallback? onConnected;
+
+  @override
+  VoidCallback? onLocalMediaChanged;
 
   @override
   VoidCallback? onRemoteMediaChanged;

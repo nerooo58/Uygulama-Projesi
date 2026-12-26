@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../core/media/chat_photo_attachment.dart';
 import '../../core/theme/premium_theme.dart';
 import '../chat/chat_model.dart';
+import '../chat/linkified_message_text.dart';
 import '../profile/profile_image.dart';
 import '../profile/profile_model.dart';
 import '../voice/voice_room_model.dart';
@@ -389,25 +390,51 @@ class ServerChannelMessageBubble extends StatelessWidget {
             isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (message.hasImage) ...[
-            ChatPhotoAttachment(
-              messageId: message.id,
-              imageUrl: message.imageUrl!,
-              isExpired: message.isImageExpiredAt(effectiveNow),
-              caption: message.text,
-              maxWidth: photoMaxWidth,
-            ),
-            if (hasCaption) const SizedBox(height: 6),
-          ],
-          if (hasCaption || !message.hasImage)
-            Text(
-              message.text,
-              style: const TextStyle(
-                color: Color(0xFFF5F7FF),
-                fontSize: 14.5,
-                height: 1.35,
+          if (message.isDeleted)
+            Row(
+              key: Key('server-msg-deleted-${message.id}'),
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(
+                  Icons.block_rounded,
+                  size: 14.5,
+                  color: Color(0x99B3BBD4),
+                ),
+                SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    ChatFormatting.deletedMessageText,
+                    style: TextStyle(
+                      color: Color(0xC2CBD2EA),
+                      fontSize: 13.8,
+                      fontStyle: FontStyle.italic,
+                      height: 1.32,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            if (message.hasImage) ...[
+              ChatPhotoAttachment(
+                messageId: message.id,
+                imageUrl: message.imageUrl!,
+                isExpired: message.isImageExpiredAt(effectiveNow),
+                caption: message.text,
+                maxWidth: photoMaxWidth,
               ),
-            ),
+              if (hasCaption) const SizedBox(height: 6),
+            ],
+            if (hasCaption || !message.hasImage)
+              LinkifiedMessageText(
+                text: message.text,
+                style: const TextStyle(
+                  color: Color(0xFFF5F7FF),
+                  fontSize: 14.5,
+                  height: 1.35,
+                ),
+              ),
+          ],
           if (timeLabel.isNotEmpty || message.isEdited || message.pinned) ...[
             const SizedBox(height: 4),
             Row(

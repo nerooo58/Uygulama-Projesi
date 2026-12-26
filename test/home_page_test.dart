@@ -329,6 +329,141 @@ void main() {
     expect(find.text('ENANO'), findsOneWidget);
     expect(find.text('Henüz sunucu veya grup yok'), findsOneWidget);
   });
+
+  testWidgets('drawer displays server query error code with retry button and recovers when retried', (
+    tester,
+  ) async {
+    final repository = _FakeProfileDataSource();
+    final serverRepo = _FakeServerDataSource(
+      failNextUserServersError: const ServerOperationException(
+        'Sunucu listesi sorgusu için gerekli Firestore dizini henüz hazır değil.',
+        code: 'failed-precondition',
+      ),
+      servers: const [
+        ServerRecord(
+          id: 'srv-alpha',
+          ownerUid: 'user-1',
+          name: 'Alpha Sunucusu',
+          iconKey: 'controller',
+          colorKey: 'cyan',
+          memberCount: 2,
+        ),
+      ],
+    );
+    addTearDown(repository.dispose);
+    addTearDown(serverRepo.dispose);
+
+    await tester.pumpWidget(
+      buildHome(
+        repository: repository,
+        serverRepository: serverRepo,
+        onSignOut: () async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('home-menu-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('drawer-servers-error')), findsOneWidget);
+    expect(find.textContaining('Kod: failed-precondition'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('drawer-servers-retry-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('drawer-servers-error')), findsNothing);
+    expect(find.text('Alpha Sunucusu'), findsOneWidget);
+  });
+
+  testWidgets('DM list supports per-user Sohbeti benden sil, restores on new message, and shows live yazıyor... indicator', (
+    tester,
+  ) async {
+    final now = DateTime(2026, 6, 1, 12, 0, 0);
+    final repository = _FakeProfileDataSource();
+    final chatRepo = _FakeChatDataSource(
+      threads: [
+        ChatThreadPreview(
+          thread: ChatThreadRecord(
+            path: 'directConversations/bob/threads/user-1',
+            firstUid: 'bob',
+            secondUid: 'user-1',
+            memberUids: const ['bob', 'user-1'],
+            createdByUid: 'bob',
+            lastMessageText: 'Son mesaj burada',
+            lastMessageSenderUid: 'bob',
+            lastMessageAt: now.subtract(const Duration(minutes: 2)),
+          ),
+          peer: const ProfileRecord(
+            uid: 'bob',
+            displayName: 'Bob',
+            username: 'bob_dev',
+          ),
+        ),
+      ],
+    );
+    addTearDown(repository.dispose);
+    addTearDown(chatRepo.dispose);
+
+    await tester.pumpWidget(
+      buildHome(
+        repository: repository,
+        chatRepository: chatRepo,
+        nowProvider: () => now,
+        onSignOut: () async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('chat-thread-bob')), findsOneWidget);
+    expect(find.text('Son mesaj burada'), findsOneWidget);
+
+    // Emit live typing for bob.
+    chatRepo.emitTyping(
+      'bob',
+      ChatTypingRecord(
+        isTyping: true,
+        updatedAt: now.subtract(const Duration(seconds: 1)),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('home-thread-typing-bob')), findsOneWidget);
+    expect(find.text('yazıyor...'), findsOneWidget);
+
+    // Long press -> Sohbeti benden sil confirmation hides thread locally.
+    await tester.longPress(find.byKey(const Key('chat-thread-bob')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hide-thread-dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('confirm-hide-thread-button')));
+    await tester.pumpAndSettle();
+
+    expect(chatRepo.hiddenPeerUids, contains('bob'));
+    expect(find.byKey(const Key('chat-thread-bob')), findsNothing);
+
+    // New message after hiddenAt makes the DM reappear.
+    chatRepo.emitThreads([
+      ChatThreadPreview(
+        thread: ChatThreadRecord(
+          path: 'directConversations/bob/threads/user-1',
+          firstUid: 'bob',
+          secondUid: 'user-1',
+          memberUids: const ['bob', 'user-1'],
+          createdByUid: 'bob',
+          lastMessageText: 'Yeni mesaj geldi',
+          lastMessageSenderUid: 'bob',
+          lastMessageAt: now.add(const Duration(seconds: 5)),
+          hiddenAt: <String, DateTime>{'user-1': now},
+        ),
+        peer: const ProfileRecord(
+          uid: 'bob',
+          displayName: 'Bob',
+          username: 'bob_dev',
+        ),
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('chat-thread-bob')), findsOneWidget);
+    expect(find.text('Yeni mesaj geldi'), findsOneWidget);
+  });
 }
 
 class _FakeProfileDataSource implements ProfileDataSource {
@@ -524,10 +659,40 @@ class _FakePresenceDataSource implements PresenceDataSource {
 
 class _FakeChatDataSource implements ChatDataSource {
   _FakeChatDataSource({List<ChatThreadPreview>? threads})
-    : _threads = threads ?? const <ChatThreadPreview>[];
+    : _threads = List<ChatThreadPreview>.of(
+        threads ?? const <ChatThreadPreview>[],
+      );
 
   final List<ChatThreadPreview> _threads;
+  final _threadsController =
+      StreamController<List<ChatThreadPreview>>.broadcast();
+  final Map<String, StreamController<ChatTypingRecord?>> _typingControllers =
+      <String, StreamController<ChatTypingRecord?>>{};
+  final List<String> hiddenPeerUids = <String>[];
   int clearCacheCalls = 0;
+
+  void emitThreads(List<ChatThreadPreview> next) {
+    _threads
+      ..clear()
+      ..addAll(next);
+    _threadsController.add(List<ChatThreadPreview>.unmodifiable(_threads));
+  }
+
+  void emitTyping(String peerUid, ChatTypingRecord? record) {
+    _typingControllers
+        .putIfAbsent(
+          peerUid,
+          () => StreamController<ChatTypingRecord?>.broadcast(),
+        )
+        .add(record);
+  }
+
+  Future<void> dispose() async {
+    await _threadsController.close();
+    for (final controller in _typingControllers.values) {
+      await controller.close();
+    }
+  }
 
   @override
   void clearCache() {
@@ -535,8 +700,10 @@ class _FakeChatDataSource implements ChatDataSource {
   }
 
   @override
-  Stream<List<ChatThreadPreview>> watchThreads(String uid) =>
-      Stream<List<ChatThreadPreview>>.value(_threads);
+  Stream<List<ChatThreadPreview>> watchThreads(String uid) async* {
+    yield List<ChatThreadPreview>.unmodifiable(_threads);
+    yield* _threadsController.stream;
+  }
 
   @override
   Future<void> verifyCanMessage({
@@ -597,6 +764,14 @@ class _FakeChatDataSource implements ChatDataSource {
   }) async {}
 
   @override
+  Future<void> hideThread({
+    required String currentUid,
+    required String peerUid,
+  }) async {
+    hiddenPeerUids.add(peerUid);
+  }
+
+  @override
   Future<void> markThreadRead({
     required String currentUid,
     required String peerUid,
@@ -627,7 +802,12 @@ class _FakeChatDataSource implements ChatDataSource {
   Stream<ChatTypingRecord?> watchTyping({
     required String currentUid,
     required String peerUid,
-  }) => Stream<ChatTypingRecord?>.value(null);
+  }) => _typingControllers
+      .putIfAbsent(
+        peerUid,
+        () => StreamController<ChatTypingRecord?>.broadcast(),
+      )
+      .stream;
 
   @override
   Future<void> setTyping({
@@ -638,12 +818,28 @@ class _FakeChatDataSource implements ChatDataSource {
 }
 
 class _FakeServerDataSource implements ServerDataSource {
+  _FakeServerDataSource({
+    this.failNextUserServersError,
+    List<ServerRecord>? servers,
+  }) : _servers = servers ?? const <ServerRecord>[];
+
+  Object? failNextUserServersError;
+  final List<ServerRecord> _servers;
+
+  Future<void> dispose() async {}
+
   @override
   void clearCache() {}
 
   @override
-  Stream<List<ServerRecord>> watchUserServers(String uid) =>
-      Stream<List<ServerRecord>>.value(const <ServerRecord>[]);
+  Stream<List<ServerRecord>> watchUserServers(String uid) {
+    final err = failNextUserServersError;
+    if (err != null) {
+      failNextUserServersError = null;
+      return Stream<List<ServerRecord>>.error(err);
+    }
+    return Stream<List<ServerRecord>>.value(_servers);
+  }
 
   @override
   Stream<ServerRecord?> watchServer(String serverId) =>
@@ -883,4 +1079,10 @@ class _FakeServerDataSource implements ServerDataSource {
     required List<ServerMemberRecord> members,
     required List<ServerRoleRecord> roles,
   }) async => false;
+
+  @override
+  Future<void> deleteServer({
+    required ServerRecord server,
+    required String ownerUid,
+  }) async {}
 }

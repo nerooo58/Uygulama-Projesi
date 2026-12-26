@@ -1,7 +1,12 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uygulama_projesi/core/media/media_upload_service.dart';
 import 'package:uygulama_projesi/core/theme/premium_theme.dart';
 import 'package:uygulama_projesi/features/profile/profile_image.dart';
+import 'package:uygulama_projesi/features/profile/profile_image_crop_page.dart';
 import 'package:uygulama_projesi/features/profile/profile_model.dart';
 import 'package:uygulama_projesi/features/profile/profile_pages.dart';
 
@@ -212,6 +217,87 @@ void main() {
     expect(find.byIcon(Icons.add_a_photo), findsNothing);
     expect(find.byIcon(Icons.add_a_photo_outlined), findsNothing);
   });
+
+  testWidgets('uploading avatar and banner opens ProfileImageCropPage, uploads PNG under 5MB, and recovers cleanly if cancelled', (
+    tester,
+  ) async {
+    final repository = _FakeProfileDataSource();
+    final media = _FakeMediaUploadDataSource(
+      pickedPhoto: PickedPhotoData(
+        bytes: _tinyValidPngBytes,
+        filename: 'source.png',
+        extension: 'png',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProfileEditPage(
+          uid: 'test-user',
+          repository: repository,
+          mediaService: media,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tap avatar upload -> opens ProfileImageCropPage -> cancel resets loading state.
+    final avatarBtn = find.byKey(const Key('profile-upload-photo-button'));
+    await tester.ensureVisible(avatarBtn);
+    await tester.tap(avatarBtn);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileImageCropPage), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(media.uploadedPhotos, isEmpty);
+
+    // Tap banner upload -> confirms crop -> validates PNG & uploads to Cloudinary.
+    final bannerBtn = find.byKey(const Key('profile-upload-banner-button'));
+    await tester.ensureVisible(bannerBtn);
+    await tester.tap(bannerBtn);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileImageCropPage), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('profile-crop-confirm-button')));
+    await tester.pumpAndSettle();
+    expect(media.uploadedPhotos.length, 1);
+    expect(media.uploadedPhotos.single.extension, 'png');
+    expect(media.uploadedPhotos.single.bytes.length, lessThanOrEqualTo(5 * 1024 * 1024));
+  });
+}
+
+// Minimal 1x1 transparent PNG.
+final Uint8List _tinyValidPngBytes = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+);
+
+class _FakeMediaUploadDataSource implements MediaUploadDataSource {
+  _FakeMediaUploadDataSource({required this.pickedPhoto});
+
+  final PickedPhotoData pickedPhoto;
+  final List<PickedPhotoData> uploadedPhotos = <PickedPhotoData>[];
+
+  @override
+  bool get isConfigured => true;
+
+  @override
+  Future<PickedPhotoData?> pickPhoto(PhotoPickSource source) async => pickedPhoto;
+
+  @override
+  Future<String> uploadPhoto({
+    required PickedPhotoData photo,
+    required String folder,
+  }) async {
+    uploadedPhotos.add(photo);
+    return 'https://res.cloudinary.com/demo/image/upload/v1/$folder/${photo.filename}';
+  }
+
+  @override
+  Future<String?> pickAndUploadPhoto({
+    required PhotoPickSource source,
+    required String folder,
+  }) async => uploadPhoto(photo: pickedPhoto, folder: folder);
 }
 
 class _FakeProfileDataSource implements ProfileDataSource {

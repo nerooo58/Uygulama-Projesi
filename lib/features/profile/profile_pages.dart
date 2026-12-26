@@ -18,6 +18,7 @@ import '../friends/friends_repository.dart';
 import '../update/update_gate_page.dart';
 import 'app_settings_store.dart';
 import 'profile_image.dart';
+import 'profile_image_crop_page.dart';
 import 'profile_model.dart';
 import 'profile_repository.dart';
 import 'report_user_sheet.dart';
@@ -360,11 +361,21 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     });
 
     try {
-      final url = await _mediaService.pickAndUploadPhoto(
-        source: PhotoPickSource.gallery,
+      final picked = await _mediaService.pickPhoto(PhotoPickSource.gallery);
+      if (!mounted || picked == null) return;
+      final cropped = await Navigator.of(context).push<PickedPhotoData>(
+        MaterialPageRoute<PickedPhotoData>(
+          builder: (_) =>
+              ProfileImageCropPage(photo: picked, isBanner: isBanner),
+        ),
+      );
+      if (!mounted || cropped == null) return;
+      MediaUploadService.validatePhoto(cropped);
+      final url = await _mediaService.uploadPhoto(
+        photo: cropped,
         folder: CloudinaryConfig.profileFolder,
       );
-      if (!mounted || url == null) return;
+      if (!mounted) return;
       setState(() {
         if (isBanner) {
           _bannerUrl = url;

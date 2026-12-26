@@ -7,6 +7,7 @@ import '../../core/theme/premium_theme.dart';
 import '../profile/profile_image.dart';
 import '../profile/profile_model.dart';
 import 'chat_model.dart';
+import 'linkified_message_text.dart';
 import 'presence_model.dart';
 
 /// Lightweight ambient chat backdrop with top-right purple and bottom-left cyan blooms.
@@ -404,25 +405,51 @@ class MessageBubble extends StatelessWidget {
             : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (message.hasImage) ...[
-            ChatPhotoAttachment(
-              messageId: message.id,
-              imageUrl: message.imageUrl!,
-              isExpired: message.isImageExpiredAt(effectiveNow),
-              caption: message.text,
-              maxWidth: photoMaxWidth,
-            ),
-            if (hasCaption) const SizedBox(height: 7),
-          ],
-          if (hasCaption || !message.hasImage)
-            Text(
-              message.text,
-              style: const TextStyle(
-                color: Color(0xFFF5F7FF),
-                fontSize: 15,
-                height: 1.36,
+          if (message.isDeleted)
+            Row(
+              key: Key('msg-deleted-${message.id}'),
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(
+                  Icons.block_rounded,
+                  size: 15,
+                  color: Color(0x99B3BBD4),
+                ),
+                SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    ChatFormatting.deletedMessageText,
+                    style: TextStyle(
+                      color: Color(0xC2CBD2EA),
+                      fontSize: 14,
+                      fontStyle: FontStyle.italic,
+                      height: 1.32,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            if (message.hasImage) ...[
+              ChatPhotoAttachment(
+                messageId: message.id,
+                imageUrl: message.imageUrl!,
+                isExpired: message.isImageExpiredAt(effectiveNow),
+                caption: message.text,
+                maxWidth: photoMaxWidth,
               ),
-            ),
+              if (hasCaption) const SizedBox(height: 7),
+            ],
+            if (hasCaption || !message.hasImage)
+              LinkifiedMessageText(
+                text: message.text,
+                style: const TextStyle(
+                  color: Color(0xFFF5F7FF),
+                  fontSize: 15,
+                  height: 1.36,
+                ),
+              ),
+          ],
           if (timeLabel.isNotEmpty || message.isEdited || isMine) ...[
             const SizedBox(height: 5),
             Row(

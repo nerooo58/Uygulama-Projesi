@@ -57,6 +57,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _inputController = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode();
   late final ServerDataSource _repository;
   late final MediaUploadDataSource _mediaService;
   late final PhotoQuotaDataSource _photoQuotaRepository;
@@ -113,6 +114,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         widget.photoQuotaRepository ??
         PhotoQuotaRepository(nowProvider: widget.nowProvider);
     _voiceRepository = widget.voiceRepository;
+    _inputFocusNode.onKeyEvent = _handleComposerKeyEvent;
     _server = widget.initialServer;
     _activeChannelId = widget.initialChannelId;
     _subscribeWorkspace();
@@ -130,6 +132,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
       unawaited(sub.cancel());
     }
     _voiceChannelSubs.clear();
+    _inputFocusNode.dispose();
     _inputController.dispose();
     super.dispose();
   }
@@ -474,6 +477,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         _editingMessage = null;
         _isSending = false;
       });
+      _keepInputFocus();
     } on ServerOperationException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -486,6 +490,61 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         _isSending = false;
         _sendError = 'Mesaj gönderilemedi. Lütfen tekrar deneyin.';
       });
+    }
+  }
+
+  KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final value = _inputController.value;
+      final selection = value.selection;
+      final start = selection.isValid ? selection.start : value.text.length;
+      final end = selection.isValid ? selection.end : value.text.length;
+      final safeStart = math.max(0, math.min(start, value.text.length));
+      final safeEnd = math.max(safeStart, math.min(end, value.text.length));
+      final updated = value.text.replaceRange(safeStart, safeEnd, '\n');
+      _inputController.value = TextEditingValue(
+        text: updated,
+        selection: TextSelection.collapsed(offset: safeStart + 1),
+      );
+      return KeyEventResult.handled;
+    }
+    final channel = _activeChannel;
+    if (channel != null) {
+      unawaited(_submitMessage());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _keepInputFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _activeChannel == null) {
+        return;
+      }
+      if (!_inputFocusNode.hasFocus) {
+        _inputFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _goHome() {
+    final scaffoldState = _scaffoldKey.currentState;
+    if (scaffoldState != null && scaffoldState.isDrawerOpen) {
+      scaffoldState.closeDrawer();
+    }
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
     }
   }
 
@@ -540,6 +599,9 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
   }
 
   void _showMessageActions(ServerChannelMessageRecord message) {
+    if (message.isDeleted) {
+      return;
+    }
     final channel = _activeChannel;
     if (channel == null) return;
     final perms = _permissions;
@@ -626,6 +688,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
                           offset: message.text.length,
                         ),
                       );
+                      _keepInputFocus();
                     },
                   ),
                 ListTile(
@@ -672,9 +735,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
         permissions: _permissions,
         repository: _repository,
         reportRepository: widget.reportRepository,
-        onServerLeft: () {
-          if (mounted) Navigator.of(context).pop();
-        },
+        onServerLeft: _goHome,
       ),
     );
   }
@@ -799,7 +860,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
       currentProfile: myProfile,
       currentRole: myRole,
       isDocked: isTablet,
-      onHomePressed: () => Navigator.of(context).pop(),
+      onHomePressed: _goHome,
       onSelectChannel: _selectChannel,
       onCreateChannelPressed: _openCreateChannel,
       onEditChannelPressed: _openEditChannel,
@@ -1203,6 +1264,7 @@ class _ServerWorkspacePageState extends State<ServerWorkspacePage> {
                     child: TextField(
                       key: const Key('server-message-input'),
                       controller: _inputController,
+                      focusNode: _inputFocusNode,
                       enabled: !disabled,
                       minLines: 1,
                       maxLines: 4,

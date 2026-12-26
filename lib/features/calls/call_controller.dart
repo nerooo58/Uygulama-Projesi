@@ -58,6 +58,10 @@ class CallController extends ChangeNotifier {
   bool _hasRemoteVideo = false;
   bool _isBusy = false;
   bool _remoteAnswerApplied = false;
+  bool _renegotiating = false;
+  bool _renegotiationPending = false;
+  int _lastHandledOfferSeq = 0;
+  int _lastHandledAnswerSeq = 0;
   bool _disposed = false;
 
   CallConnectionQuality _connectionQuality = CallConnectionQuality.unknown;
@@ -99,7 +103,8 @@ class CallController extends ChangeNotifier {
           _phase == CallPhase.active) &&
       !_isMinimized;
 
-  Widget? buildLocalVideoView() => _engine?.buildLocalVideoView();
+  Widget? buildLocalVideoView({bool mirror = true}) =>
+      _engine?.buildLocalVideoView(mirror: mirror);
 
   Widget? buildRemoteVideoView() => _engine?.buildRemoteVideoView();
 
@@ -261,6 +266,10 @@ class CallController extends ChangeNotifier {
       _elapsed = Duration.zero;
       _connectedAt = null;
       _remoteAnswerApplied = false;
+      _renegotiating = false;
+      _renegotiationPending = false;
+      _lastHandledOfferSeq = 0;
+      _lastHandledAnswerSeq = 0;
       _appliedCandidateKeys.clear();
       _safeNotify();
 
@@ -278,6 +287,7 @@ class CallController extends ChangeNotifier {
       }
 
       _activeCall = callRecord;
+      _lastHandledOfferSeq = callRecord.offerSeq > 0 ? callRecord.offerSeq : 1;
       _subscribeCallDocument(callRecord.id);
       _subscribeRemoteCandidates(
         callId: callRecord.id,
@@ -361,6 +371,10 @@ class CallController extends ChangeNotifier {
       _isScreenSharing = false;
       _hasRemoteVideo = false;
       _connectionQuality = CallConnectionQuality.unknown;
+      _renegotiating = false;
+      _renegotiationPending = false;
+      _lastHandledOfferSeq = call.offerSeq > 0 ? call.offerSeq : 1;
+      _lastHandledAnswerSeq = call.answerSeq > 0 ? call.answerSeq : 1;
       _appliedCandidateKeys.clear();
       _safeNotify();
 
@@ -489,6 +503,7 @@ class CallController extends ChangeNotifier {
       _isCameraEnabled = enabled;
       _errorMessage = null;
       _safeNotify();
+      await _scheduleRenegotiation();
     } on CallOperationException catch (error) {
       _errorMessage = error.diagnosticMessage;
       _safeNotify();
@@ -513,9 +528,21 @@ class CallController extends ChangeNotifier {
       return;
     }
     if (_isScreenSharing) {
-      await engine.stopScreenShare();
-      _isScreenSharing = false;
-      _safeNotify();
+      try {
+        await engine.stopScreenShare();
+        _isScreenSharing = false;
+        _isCameraEnabled = engine.hasLocalVideo;
+        _errorMessage = null;
+        _safeNotify();
+        await _scheduleRenegotiation();
+      } on CallOperationException catch (error) {
+        _errorMessage = error.diagnosticMessage;
+        _safeNotify();
+      } catch (error) {
+        _errorMessage =
+            'Ekran paylaşımı durdurulamadı (Kod: ${error.runtimeType}).';
+        _safeNotify();
+      }
       return;
     }
     try {
@@ -523,6 +550,7 @@ class CallController extends ChangeNotifier {
       _isScreenSharing = true;
       _errorMessage = null;
       _safeNotify();
+      await _scheduleRenegotiation();
     } on CallOperationException catch (error) {
       _isScreenSharing = false;
       _errorMessage = error.diagnosticMessage;
@@ -532,6 +560,62 @@ class CallController extends ChangeNotifier {
       _errorMessage =
           'Ekran paylaşımı başlatılamadı (Kod: ${error.runtimeType}).';
       _safeNotify();
+    }
+  }
+
+  Future<void> _scheduleRenegotiation() async {
+    if (_disposed || _phase == CallPhase.idle) {
+      return;
+    }
+    if (_renegotiating) {
+      _renegotiationPending = true;
+      return;
+    }
+    _renegotiating = true;
+    try {
+      do {
+        _renegotiationPending = false;
+        final engine = _engine;
+        final call = _activeCall;
+        final uid = _currentUid;
+        if (_disposed ||
+            engine == null ||
+            call == null ||
+            uid == null ||
+            _phase == CallPhase.idle ||
+            call.status.isTerminal) {
+          break;
+        }
+        final offer = await engine.createOffer();
+        if (_disposed || _activeCall?.id != call.id) {
+          break;
+        }
+        if (call.status == CallStatus.ringing && call.callerUid == uid) {
+          await _resolvedSignaling.updateOffer(callId: call.id, offer: offer);
+        } else if (call.status == CallStatus.accepted) {
+          final nextSeq =
+              (_lastHandledOfferSeq > call.offerSeq
+                  ? _lastHandledOfferSeq
+                  : call.offerSeq) +
+              1;
+          _lastHandledOfferSeq = nextSeq;
+          await _resolvedSignaling.updateRenegotiationOffer(
+            callId: call.id,
+            offer: offer,
+            offerSeq: nextSeq,
+            offerByUid: uid,
+          );
+        }
+      } while (_renegotiationPending && !_disposed);
+    } on CallOperationException catch (error) {
+      _errorMessage = error.diagnosticMessage;
+      _safeNotify();
+    } catch (error) {
+      _errorMessage =
+          'Görüntü akışı karşı tarafa aktarılamadı (Kod: ${error.runtimeType}).';
+      _safeNotify();
+    } finally {
+      _renegotiating = false;
     }
   }
 
@@ -565,6 +649,12 @@ class CallController extends ChangeNotifier {
         return;
       }
       _markActiveIfNeeded();
+      _safeNotify();
+    };
+    engine.onLocalMediaChanged = () {
+      if (_disposed) {
+        return;
+      }
       _safeNotify();
     };
     engine.onRemoteMediaChanged = () {
@@ -606,6 +696,7 @@ class CallController extends ChangeNotifier {
               return;
             }
 
+            final uid = _currentUid;
             if (_phase == CallPhase.outgoing &&
                 record.status == CallStatus.accepted) {
               _ringTimeoutTimer?.cancel();
@@ -614,9 +705,49 @@ class CallController extends ChangeNotifier {
               final answer = record.answer;
               if (answer != null && !_remoteAnswerApplied) {
                 _remoteAnswerApplied = true;
+                final seq = record.answerSeq > 0 ? record.answerSeq : 1;
+                if (seq > _lastHandledAnswerSeq) {
+                  _lastHandledAnswerSeq = seq;
+                }
                 unawaited(_applyAnswerAndActivate(answer));
               }
               _safeNotify();
+              return;
+            }
+
+            if (uid != null &&
+                record.status == CallStatus.accepted &&
+                (_phase == CallPhase.connecting || _phase == CallPhase.active)) {
+              final remoteOffer = record.offer;
+              if (remoteOffer != null &&
+                  record.offerSeq > _lastHandledOfferSeq &&
+                  record.offerByUid != null &&
+                  record.offerByUid != uid) {
+                _lastHandledOfferSeq = record.offerSeq;
+                final nextAnswerSeq =
+                    (_lastHandledAnswerSeq > record.answerSeq
+                        ? _lastHandledAnswerSeq
+                        : record.answerSeq) +
+                    1;
+                _lastHandledAnswerSeq = nextAnswerSeq;
+                unawaited(
+                  _handleRemoteRenegotiationOffer(
+                    callId: record.id,
+                    offer: remoteOffer,
+                    answerSeq: nextAnswerSeq,
+                    answerByUid: uid,
+                  ),
+                );
+              }
+
+              final remoteAnswer = record.answer;
+              if (remoteAnswer != null &&
+                  record.answerSeq > _lastHandledAnswerSeq &&
+                  record.answerByUid != null &&
+                  record.answerByUid != uid) {
+                _lastHandledAnswerSeq = record.answerSeq;
+                unawaited(_applyAnswerAndActivate(remoteAnswer));
+              }
             }
           },
           onError: (Object error) {
@@ -629,6 +760,39 @@ class CallController extends ChangeNotifier {
             _safeNotify();
           },
         );
+  }
+
+  Future<void> _handleRemoteRenegotiationOffer({
+    required String callId,
+    required CallSessionDescription offer,
+    required int answerSeq,
+    required String answerByUid,
+  }) async {
+    final engine = _engine;
+    if (engine == null || _disposed) {
+      return;
+    }
+    try {
+      final answer = await engine.acceptOfferAndCreateAnswer(offer);
+      if (_disposed || _activeCall?.id != callId) {
+        return;
+      }
+      await _resolvedSignaling.updateRenegotiationAnswer(
+        callId: callId,
+        answer: answer,
+        answerSeq: answerSeq,
+        answerByUid: answerByUid,
+      );
+      _markActiveIfNeeded();
+      _safeNotify();
+    } on CallOperationException catch (error) {
+      _errorMessage = error.diagnosticMessage;
+      _safeNotify();
+    } catch (error) {
+      _errorMessage =
+          'Karşı taraf görüntü güncellemesi uygulanamadı (Kod: ${error.runtimeType}).';
+      _safeNotify();
+    }
   }
 
   Future<void> _applyAnswerAndActivate(CallSessionDescription answer) async {
@@ -768,6 +932,10 @@ class CallController extends ChangeNotifier {
     _connectedAt = null;
     _elapsed = Duration.zero;
     _remoteAnswerApplied = false;
+    _renegotiating = false;
+    _renegotiationPending = false;
+    _lastHandledOfferSeq = 0;
+    _lastHandledAnswerSeq = 0;
     _appliedCandidateKeys.clear();
     _safeNotify();
 

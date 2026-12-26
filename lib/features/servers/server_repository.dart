@@ -90,14 +90,50 @@ class ServerRepository implements ServerDataSource {
               try {
                 final snap = await _serverDoc(serverId).get();
                 return _safeParseServer(snap);
-              } catch (_) {
-                return null;
+              } on FirebaseException catch (error) {
+                if (error.code == 'not-found' ||
+                    error.code == 'permission-denied') {
+                  return null;
+                }
+                throw ServerOperationException(
+                  _friendlyError(error),
+                  code: error.code,
+                );
               }
             }),
           );
           final servers = loaded.whereType<ServerRecord>().toList()
-            ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+            ..sort(
+              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+            );
           return servers;
+        })
+        .handleError((Object error, StackTrace stackTrace) {
+          if (error is ServerOperationException) {
+            Error.throwWithStackTrace(error, stackTrace);
+          }
+          if (error is FirebaseException) {
+            if (error.code == 'failed-precondition') {
+              Error.throwWithStackTrace(
+                const ServerOperationException(
+                  'Sunucular yüklenemedi: members.uid koleksiyon grubu dizini Firestore üzerinde tanımlı veya hazır değil.',
+                  code: 'failed-precondition',
+                ),
+                stackTrace,
+              );
+            }
+            Error.throwWithStackTrace(
+              ServerOperationException(_friendlyError(error), code: error.code),
+              stackTrace,
+            );
+          }
+          Error.throwWithStackTrace(
+            ServerOperationException(
+              'Sunucular yüklenemedi.',
+              code: error.runtimeType.toString(),
+            ),
+            stackTrace,
+          );
         });
   }
 
@@ -539,7 +575,20 @@ class ServerRepository implements ServerDataSource {
     required String messageId,
   }) async {
     try {
-      await _channelMessagesCol(serverId, channelId).doc(messageId).delete();
+      final expiresAt = DateTime.now().toUtc().add(
+        ChatFormatting.deletedMessageLifetime,
+      );
+      await _channelMessagesCol(serverId, channelId).doc(messageId).update(
+        <String, Object?>{
+          'text': ChatFormatting.deletedMessageText,
+          'isDeleted': true,
+          'deletedAt': FieldValue.serverTimestamp(),
+          'expiresAt': Timestamp.fromDate(expiresAt),
+          'imageUrl': null,
+          'imageExpiresAt': null,
+          'pinned': false,
+        },
+      );
     } on FirebaseException catch (error) {
       throw ServerOperationException(_friendlyError(error), code: error.code);
     }
@@ -972,6 +1021,122 @@ class ServerRepository implements ServerDataSource {
       return false;
     } on FirebaseException catch (error) {
       throw ServerOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> deleteServer({
+    required ServerRecord server,
+    required String ownerUid,
+  }) async {
+    if (server.ownerUid != ownerUid) {
+      throw const ServerOperationException(
+        'Yalnızca sunucu sahibi sunucuyu silebilir.',
+        code: 'permission-denied',
+      );
+    }
+    try {
+      final channelsSnap = await _channelsCol(server.id).get();
+      for (final channelDoc in channelsSnap.docs) {
+        await _deleteCollectionInChunks(
+          channelDoc.reference.collection('messages'),
+        );
+        await _deleteCollectionInChunks(
+          channelDoc.reference.collection('voiceSignals'),
+        );
+        await _deleteCollectionInChunks(
+          channelDoc.reference.collection('voiceParticipants'),
+        );
+        await channelDoc.reference.delete();
+      }
+
+      final invitesSnap = await _invitesCol(server.id).get();
+      if (invitesSnap.docs.isNotEmpty) {
+        final refs = <DocumentReference<Map<String, dynamic>>>[];
+        for (final doc in invitesSnap.docs) {
+          final rawCode = doc.data()['code'];
+          if (rawCode is String && rawCode.trim().isNotEmpty) {
+            refs.add(
+              _firestore.doc(FirestorePaths.publicServerInvite(rawCode.trim())),
+            );
+          }
+          refs.add(doc.reference);
+        }
+        await _deleteRefsInChunks(refs);
+      }
+
+      await _deleteCollectionInChunks(_rolesCol(server.id));
+
+      final membersSnap = await _membersCol(server.id).get();
+      final otherMemberRefs = membersSnap.docs
+          .where((doc) => doc.id != ownerUid)
+          .map((doc) => doc.reference)
+          .toList(growable: false);
+      await _deleteRefsInChunks(otherMemberRefs);
+
+      final quotaSnap = await _quotaDoc(ownerUid).get();
+      final quotaData = quotaSnap.data();
+      final updatedCreatedIds =
+          quotaSnap.exists &&
+              quotaData != null &&
+              quotaData['createdServerIds'] is List
+          ? (quotaData['createdServerIds'] as List)
+                .whereType<String>()
+                .where((id) => id != server.id)
+                .toList(growable: false)
+          : null;
+
+      final finalBatch = _firestore.batch();
+      final ownerMemberRef = _membersCol(server.id).doc(ownerUid);
+      if (membersSnap.docs.any((doc) => doc.id == ownerUid)) {
+        finalBatch.delete(ownerMemberRef);
+      }
+      finalBatch.delete(_serverDoc(server.id));
+      if (updatedCreatedIds != null) {
+        finalBatch.update(_quotaDoc(ownerUid), <String, Object?>{
+          'uid': ownerUid,
+          'createdServerIds': updatedCreatedIds,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+      await finalBatch.commit();
+    } on ServerOperationException {
+      rethrow;
+    } on FirebaseException catch (error) {
+      throw ServerOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  Future<void> _deleteCollectionInChunks(
+    CollectionReference<Map<String, dynamic>> collection,
+  ) async {
+    while (true) {
+      final snap = await collection.limit(350).get();
+      if (snap.docs.isEmpty) {
+        return;
+      }
+      final batch = _firestore.batch();
+      for (final doc in snap.docs) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit();
+      if (snap.docs.length < 350) {
+        return;
+      }
+    }
+  }
+
+  Future<void> _deleteRefsInChunks(
+    List<DocumentReference<Map<String, dynamic>>> refs,
+  ) async {
+    const chunkSize = 350;
+    for (var i = 0; i < refs.length; i += chunkSize) {
+      final end = min(i + chunkSize, refs.length);
+      final batch = _firestore.batch();
+      for (var j = i; j < end; j++) {
+        batch.delete(refs[j]);
+      }
+      await batch.commit();
     }
   }
 

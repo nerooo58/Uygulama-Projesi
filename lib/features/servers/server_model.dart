@@ -568,6 +568,8 @@ class ServerChannelMessageRecord {
     this.editedAt,
     this.expiresAt,
     this.pinned = false,
+    this.isDeleted = false,
+    this.deletedAt,
   });
 
   final String id;
@@ -579,9 +581,12 @@ class ServerChannelMessageRecord {
   final DateTime? editedAt;
   final DateTime? expiresAt;
   final bool pinned;
+  final bool isDeleted;
+  final DateTime? deletedAt;
 
-  bool get isEdited => editedAt != null;
-  bool get hasImage => imageUrl != null && imageUrl!.trim().isNotEmpty;
+  bool get isEdited => !isDeleted && editedAt != null;
+  bool get hasImage =>
+      !isDeleted && imageUrl != null && imageUrl!.trim().isNotEmpty;
 
   bool isImageExpiredAt(DateTime now) {
     if (!hasImage) return false;
@@ -605,20 +610,25 @@ class ServerChannelMessageRecord {
     final text = data['text'];
     if (senderUid is! String || text is! String) return null;
     final rawPinned = data['pinned'];
+    final rawDeleted = data['isDeleted'] == true;
     final rawImageUrl = data['imageUrl'];
-    final cleanImageUrl = rawImageUrl is String && rawImageUrl.trim().isNotEmpty
+    final cleanImageUrl = !rawDeleted &&
+            rawImageUrl is String &&
+            rawImageUrl.trim().isNotEmpty
         ? rawImageUrl.trim()
         : null;
     return ServerChannelMessageRecord(
       id: snapshot.id,
       senderUid: senderUid,
-      text: text,
+      text: rawDeleted ? ChatFormatting.deletedMessageText : text,
       imageUrl: cleanImageUrl,
-      imageExpiresAt: _toDate(data['imageExpiresAt']),
+      imageExpiresAt: rawDeleted ? null : _toDate(data['imageExpiresAt']),
       createdAt: _toDate(data['createdAt']),
-      editedAt: _toDate(data['editedAt']),
+      editedAt: rawDeleted ? null : _toDate(data['editedAt']),
       expiresAt: _toDate(data['expiresAt']),
-      pinned: rawPinned is bool ? rawPinned : false,
+      pinned: !rawDeleted && (rawPinned is bool ? rawPinned : false),
+      isDeleted: rawDeleted,
+      deletedAt: _toDate(data['deletedAt']),
     );
   }
 }
@@ -1084,6 +1094,12 @@ abstract interface class ServerDataSource {
     required String currentUid,
     required List<ServerMemberRecord> members,
     required List<ServerRoleRecord> roles,
+  });
+
+  /// Permanently closes and deletes the server (owner only).
+  Future<void> deleteServer({
+    required ServerRecord server,
+    required String ownerUid,
   });
 
   void clearCache();

@@ -503,6 +503,12 @@ class _FakeChatRepo implements ChatDataSource {
   }) async {}
 
   @override
+  Future<void> hideThread({
+    required String currentUid,
+    required String peerUid,
+  }) async {}
+
+  @override
   Future<void> markThreadRead({
     required String currentUid,
     required String peerUid,

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uygulama_projesi/features/calls/call_controller.dart';
@@ -331,6 +332,147 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.phase, CallPhase.idle);
   });
+
+  testWidgets('CallController renegotiates on camera toggle and screen share, and answers remote renegotiation offer', (
+    tester,
+  ) async {
+    final signaling = _FakeCallSignaling();
+    late _FakeCallEngine createdEngine;
+    final controller = CallController(
+      signaling: signaling,
+      permissions: const _FakeCallPermissions(),
+      mediaEngineFactory: () {
+        createdEngine = _FakeCallEngine();
+        return createdEngine;
+      },
+    )..bindUser('alice');
+    addTearDown(controller.dispose);
+    addTearDown(signaling.dispose);
+
+    await controller.startCall(
+      peer: const ProfileRecord(uid: 'bob', displayName: 'Bob'),
+      type: CallType.audio,
+    );
+    signaling.emitCall(
+      const CallRecord(
+        id: 'call-1',
+        memberUids: ['alice', 'bob'],
+        callerUid: 'alice',
+        calleeUid: 'bob',
+        callType: CallType.audio,
+        status: CallStatus.accepted,
+        offer: CallSessionDescription(type: 'offer', sdp: 'v=0\r\ninit'),
+        offerSeq: 1,
+        offerByUid: 'alice',
+        answer: CallSessionDescription(type: 'answer', sdp: 'v=0\r\ninit-ans'),
+        answerSeq: 1,
+        answerByUid: 'bob',
+      ),
+    );
+    await tester.pump();
+    expect(controller.phase, CallPhase.active);
+
+    // Turning on camera during active call sends a renegotiation offer.
+    await controller.toggleCamera();
+    expect(controller.isCameraEnabled, isTrue);
+    expect(signaling.renegotiationOffers.length, 1);
+    expect(signaling.renegotiationOffers.last.$2, 2);
+    expect(signaling.renegotiationOffers.last.$3, 'alice');
+
+    // Starting screen share sends another renegotiation offer.
+    await controller.toggleScreenShare();
+    expect(controller.isScreenSharing, isTrue);
+    expect(signaling.renegotiationOffers.length, 2);
+    expect(signaling.renegotiationOffers.last.$2, 3);
+
+    // Incoming remote offer from Bob triggers acceptOfferAndCreateAnswer + updateRenegotiationAnswer.
+    signaling.emitCall(
+      const CallRecord(
+        id: 'call-1',
+        memberUids: ['alice', 'bob'],
+        callerUid: 'alice',
+        calleeUid: 'bob',
+        callType: CallType.video,
+        status: CallStatus.accepted,
+        offer: CallSessionDescription(type: 'offer', sdp: 'v=0\r\nbob-screen'),
+        offerSeq: 4,
+        offerByUid: 'bob',
+        answer: CallSessionDescription(type: 'answer', sdp: 'v=0\r\ninit-ans'),
+        answerSeq: 1,
+        answerByUid: 'bob',
+      ),
+    );
+    await tester.pump();
+    expect(createdEngine.acceptedOffers.length, 1);
+    expect(createdEngine.acceptedOffers.last.sdp, 'v=0\r\nbob-screen');
+    expect(signaling.renegotiationAnswers.length, 1);
+    expect(signaling.renegotiationAnswers.last.$3, 'alice');
+
+    await controller.endCall();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('CallOverlayHost above Navigator handles mouse hover on minimize/quality/switch-camera without white screen or overlay exception', (
+    tester,
+  ) async {
+    final signaling = _FakeCallSignaling();
+    final controller = CallController(
+      signaling: signaling,
+      permissions: const _FakeCallPermissions(),
+      mediaEngineFactory: () => _FakeCallEngine(
+        simulateLocalVideo: true,
+        simulateRemoteVideo: true,
+      ),
+    )..bindUser('alice');
+    addTearDown(controller.dispose);
+    addTearDown(signaling.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => CallOverlayHost(
+          controller: controller,
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: const Scaffold(body: Center(child: Text('Ana Ekran'))),
+      ),
+    );
+
+    await controller.startCall(
+      peer: const ProfileRecord(uid: 'bob', displayName: 'Bob'),
+      type: CallType.video,
+    );
+    signaling.emitCall(
+      const CallRecord(
+        id: 'call-1',
+        memberUids: ['alice', 'bob'],
+        callerUid: 'alice',
+        calleeUid: 'bob',
+        callType: CallType.video,
+        status: CallStatus.accepted,
+        answer: CallSessionDescription(type: 'answer', sdp: 'v=0\r\nans'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+
+    for (final key in [
+      const Key('call-minimize-button'),
+      const Key('call-quality-indicator'),
+      const Key('call-switch-camera'),
+    ]) {
+      final finder = find.byKey(key);
+      expect(finder, findsOneWidget);
+      await mouse.moveTo(tester.getCenter(finder));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+    }
+
+    await controller.endCall();
+    await tester.pumpAndSettle();
+  });
 }
 
 class _FakeCallPermissions implements CallPermissionService {
@@ -362,6 +504,10 @@ class _FakeCallSignaling implements CallSignalingDataSource {
   final _iceController =
       StreamController<List<CallIceCandidateData>>.broadcast();
   final List<(String, CallStatus)> statusUpdates = <(String, CallStatus)>[];
+  final List<(String, int, String)> renegotiationOffers =
+      <(String, int, String)>[];
+  final List<(String, int, String)> renegotiationAnswers =
+      <(String, int, String)>[];
   int createdCount = 0;
 
   void emitIncoming(List<CallRecord> calls) => _incomingController.add(calls);
@@ -398,6 +544,8 @@ class _FakeCallSignaling implements CallSignalingDataSource {
       callType: callType,
       status: CallStatus.ringing,
       offer: offer,
+      offerSeq: 1,
+      offerByUid: callerUid,
     );
   }
 
@@ -415,6 +563,26 @@ class _FakeCallSignaling implements CallSignalingDataSource {
     required String callId,
     required CallSessionDescription offer,
   }) async {}
+
+  @override
+  Future<void> updateRenegotiationOffer({
+    required String callId,
+    required CallSessionDescription offer,
+    required int offerSeq,
+    required String offerByUid,
+  }) async {
+    renegotiationOffers.add((callId, offerSeq, offerByUid));
+  }
+
+  @override
+  Future<void> updateRenegotiationAnswer({
+    required String callId,
+    required CallSessionDescription answer,
+    required int answerSeq,
+    required String answerByUid,
+  }) async {
+    renegotiationAnswers.add((callId, answerSeq, answerByUid));
+  }
 
   @override
   Future<void> addIceCandidate({
@@ -438,17 +606,24 @@ class _FakeCallSignaling implements CallSignalingDataSource {
 }
 
 class _FakeCallEngine implements CallMediaEngine {
-  _FakeCallEngine({this.failScreenShare = false});
+  _FakeCallEngine({
+    this.failScreenShare = false,
+    this.simulateLocalVideo = false,
+    this.simulateRemoteVideo = false,
+  });
 
   final bool failScreenShare;
+  final bool simulateLocalVideo;
+  final bool simulateRemoteVideo;
   bool disposed = false;
   CallSessionDescription? appliedAnswer;
+  final List<CallSessionDescription> acceptedOffers = <CallSessionDescription>[];
 
   @override
-  bool get hasLocalVideo => false;
+  bool get hasLocalVideo => simulateLocalVideo;
 
   @override
-  bool get hasRemoteVideo => false;
+  bool get hasRemoteVideo => simulateRemoteVideo;
 
   @override
   ValueChanged<CallIceCandidateData>? onLocalIceCandidate;
@@ -458,6 +633,9 @@ class _FakeCallEngine implements CallMediaEngine {
 
   @override
   VoidCallback? onConnected;
+
+  @override
+  VoidCallback? onLocalMediaChanged;
 
   @override
   VoidCallback? onRemoteMediaChanged;
@@ -475,8 +653,10 @@ class _FakeCallEngine implements CallMediaEngine {
   @override
   Future<CallSessionDescription> acceptOfferAndCreateAnswer(
     CallSessionDescription offer,
-  ) async =>
-      const CallSessionDescription(type: 'answer', sdp: 'v=0\r\nfake-answer');
+  ) async {
+    acceptedOffers.add(offer);
+    return const CallSessionDescription(type: 'answer', sdp: 'v=0\r\nfake-answer');
+  }
 
   @override
   Future<void> applyRemoteAnswer(CallSessionDescription answer) async {
@@ -516,10 +696,14 @@ class _FakeCallEngine implements CallMediaEngine {
       CallConnectionQuality.good;
 
   @override
-  Widget? buildLocalVideoView({bool mirror = true}) => null;
+  Widget? buildLocalVideoView({bool mirror = true}) => simulateLocalVideo
+      ? const ColoredBox(key: Key('fake-local-video'), color: Color(0xFF102030))
+      : null;
 
   @override
-  Widget? buildRemoteVideoView() => null;
+  Widget? buildRemoteVideoView() => simulateRemoteVideo
+      ? const ColoredBox(key: Key('fake-remote-video'), color: Color(0xFF201030))
+      : null;
 
   @override
   Future<void> dispose() async {

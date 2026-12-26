@@ -1928,6 +1928,67 @@ class _ServerSettingsSheetState extends State<_ServerSettingsSheet> {
     }
   }
 
+  Future<void> _confirmDeleteServer() async {
+    if (_isSaving) return;
+    if (widget.server.ownerUid != widget.currentUid) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: const Key('server-delete-confirm-dialog'),
+        backgroundColor: PremiumTheme.panel,
+        title: const Text(
+          'Sunucuyu Sil / Kapat',
+          style: TextStyle(color: Color(0xFFF4F5FF)),
+        ),
+        content: Text(
+          '"${widget.server.name}" sunucusu, tüm kanalları, mesajları ve davetleri kalıcı olarak silinecek. Bu işlem geri alınamaz.',
+          style: const TextStyle(color: PremiumTheme.mutedText),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            key: const Key('server-delete-confirm-button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFE11D48),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Kalıcı Olarak Sil'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _isSaving = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.deleteServer(
+        server: widget.server,
+        ownerUid: widget.currentUid,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onServerLeft();
+    } on ServerOperationException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _error = error.diagnosticMessage;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _error = 'Sunucu silinemedi. Lütfen tekrar deneyin.';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
@@ -2068,6 +2129,40 @@ class _ServerSettingsSheetState extends State<_ServerSettingsSheet> {
                   ),
                   onTap: _isSaving ? null : () => unawaited(_confirmLeave()),
                 ),
+                if (isOwner) ...[
+                  const SizedBox(height: 6),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0x24E11D48),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0x70FF4F7A)),
+                    ),
+                    child: ListTile(
+                      key: const Key('server-delete-button'),
+                      leading: const Icon(
+                        Icons.delete_forever_rounded,
+                        color: Color(0xFFFF4F7A),
+                      ),
+                      title: const Text(
+                        'Sunucuyu Sil / Kapat',
+                        style: TextStyle(
+                          color: Color(0xFFFF718A),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Sunucuyu ve tüm kanalları kalıcı olarak kapatır.',
+                        style: TextStyle(
+                          color: Color(0xCCFFB2C2),
+                          fontSize: 12,
+                        ),
+                      ),
+                      onTap: _isSaving
+                          ? null
+                          : () => unawaited(_confirmDeleteServer()),
+                    ),
+                  ),
+                ],
                 if (_error != null) ...[
                   const SizedBox(height: 8),
                   Text(

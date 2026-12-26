@@ -1,5 +1,6 @@
 package com.nerooo58.mobileapp
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -78,10 +79,18 @@ class MainActivity : FlutterActivity() {
                                 startService(intent)
                             }
                             result.success(true)
-                        } catch (_: SecurityException) {
-                            result.success(false)
-                        } catch (_: Exception) {
-                            result.success(false)
+                        } catch (securityException: SecurityException) {
+                            result.error(
+                                "PROJECTION_PERMISSION_DENIED",
+                                securityException.message ?: "Ekran paylaşımı ön plan servisi izni verilmedi.",
+                                null,
+                            )
+                        } catch (exception: Exception) {
+                            result.error(
+                                "PROJECTION_SERVICE_ERROR",
+                                exception.message ?: "Ekran paylaşımı servisi başlatılamadı.",
+                                null,
+                            )
                         }
                     }
                     "stopMediaProjectionService" -> {
@@ -89,8 +98,70 @@ class MainActivity : FlutterActivity() {
                             val intent = Intent(this, MediaProjectionService::class.java)
                             stopService(intent)
                             result.success(true)
-                        } catch (_: Exception) {
-                            result.success(false)
+                        } catch (exception: Exception) {
+                            result.error(
+                                "PROJECTION_STOP_ERROR",
+                                exception.message ?: "Ekran paylaşımı servisi durdurulamadı.",
+                                null,
+                            )
+                        }
+                    }
+                    "getLastMediaProjectionError" -> {
+                        result.success(MediaProjectionService.lastStartupError)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, externalLinksChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "openExternalUrl" -> {
+                        val rawUrl = call.argument<String>("url")?.trim()
+                        if (rawUrl.isNullOrEmpty()) {
+                            result.error("INVALID_URL", "Bağlantı adresi boş.", null)
+                            return@setMethodCallHandler
+                        }
+                        val parsed = try {
+                            Uri.parse(rawUrl)
+                        } catch (exception: Exception) {
+                            result.error("INVALID_URL", exception.message ?: "Geçersiz bağlantı.", null)
+                            return@setMethodCallHandler
+                        }
+                        val scheme = parsed.scheme?.lowercase()
+                        if ((scheme != "http" && scheme != "https") || parsed.host.isNullOrBlank()) {
+                            result.error(
+                                "UNSUPPORTED_SCHEME",
+                                "Yalnızca http:// ve https:// bağlantıları açılabilir.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val browserIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(browserIntent)
+                            result.success(true)
+                        } catch (_: ActivityNotFoundException) {
+                            result.error(
+                                "NO_BROWSER_APP",
+                                "Bu bağlantıyı açabilecek bir tarayıcı bulunamadı.",
+                                null,
+                            )
+                        } catch (securityException: SecurityException) {
+                            result.error(
+                                "BROWSER_SECURITY_ERROR",
+                                securityException.message ?: "Tarayıcı başlatma izni reddedildi.",
+                                null,
+                            )
+                        } catch (exception: Exception) {
+                            result.error(
+                                "OPEN_URL_FAILED",
+                                exception.message ?: "Bağlantı harici tarayıcıda açılamadı.",
+                                null,
+                            )
                         }
                     }
                     else -> result.notImplemented()
@@ -100,5 +171,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val screenShareChannelName = "com.nerooo58.mobileapp/screen_share"
+        private const val externalLinksChannelName = "com.nerooo58.mobileapp/external_links"
     }
 }

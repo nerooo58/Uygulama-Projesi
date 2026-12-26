@@ -3,15 +3,18 @@ name: Android validation and test APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - latest.json
   pull_request:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
 
 jobs:
   validate:
-    name: Emulator rules, Flutter checks, and debug build
+    name: Emulator rules and Flutter checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -53,7 +56,7 @@ jobs:
         run: flutter test --timeout 60s --reporter expanded
 
   signed-test-apk:
-    name: Build release-signed install-over test APK
+    name: Build, release, and publish signed APK
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
@@ -86,25 +89,27 @@ jobs:
           [[ "$version_line" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]] || {
             echo "Invalid pubspec.yaml version format: $version_line (expected X.Y.Z+N)." >&2; exit 1;
           }
-          EXPECTED_VERSION_NAME="${version_line%%+*}"
-          EXPECTED_VERSION_CODE="${version_line##*+}"
-          (( 10#$EXPECTED_VERSION_CODE >= 1 )) || {
-            echo "EXPECTED_VERSION_CODE must be a positive integer; found $EXPECTED_VERSION_CODE." >&2; exit 1;
+          VERSION_NAME="${version_line%%+*}"
+          VERSION_CODE="${version_line##*+}"
+          (( 10#$VERSION_CODE >= 1 )) || {
+            echo "VERSION_CODE must be a positive integer; found $VERSION_CODE." >&2; exit 1;
           }
           min_supported="$(sed -n 's/.*"minimumSupportedVersionCode"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' release/update-policy.json | head -n 1)"
           [[ "$min_supported" =~ ^[0-9]+$ ]] || {
             echo "Invalid minimumSupportedVersionCode in release/update-policy.json." >&2; exit 1;
           }
-          (( 10#$EXPECTED_VERSION_CODE >= 10#$min_supported )) || {
-            echo "EXPECTED_VERSION_CODE ($EXPECTED_VERSION_CODE) is lower than minimumSupportedVersionCode ($min_supported)." >&2; exit 1;
+          (( 10#$VERSION_CODE >= 10#$min_supported )) || {
+            echo "VERSION_CODE ($VERSION_CODE) is lower than minimumSupportedVersionCode ($min_supported)." >&2; exit 1;
           }
           for secret_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [[ -z "${!secret_name:-}" ]]; then echo "Missing required GitHub secret: $secret_name" >&2; exit 1; fi
           done
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
           [[ "$pinned_cert" =~ ^[a-f0-9]{64}$ ]] || { echo 'Pinned release certificate fingerprint is invalid.' >&2; exit 1; }
-          echo "EXPECTED_VERSION_NAME=$EXPECTED_VERSION_NAME" >> "$GITHUB_ENV"
-          echo "EXPECTED_VERSION_CODE=$EXPECTED_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
       - name: Prepare the existing release key outside the repository
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -120,13 +125,13 @@ jobs:
           [[ "$actual_cert" == "$pinned_cert" ]] || {
             echo 'The keystore certificate does not match the repository-pinned release certificate.' >&2; exit 1;
           }
-      - name: Build release-signed test APK
+      - name: Build release-signed APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release-key.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --build-name "$EXPECTED_VERSION_NAME" --build-number "$EXPECTED_VERSION_CODE" --dart-define=CLOUDINARY_CLOUD_NAME="${{ secrets.CLOUDINARY_CLOUD_NAME }}" --dart-define=CLOUDINARY_UPLOAD_PRESET="${{ secrets.CLOUDINARY_UPLOAD_PRESET }}" --dart-define=ONESIGNAL_APP_ID="${{ secrets.ONESIGNAL_APP_ID }}" --dart-define=NOTIFY_WEBHOOK_URL="${{ secrets.NOTIFY_WEBHOOK_URL }}"
+        run: flutter build apk --release --build-name "$VERSION_NAME" --build-number "$VERSION_CODE" --dart-define=CLOUDINARY_CLOUD_NAME="${{ secrets.CLOUDINARY_CLOUD_NAME }}" --dart-define=CLOUDINARY_UPLOAD_PRESET="${{ secrets.CLOUDINARY_UPLOAD_PRESET }}" --dart-define=ONESIGNAL_APP_ID="${{ secrets.ONESIGNAL_APP_ID }}" --dart-define=NOTIFY_WEBHOOK_URL="${{ secrets.NOTIFY_WEBHOOK_URL }}"
       - name: Verify package ID, version, release signature, and checksum
         id: verify
         shell: bash
@@ -142,26 +147,34 @@ jobs:
           pinned_cert="$(tr -d '[:space:]' < release/signing-cert.sha256 | tr '[:upper:]' '[:lower:]')"
           [[ "$apk_cert" == "$pinned_cert" ]] || { echo 'APK release certificate differs from the existing signing certificate.' >&2; exit 1; }
           badging="$("$aapt" dump badging "$apk")"
-          grep -Fq "package: name='com.nerooo58.mobileapp' versionCode='${EXPECTED_VERSION_CODE}' versionName='${EXPECTED_VERSION_NAME}'" <<< "$badging" || {
-            echo "APK package ID or version metadata does not match com.nerooo58.mobileapp ${EXPECTED_VERSION_NAME}+${EXPECTED_VERSION_CODE}." >&2; exit 1;
+          grep -Fq "package: name='com.nerooo58.mobileapp' versionCode='${VERSION_CODE}' versionName='${VERSION_NAME}'" <<< "$badging" || {
+            echo "APK package ID or version metadata does not match com.nerooo58.mobileapp ${VERSION_NAME}+${VERSION_CODE}." >&2; exit 1;
           }
-          apk_filename="enano-${EXPECTED_VERSION_NAME}+${EXPECTED_VERSION_CODE}-release-signed.apk"
+          apk_filename="enano-${VERSION_NAME}-${VERSION_CODE}.apk"
+          release_tag="v${VERSION_NAME}+${VERSION_CODE}"
+          apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}/${apk_filename}"
           mkdir -p test-apk
           cp "$apk" "test-apk/${apk_filename}"
           (cd test-apk && sha256sum "${apk_filename}" > SHA256SUMS.txt)
           apk_sha256="$(cut -d ' ' -f 1 test-apk/SHA256SUMS.txt)"
           cat test-apk/SHA256SUMS.txt
+          echo "APK_FILENAME=$apk_filename" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$apk_sha256" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$release_tag" >> "$GITHUB_ENV"
+          echo "APK_URL=$apk_url" >> "$GITHUB_ENV"
           {
             echo "## Enano Signed Release APK"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| **versionName** | \`${EXPECTED_VERSION_NAME}\` |"
-            echo "| **versionCode** | \`${EXPECTED_VERSION_CODE}\` |"
+            echo "| **versionName** | \`${VERSION_NAME}\` |"
+            echo "| **versionCode** | \`${VERSION_CODE}\` |"
+            echo "| **Release Tag** | \`${release_tag}\` |"
             echo "| **SHA-256** | \`${apk_sha256}\` |"
             echo "| **APK** | \`${apk_filename}\` |"
+            echo "| **Download URL** | ${apk_url} |"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload release-signed test APK artifact
+      - name: Upload release-signed APK artifact
         id: upload
         uses: actions/upload-artifact@v4
         with:
@@ -169,3 +182,71 @@ jobs:
           path: test-apk/
           if-no-files-found: error
           retention-days: 30
+      - name: Create or update GitHub Release and upload APK asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "test-apk/${APK_FILENAME}" "test-apk/SHA256SUMS.txt" --clobber
+          else
+            gh release create "$RELEASE_TAG" "test-apk/${APK_FILENAME}" "test-apk/SHA256SUMS.txt" \
+              --title "ENANO ${RELEASE_TAG}" \
+              --notes "Otomatik imzalı release APK (${APK_FILENAME}). SHA-256: \`${APK_SHA256}\`"
+          fi
+      - name: Update latest.json, push to main, and publish GitHub Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          python3 - <<'PY'
+          import json, os
+
+          latest_path = 'latest.json'
+          existing = {}
+          if os.path.exists(latest_path):
+            with open(latest_path, 'r', encoding='utf-8') as f:
+              existing = json.load(f)
+
+          policy = {}
+          if os.path.exists('release/update-policy.json'):
+            with open('release/update-policy.json', 'r', encoding='utf-8') as f:
+              policy = json.load(f)
+
+          min_code = existing.get(
+              'minimumSupportedVersionCode',
+              policy.get('minimumSupportedVersionCode', 2),
+          )
+          version_name = os.environ['VERSION_NAME']
+          version_code = int(os.environ['VERSION_CODE'])
+
+          manifest = {
+              'packageName': existing.get('packageName', 'com.nerooo58.mobileapp'),
+              'version': version_name,
+              'versionCode': version_code,
+              'minimumSupportedVersionCode': int(min_code),
+              'apkUrl': os.environ['APK_URL'],
+              'sha256': os.environ['APK_SHA256'].lower(),
+              'releaseNotes': existing.get(
+                  'releaseNotes',
+                  f'ENANO v{version_name} ({version_code}) — SHA-256 doğrulamalı güncelleme.',
+              ),
+          }
+
+          with open(latest_path, 'w', encoding='utf-8') as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+            f.write('\n')
+          PY
+          cat latest.json
+          git add latest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update latest.json for ${RELEASE_TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+          gh workflow run pages.yml --ref main

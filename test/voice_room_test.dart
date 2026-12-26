@@ -625,6 +625,22 @@ class _FakeVoiceCallSignaling implements CallSignalingDataSource {
   }) async {}
 
   @override
+  Future<void> updateRenegotiationOffer({
+    required String callId,
+    required CallSessionDescription offer,
+    required int offerSeq,
+    required String offerByUid,
+  }) async {}
+
+  @override
+  Future<void> updateRenegotiationAnswer({
+    required String callId,
+    required CallSessionDescription answer,
+    required int answerSeq,
+    required String answerByUid,
+  }) async {}
+
+  @override
   Future<void> addIceCandidate({
     required String callId,
     required List<String> memberUids,

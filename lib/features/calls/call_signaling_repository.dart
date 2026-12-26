@@ -67,6 +67,8 @@ class CallSignalingRepository implements CallSignalingDataSource {
         'callType': callType.wireValue,
         'status': CallStatus.ringing.wireValue,
         'offer': offer.toMap(),
+        'offerSeq': 1,
+        'offerByUid': callerUid,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -91,6 +93,8 @@ class CallSignalingRepository implements CallSignalingDataSource {
         callType: callType,
         status: CallStatus.ringing,
         offer: offer,
+        offerSeq: 1,
+        offerByUid: callerUid,
       );
     } on FirebaseException catch (error) {
       throw CallOperationException(_friendlyError(error), code: error.code);
@@ -108,6 +112,7 @@ class CallSignalingRepository implements CallSignalingDataSource {
         'status': status.wireValue,
         'updatedAt': FieldValue.serverTimestamp(),
         if (answer != null) 'answer': answer.toMap(),
+        if (answer != null) 'answerSeq': 1,
         if (status.isTerminal) 'endedAt': FieldValue.serverTimestamp(),
       };
       await _callRef(callId).update(payload);
@@ -124,6 +129,44 @@ class CallSignalingRepository implements CallSignalingDataSource {
     try {
       await _callRef(callId).update(<String, Object?>{
         'offer': offer.toMap(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      throw CallOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> updateRenegotiationOffer({
+    required String callId,
+    required CallSessionDescription offer,
+    required int offerSeq,
+    required String offerByUid,
+  }) async {
+    try {
+      await _callRef(callId).update(<String, Object?>{
+        'offer': offer.toMap(),
+        'offerSeq': offerSeq,
+        'offerByUid': offerByUid,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      throw CallOperationException(_friendlyError(error), code: error.code);
+    }
+  }
+
+  @override
+  Future<void> updateRenegotiationAnswer({
+    required String callId,
+    required CallSessionDescription answer,
+    required int answerSeq,
+    required String answerByUid,
+  }) async {
+    try {
+      await _callRef(callId).update(<String, Object?>{
+        'answer': answer.toMap(),
+        'answerSeq': answerSeq,
+        'answerByUid': answerByUid,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } on FirebaseException catch (error) {

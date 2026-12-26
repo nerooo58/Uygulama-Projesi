@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 class MediaProjectionService : Service() {
@@ -17,6 +18,7 @@ class MediaProjectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartupError = null
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ENANO")
             .setContentText("Ekran paylaşımı aktif.")
@@ -35,10 +37,16 @@ class MediaProjectionService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: SecurityException) {
+        } catch (securityException: SecurityException) {
+            lastStartupError = securityException.message ?: "Ekran paylaşımı ön plan servisi izni reddedildi."
+            Log.e(TAG, "MediaProjection foreground security error", securityException)
             stopSelf()
-        } catch (_: RuntimeException) {
+            return START_NOT_STICKY
+        } catch (runtimeException: RuntimeException) {
+            lastStartupError = runtimeException.message ?: "Ekran paylaşımı servisi başlatılamadı."
+            Log.e(TAG, "MediaProjection foreground runtime error", runtimeException)
             stopSelf()
+            return START_NOT_STICKY
         }
 
         return START_NOT_STICKY
@@ -59,7 +67,10 @@ class MediaProjectionService : Service() {
     }
 
     companion object {
+        private const val TAG = "MediaProjectionSvc"
         private const val CHANNEL_ID = "enano_screen_share_channel"
         private const val NOTIFICATION_ID = 1401
+        @Volatile
+        var lastStartupError: String? = null
     }
 }

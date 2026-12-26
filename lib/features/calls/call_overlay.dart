@@ -47,11 +47,23 @@ class CallOverlayHost extends StatelessWidget {
           ),
           if (showIncoming)
             Positioned.fill(
-              child: IncomingCallScreen(controller: controller),
+              child: Overlay(
+                initialEntries: [
+                  OverlayEntry(
+                    builder: (_) => IncomingCallScreen(controller: controller),
+                  ),
+                ],
+              ),
             ),
           if (showActive)
             Positioned.fill(
-              child: ActiveCallScreen(controller: controller),
+              child: Overlay(
+                initialEntries: [
+                  OverlayEntry(
+                    builder: (_) => ActiveCallScreen(controller: controller),
+                  ),
+                ],
+              ),
             ),
         ],
       );
@@ -413,8 +425,9 @@ class ActiveCallScreen extends StatelessWidget {
     child: Row(
       children: [
         EnanoPressable(
-          child: Tooltip(
-            message: 'Küçült',
+          child: Semantics(
+            label: 'Küçült',
+            button: true,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
@@ -428,6 +441,9 @@ class ActiveCallScreen extends StatelessWidget {
                   key: const Key('call-minimize-button'),
                   onTap: controller.minimize,
                   customBorder: const CircleBorder(),
+                  hoverColor: const Color(0x2655E6E0),
+                  highlightColor: const Color(0x3355E6E0),
+                  splashColor: const Color(0x3D55E6E0),
                   child: SizedBox.square(
                     dimension: isCompact ? 38 : 42,
                     child: const Icon(
@@ -488,7 +504,9 @@ class ActiveCallScreen extends StatelessWidget {
     required bool isCompact,
   }) {
     final remoteVideo = controller.buildRemoteVideoView();
-    final localVideo = controller.buildLocalVideoView();
+    final localVideo = controller.buildLocalVideoView(
+      mirror: !controller.isScreenSharing,
+    );
 
     if (remoteVideo != null) {
       return Padding(
@@ -591,7 +609,9 @@ class ActiveCallScreen extends StatelessWidget {
     required String peerName,
   }) {
     final remoteVideo = controller.buildRemoteVideoView();
-    final localVideo = controller.buildLocalVideoView();
+    final localVideo = controller.buildLocalVideoView(
+      mirror: !controller.isScreenSharing,
+    );
     final connected = controller.phase == CallPhase.active;
 
     return Center(
@@ -1003,8 +1023,8 @@ class _ConnectionQualityBadge extends StatelessWidget {
       ),
     };
 
-    return Tooltip(
-      message: tooltip,
+    return Semantics(
+      label: tooltip,
       child: DecoratedBox(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
@@ -1069,6 +1089,9 @@ class _CallDockButton extends StatelessWidget {
                 child: InkWell(
                   onTap: onTap,
                   customBorder: const CircleBorder(),
+                  hoverColor: const Color(0x24FFFFFF),
+                  highlightColor: const Color(0x33FFFFFF),
+                  splashColor: const Color(0x3DFFFFFF),
                   child: SizedBox.square(
                     dimension: size,
                     child: Icon(icon, size: size * 0.44, color: foreground),
@@ -1148,8 +1171,9 @@ class _SwitchCameraChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => EnanoPressable(
-    child: Tooltip(
-      message: 'Kamerayı değiştir',
+    child: Semantics(
+      label: 'Kamerayı değiştir',
+      button: true,
       child: Material(
         color: const Color(0xB80A0D1C),
         shape: const CircleBorder(
@@ -1159,6 +1183,9 @@ class _SwitchCameraChip extends StatelessWidget {
           key: const Key('call-switch-camera'),
           onTap: onTap,
           customBorder: const CircleBorder(),
+          hoverColor: const Color(0x2655E6E0),
+          highlightColor: const Color(0x3355E6E0),
+          splashColor: const Color(0x3D55E6E0),
           child: const SizedBox.square(
             dimension: 34,
             child: Icon(

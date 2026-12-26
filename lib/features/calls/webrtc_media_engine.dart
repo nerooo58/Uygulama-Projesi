@@ -96,8 +96,12 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
 
   RTCPeerConnection? _peerConnection;
   MediaStream? _localStream;
+  MediaStream? _remoteStream;
   MediaStream? _screenStream;
   MediaStreamTrack? _cameraTrackBackup;
+  RTCRtpSender? _videoSender;
+  int _localVideoRevision = 0;
+  int _remoteVideoRevision = 0;
   bool _renderersInitialized = false;
   bool _hasLocalVideo = false;
   bool _hasRemoteVideo = false;
@@ -118,6 +122,9 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
 
   @override
   VoidCallback? onConnected;
+
+  @override
+  VoidCallback? onLocalMediaChanged;
 
   @override
   VoidCallback? onRemoteMediaChanged;
@@ -173,27 +180,35 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
       }
     };
 
+    pc.onAddStream = (MediaStream stream) {
+      if (_disposed) {
+        return;
+      }
+      _attachRemoteStream(stream);
+    };
+
     pc.onTrack = (RTCTrackEvent event) {
       if (_disposed) {
         return;
       }
       if (event.streams.isNotEmpty) {
-        final stream = event.streams.first;
-        _remoteRenderer.srcObject = stream;
-        _hasRemoteVideo = stream.getVideoTracks().any((t) => t.enabled);
-      } else if (event.track.kind == 'video') {
-        _hasRemoteVideo = event.track.enabled;
+        _attachRemoteStream(event.streams.first);
+      } else {
+        unawaited(_attachFallbackRemoteTrack(event.track));
       }
-      onRemoteMediaChanged?.call();
     };
 
-    pc.onRemoveStream = (MediaStream _) {
+    pc.onRemoveStream = (MediaStream stream) {
       if (_disposed) {
         return;
       }
-      _remoteRenderer.srcObject = null;
-      _hasRemoteVideo = false;
-      onRemoteMediaChanged?.call();
+      if (_remoteStream?.id == stream.id) {
+        _remoteStream = null;
+        _remoteRenderer.srcObject = null;
+        _hasRemoteVideo = false;
+        _remoteVideoRevision++;
+        onRemoteMediaChanged?.call();
+      }
     };
 
     final mediaConstraints = <String, Object?>{
@@ -221,10 +236,51 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     }
 
     for (final track in stream.getTracks()) {
-      await pc.addTrack(track, stream);
+      final sender = await pc.addTrack(track, stream);
+      if (track.kind == 'video') {
+        _videoSender = sender;
+      }
     }
 
     await setSpeakerphoneOn(enableVideo);
+  }
+
+  void _attachRemoteStream(MediaStream stream) {
+    _remoteStream = stream;
+    _remoteRenderer.srcObject = stream;
+    final videoTracks = stream.getVideoTracks();
+    for (final track in videoTracks) {
+      track.onUnMute = () {
+        if (_disposed) return;
+        _hasRemoteVideo = true;
+        _remoteRenderer.srcObject = _remoteStream;
+        _remoteVideoRevision++;
+        onRemoteMediaChanged?.call();
+      };
+      track.onEnded = () {
+        if (_disposed) return;
+        final activeTracks = _remoteStream?.getVideoTracks() ?? const [];
+        _hasRemoteVideo = activeTracks.any((t) => t.enabled);
+        _remoteVideoRevision++;
+        onRemoteMediaChanged?.call();
+      };
+    }
+    _hasRemoteVideo = videoTracks.any((t) => t.enabled);
+    _remoteVideoRevision++;
+    onRemoteMediaChanged?.call();
+  }
+
+  Future<void> _attachFallbackRemoteTrack(MediaStreamTrack track) async {
+    final existing = _remoteStream;
+    final stream = existing ?? await createLocalMediaStream('remote-fallback');
+    if (_disposed) {
+      return;
+    }
+    await stream.addTrack(track);
+    if (_disposed) {
+      return;
+    }
+    _attachRemoteStream(stream);
   }
 
   Future<void> _ensureRenderers() async {
@@ -337,6 +393,8 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
         track.enabled = false;
       }
       _hasLocalVideo = false;
+      _localVideoRevision++;
+      onLocalMediaChanged?.call();
       return false;
     }
 
@@ -344,7 +402,19 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
       for (final track in existingTracks) {
         track.enabled = true;
       }
+      final primaryTrack = existingTracks.first;
+      _cameraTrackBackup = primaryTrack;
+      final senders = await pc.getSenders();
+      final videoSender = _findVideoSender(senders);
+      if (videoSender != null) {
+        await videoSender.replaceTrack(primaryTrack);
+      } else {
+        _videoSender = await pc.addTrack(primaryTrack, stream);
+      }
+      _localRenderer.srcObject = stream;
       _hasLocalVideo = true;
+      _localVideoRevision++;
+      onLocalMediaChanged?.call();
       return true;
     }
 
@@ -371,10 +441,12 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     if (videoSender != null) {
       await videoSender.replaceTrack(newTrack);
     } else {
-      await pc.addTrack(newTrack, stream);
+      _videoSender = await pc.addTrack(newTrack, stream);
     }
     _localRenderer.srcObject = stream;
     _hasLocalVideo = true;
+    _localVideoRevision++;
+    onLocalMediaChanged?.call();
     return true;
   }
 
@@ -404,14 +476,18 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
         code: 'peer-not-ready',
       );
     }
+    String? serviceError;
     if (Platform.isAndroid) {
       try {
         final started = await _screenShareChannel.invokeMethod<bool>(
           'startMediaProjectionService',
         );
         _screenServiceStarted = started ?? false;
-      } on PlatformException {
+      } on PlatformException catch (error) {
         _screenServiceStarted = false;
+        serviceError = error.message?.trim().isNotEmpty == true
+            ? error.message!.trim()
+            : error.code;
       }
     }
 
@@ -424,7 +500,7 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
         await displayStream.dispose();
         await _stopMediaProjectionService();
         throw const CallOperationException(
-          'Ekran görüntüsü akışı başlatılamadı.',
+          'Ekran görüntüsü akışı başlatılamadı (video izi bulunamadı).',
           code: 'no-screen-track',
         );
       }
@@ -436,22 +512,38 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
       if (videoSender != null) {
         await videoSender.replaceTrack(screenTrack);
       } else {
-        await pc.addTrack(screenTrack, displayStream);
+        _videoSender = await pc.addTrack(screenTrack, displayStream);
       }
       _localRenderer.srcObject = displayStream;
       _hasLocalVideo = true;
+      _localVideoRevision++;
+      onLocalMediaChanged?.call();
     } on CallOperationException {
       rethrow;
     } on PlatformException catch (error) {
+      final lastNativeError = await _readLastMediaProjectionError();
       await _stopMediaProjectionService();
+      final detail = _combineErrorDetail(
+        primary: error.message,
+        secondary: lastNativeError ?? serviceError,
+      );
       throw CallOperationException(
-        'Ekran paylaşımı izni reddedildi veya başlatılamadı.',
+        detail == null
+            ? 'Ekran paylaşımı izni reddedildi veya başlatılamadı.'
+            : 'Ekran paylaşımı başlatılamadı: $detail',
         code: error.code,
       );
     } catch (error) {
+      final lastNativeError = await _readLastMediaProjectionError();
       await _stopMediaProjectionService();
+      final detail = _combineErrorDetail(
+        primary: error.toString(),
+        secondary: lastNativeError ?? serviceError,
+      );
       throw CallOperationException(
-        'Ekran paylaşımı başlatılamadı.',
+        detail == null
+            ? 'Ekran paylaşımı başlatılamadı.'
+            : 'Ekran paylaşımı başlatılamadı: $detail',
         code: error.runtimeType.toString(),
       );
     }
@@ -484,15 +576,56 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     } else {
       _hasLocalVideo = false;
     }
+    _localVideoRevision++;
+    onLocalMediaChanged?.call();
 
     await _stopMediaProjectionService();
   }
 
   RTCRtpSender? _findVideoSender(List<RTCRtpSender> senders) {
+    final cached = _videoSender;
+    if (cached != null) {
+      for (final sender in senders) {
+        if (sender.senderId == cached.senderId) {
+          return sender;
+        }
+      }
+    }
     for (final sender in senders) {
       if (sender.track?.kind == 'video') {
+        _videoSender = sender;
         return sender;
       }
+    }
+    return cached;
+  }
+
+  Future<String?> _readLastMediaProjectionError() async {
+    if (!Platform.isAndroid) {
+      return null;
+    }
+    try {
+      final raw = await _screenShareChannel
+          .invokeMethod<String>('getLastMediaProjectionError')
+          .timeout(const Duration(milliseconds: 300));
+      final trimmed = raw?.trim();
+      return trimmed == null || trimmed.isEmpty ? null : trimmed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _combineErrorDetail({String? primary, String? secondary}) {
+    final p = primary?.trim();
+    final s = secondary?.trim();
+    if (s != null && s.isNotEmpty && p != null && p.isNotEmpty && p != s) {
+      return '$p ($s)';
+    }
+    if (p != null && p.isNotEmpty) {
+      return p;
+    }
+    if (s != null && s.isNotEmpty) {
+      return s;
     }
     return null;
   }
@@ -562,6 +695,7 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     }
     return RTCVideoView(
       _localRenderer,
+      key: ValueKey<int>(_localVideoRevision),
       mirror: mirror && _screenStream == null,
       objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
     );
@@ -574,6 +708,7 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
     }
     return RTCVideoView(
       _remoteRenderer,
+      key: ValueKey<int>(_remoteVideoRevision),
       objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
     );
   }
@@ -594,7 +729,9 @@ class WebRtcCallMediaEngine implements CallMediaEngine {
 
     final local = _localStream;
     _localStream = null;
+    _remoteStream = null;
     _cameraTrackBackup = null;
+    _videoSender = null;
     if (local != null) {
       for (final track in local.getTracks()) {
         await track.stop();
