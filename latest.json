@@ -1,9 +1,9 @@
 {
   "packageName": "com.nerooo58.mobileapp",
-  "version": "0.1.4",
-  "versionCode": 5,
+  "version": "0.1.6",
+  "versionCode": 7,
   "minimumSupportedVersionCode": 2,
-  "apkUrl": "https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.4/app-release.apk",
-  "sha256": "4ea2193ba14ef669274dd934f4c589e54f6db093ac21a1a0d20a747da6fb2c9a",
+  "apkUrl": "https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.6+7/enano-0.1.6-7.apk",
+  "sha256": "e4d38cf8ab4c73669c7f4d3cb9f04759bb10b020d978f5f782426311a8215a20",
   "releaseNotes": "Profil V1: hazır avatar galerisi, profil düzenleme ve Firestore Rules ile korunan kullanıcı adı politikası. Uygulama içi güncelleme SHA-256 ile doğrulanır."
 }
