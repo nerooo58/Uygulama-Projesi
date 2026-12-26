@@ -78,17 +78,6 @@ class _ProfileImageCropPageState extends State<ProfileImageCropPage> {
       // Keep default 1:1 ratio if dimensions cannot be pre-decoded.
     }
   }
-        });
-      }, onError: (_, _) {
-        // Keep the default 1:1 ratio when the image cannot be decoded
-        // (e.g. corrupt bytes). decodeImageFromList reports failures via
-        // this callback, not synchronously, so without it the error would
-        // surface as an unhandled zone error.
-      });
-    } catch (_) {
-      // Keep default 1:1 ratio if dimensions cannot be pre-decoded.
-    }
-  }
 
   void _syncZoomFromController() {
     final nextScale = _transformController.value
