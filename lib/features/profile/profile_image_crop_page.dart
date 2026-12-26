@@ -52,15 +52,32 @@ class _ProfileImageCropPageState extends State<ProfileImageCropPage> {
 
   void _decodeDimensions() {
     try {
-      ui.decodeImageFromList(widget.photo.bytes, (ui.Image image) {
-        final w = image.width;
-        final h = image.height;
-        image.dispose();
-        if (!mounted || w <= 0 || h <= 0) return;
-        setState(() {
-          _imageAspectRatio = w / h;
-          _lastCropWidth = 0;
-          _lastCropHeight = 0;
+      // decodeImageFromList has no onError parameter in this SDK; decode
+      // failures (e.g. corrupt bytes) surface as an async zone error from
+      // the internal codec future, so guard the call with a zone and keep
+      // the default 1:1 ratio instead of crashing the page.
+      runZonedGuarded(
+        () {
+          ui.decodeImageFromList(widget.photo.bytes, (ui.Image image) {
+            final w = image.width;
+            final h = image.height;
+            image.dispose();
+            if (!mounted || w <= 0 || h <= 0) return;
+            setState(() {
+              _imageAspectRatio = w / h;
+              _lastCropWidth = 0;
+              _lastCropHeight = 0;
+            });
+          });
+        },
+        (_, _) {
+          // Keep default 1:1 ratio if dimensions cannot be pre-decoded.
+        },
+      );
+    } catch (_) {
+      // Keep default 1:1 ratio if dimensions cannot be pre-decoded.
+    }
+  }
         });
       }, onError: (_, _) {
         // Keep the default 1:1 ratio when the image cannot be decoded
