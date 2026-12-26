@@ -1379,6 +1379,65 @@ service cloud.firestore {
 
         allow delete: if verifiedUser()
           && (resource.data.ownerUid == request.auth.uid || isServerOwner(serverId, request.auth.uid));
+
+        match /avatars/{avatarUid} {
+          allow get, list: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
+
+          allow create, update: if verifiedUser()
+            && hasServerMember(serverId, request.auth.uid)
+            && avatarUid == request.auth.uid
+            && request.resource.data.keys().hasAll(['uid', 'x', 'z', 'rotY', 'animState', 'characterKey', 'displayName', 'updatedAt'])
+            && request.resource.data.keys().hasOnly(['uid', 'x', 'z', 'rotY', 'animState', 'characterKey', 'seatIndex', 'displayName', 'updatedAt'])
+            && request.resource.data.uid == request.auth.uid
+            && (request.resource.data.x is int || request.resource.data.x is float)
+            && (request.resource.data.z is int || request.resource.data.z is float)
+            && (request.resource.data.rotY is int || request.resource.data.rotY is float)
+            && request.resource.data.animState in ['idle', 'walk', 'sit']
+            && request.resource.data.characterKey in ['human_1', 'human_2', 'human_3', 'human_4', 'human_5']
+            && request.resource.data.displayName is string
+            && request.resource.data.displayName.size() <= 80
+            && (!('seatIndex' in request.resource.data) || request.resource.data.seatIndex == null || (request.resource.data.seatIndex is int && request.resource.data.seatIndex >= 0 && request.resource.data.seatIndex <= 4))
+            && request.resource.data.updatedAt == request.time;
+
+          allow delete: if verifiedUser()
+            && hasServerMember(serverId, request.auth.uid)
+            && (
+              avatarUid == request.auth.uid
+              || get(/databases/$(database)/documents/servers/$(serverId)/salons/$(salonId)).data.ownerUid == request.auth.uid
+              || isServerOwner(serverId, request.auth.uid)
+              || (
+                avatarUid in get(/databases/$(database)/documents/servers/$(serverId)/salons/$(salonId)).data.get('memberHeartbeats', {})
+                && request.time.toMillis() - get(/databases/$(database)/documents/servers/$(serverId)/salons/$(salonId)).data.memberHeartbeats[avatarUid] > 75000
+              )
+            );
+        }
+
+        match /logs/{logId} {
+          allow get, list: if verifiedUser() && hasServerMember(serverId, request.auth.uid);
+
+          allow create: if verifiedUser()
+            && hasServerMember(serverId, request.auth.uid)
+            && request.resource.data.keys().hasAll(['actorUid', 'actorName', 'eventType', 'message', 'createdAt'])
+            && request.resource.data.keys().hasOnly(['actorUid', 'actorName', 'eventType', 'message', 'createdAt'])
+            && request.resource.data.actorUid == request.auth.uid
+            && validText(request.resource.data.actorName, 60)
+            && request.resource.data.eventType in [
+              'join', 'leave', 'seat_claim', 'seat_leave',
+              'video_open', 'video_play', 'video_pause', 'video_clear',
+              'video_forward_10', 'video_rewind_10', 'video_restart', 'video_seek',
+              'lights_on', 'lights_off', 'lights_color'
+            ]
+            && validText(request.resource.data.message, 140)
+            && request.resource.data.createdAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if verifiedUser()
+            && (
+              get(/databases/$(database)/documents/servers/$(serverId)/salons/$(salonId)).data.ownerUid == request.auth.uid
+              || isServerOwner(serverId, request.auth.uid)
+            );
+        }
       }
     }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -67,17 +68,34 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   WebViewController? _webController;
   StreamSubscription<SalonRecord?>? _salonSub;
   StreamSubscription<List<SalonAvatarState>>? _avatarsSub;
+  StreamSubscription<List<SalonAvatarState>>? _fsAvatarsSub;
+  StreamSubscription<List<SalonLogEntry>>? _logsSub;
   StreamSubscription<int>? _timeOffsetSub;
   VoiceRoomController? _voiceController;
   Timer? _sceneReadyTimer;
   Timer? _heartbeatTimer;
+  Timer? _firestoreAvatarTrailingTimer;
 
+  final ValueNotifier<List<SalonLogEntry>> _salonLogs =
+      ValueNotifier<List<SalonLogEntry>>(const <SalonLogEntry>[]);
+  final ScrollController _logScrollController = ScrollController();
+  final List<SalonLogEntry> _localFallbackLogs = <SalonLogEntry>[];
   final Set<String> _evictingUids = <String>{};
   List<SalonAvatarState> _latestAvatars = const <SalonAvatarState>[];
+  List<SalonAvatarState> _latestFirestoreAvatars = const <SalonAvatarState>[];
+  SalonAvatarState? _lastLocalAvatarState;
+  String? _lastFsSyncedAnimState;
+  int? _lastFsSyncedSeatIndex;
+  int _lastFirestoreAvatarSyncMs = 0;
   int _serverTimeOffsetMs = 0;
+  int _localLogSeq = 0;
   String _lastVideoKey = '';
   String _lastLightingKey = '';
   int _videoAnchorMs = 0;
+  bool _rtdbHealthy = true;
+  bool _logsFallbackActive = false;
+  bool _isLogsExpanded = true;
+  bool _joinedLogSent = false;
   bool _sceneReady = false;
   bool _isBootstrapping = true;
   bool _hasLeftCleanup = false;
@@ -204,6 +222,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _sceneReadyTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _firestoreAvatarTrailingTimer?.cancel();
     _voiceController?.removeListener(_onVoiceChanged);
     _salonVoice.removeListener(_onSalonVoiceChanged);
     if (_ownsSalonVoice) {
@@ -211,6 +230,8 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     }
     _salonNotifier.dispose();
     _videoProgress.dispose();
+    _salonLogs.dispose();
+    _logScrollController.dispose();
     unawaited(_restoreOrientation());
     unawaited(_cleanupOnExit());
     super.dispose();
@@ -252,6 +273,170 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     });
   }
 
+  String _memberNameFor(String uid) {
+    if (uid == widget.currentUid) {
+      final selfName = widget.displayName.trim();
+      return selfName.isNotEmpty ? selfName : 'Sen';
+    }
+    final fromMap = widget.memberNames[uid]?.trim();
+    if (fromMap != null && fromMap.isNotEmpty) return fromMap;
+    for (final a in _latestAvatars) {
+      if (a.uid == uid && a.displayName.trim().isNotEmpty) {
+        return a.displayName.trim();
+      }
+    }
+    for (final a in _latestFirestoreAvatars) {
+      if (a.uid == uid && a.displayName.trim().isNotEmpty) {
+        return a.displayName.trim();
+      }
+    }
+    return 'Oyuncu';
+  }
+
+  String get _actorName {
+    final trimmed = widget.displayName.trim();
+    return trimmed.isNotEmpty ? trimmed : 'Oyuncu';
+  }
+
+  void _pushLocalFallbackLog({
+    required String actorUid,
+    required String actorName,
+    required SalonLogEventType eventType,
+    required String message,
+  }) {
+    _localLogSeq += 1;
+    _localFallbackLogs.add(
+      SalonLogEntry(
+        id: 'local-$_localLogSeq',
+        actorUid: actorUid,
+        actorName: actorName,
+        eventType: eventType,
+        message: message,
+        createdAt: DateTime.now(),
+      ),
+    );
+    if (_localFallbackLogs.length > 25) {
+      _localFallbackLogs.removeAt(0);
+    }
+    _salonLogs.value = List<SalonLogEntry>.unmodifiable(_localFallbackLogs);
+    _scrollLogsToBottom();
+  }
+
+  void _emitSalonLog(SalonLogEventType eventType, String message) {
+    final actorName = _actorName;
+    if (_logsFallbackActive) {
+      _pushLocalFallbackLog(
+        actorUid: widget.currentUid,
+        actorName: actorName,
+        eventType: eventType,
+        message: message,
+      );
+      return;
+    }
+    unawaited(
+      _repository
+          .appendSalonLog(
+            serverId: widget.serverId,
+            salonId: _salon.id,
+            actorUid: widget.currentUid,
+            actorName: actorName,
+            eventType: eventType,
+            message: message,
+          )
+          .then((ok) {
+            if (!ok && mounted) {
+              _logsFallbackActive = true;
+              _pushLocalFallbackLog(
+                actorUid: widget.currentUid,
+                actorName: actorName,
+                eventType: eventType,
+                message: message,
+              );
+            }
+          }),
+    );
+  }
+
+  void _scrollLogsToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_logScrollController.hasClients) return;
+      _logScrollController.jumpTo(
+        _logScrollController.position.maxScrollExtent,
+      );
+    });
+  }
+
+  void _recordDiffLogsIfFallback(SalonRecord prev, SalonRecord next) {
+    if (!_logsFallbackActive) return;
+
+    for (final uid in next.activeUids) {
+      if (!prev.activeUids.contains(uid) && uid != widget.currentUid) {
+        final name = _memberNameFor(uid);
+        _pushLocalFallbackLog(
+          actorUid: uid,
+          actorName: name,
+          eventType: SalonLogEventType.join,
+          message: '$name salona katıldı',
+        );
+      }
+    }
+    for (final uid in prev.activeUids) {
+      if (!next.activeUids.contains(uid) && uid != widget.currentUid) {
+        final name = _memberNameFor(uid);
+        _pushLocalFallbackLog(
+          actorUid: uid,
+          actorName: name,
+          eventType: SalonLogEventType.leave,
+          message: '$name salondan ayrıldı',
+        );
+      }
+    }
+
+    if (prev.videoId != next.videoId) {
+      final ownerName = _memberNameFor(next.ownerUid);
+      if (next.videoId.isEmpty) {
+        _pushLocalFallbackLog(
+          actorUid: next.ownerUid,
+          actorName: ownerName,
+          eventType: SalonLogEventType.videoClear,
+          message: '$ownerName videoyu sildi',
+        );
+      } else {
+        _pushLocalFallbackLog(
+          actorUid: next.ownerUid,
+          actorName: ownerName,
+          eventType: SalonLogEventType.videoOpen,
+          message: '$ownerName yeni video başlattı',
+        );
+      }
+    } else if (next.hasVideo && prev.isPlaying != next.isPlaying) {
+      final ownerName = _memberNameFor(next.ownerUid);
+      _pushLocalFallbackLog(
+        actorUid: next.ownerUid,
+        actorName: ownerName,
+        eventType: next.isPlaying
+            ? SalonLogEventType.videoPlay
+            : SalonLogEventType.videoPause,
+        message: next.isPlaying
+            ? '$ownerName videoyu oynattı'
+            : '$ownerName videoyu durdurdu',
+      );
+    }
+
+    if (prev.lightsOn != next.lightsOn) {
+      _pushLocalFallbackLog(
+        actorUid: next.ownerUid,
+        actorName: 'Salon',
+        eventType: next.lightsOn
+            ? SalonLogEventType.lightsOn
+            : SalonLogEventType.lightsOff,
+        message: next.lightsOn
+            ? 'Salon ışıkları açıldı'
+            : 'Salon ışıkları kapatıldı',
+      );
+    }
+  }
+
   void _evictAnyStaleMembers(SalonRecord record) {
     final staleUids = record.staleUidsAt(
       _serverNowMs(),
@@ -259,6 +444,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     );
     for (final staleUid in staleUids) {
       if (!_evictingUids.add(staleUid)) continue;
+      final staleName = _memberNameFor(staleUid);
       unawaited(
         _repository
             .evictStaleMember(
@@ -268,6 +454,14 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
               staleUid: staleUid,
               serverTimeOffsetMs: _serverTimeOffsetMs,
             )
+            .then((_) {
+              if (mounted) {
+                _emitSalonLog(
+                  SalonLogEventType.leave,
+                  '$staleName salondan ayrıldı',
+                );
+              }
+            })
             .whenComplete(() => _evictingUids.remove(staleUid)),
       );
     }
@@ -276,11 +470,16 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   Future<void> _retryBootstrap() async {
     _sceneReadyTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _firestoreAvatarTrailingTimer?.cancel();
     await _salonSub?.cancel();
     await _avatarsSub?.cancel();
+    await _fsAvatarsSub?.cancel();
+    await _logsSub?.cancel();
     await _timeOffsetSub?.cancel();
     _salonSub = null;
     _avatarsSub = null;
+    _fsAvatarsSub = null;
+    _logsSub = null;
     _timeOffsetSub = null;
     if (!mounted) return;
     setState(() {
@@ -302,12 +501,20 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
           _bootErrorCode = null;
         });
       }
+      final wasInside = _salon.containsUid(widget.currentUid);
+      if (widget.repository == null && Firebase.apps.isNotEmpty) {
+        await FirebaseSalonRepository.resolveDatabaseUrlAsync(Firebase.app());
+      }
       await _repository.joinSalon(
         serverId: widget.serverId,
         salonId: _salon.id,
         uid: widget.currentUid,
         characterKey: widget.character.key,
       );
+      if (!wasInside && !_joinedLogSent) {
+        _joinedLogSent = true;
+        _emitSalonLog(SalonLogEventType.join, '$_actorName salona katıldı');
+      }
 
       if (!mounted) return;
       setState(() {
@@ -398,24 +605,101 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   }
 
   Future<void> _initializeRealtimeAvatar() async {
+    final seedState = SalonAvatarState(
+      uid: widget.currentUid,
+      x: 0.0,
+      z: 5.8,
+      rotY: 3.1416,
+      animState: 'idle',
+      characterKey: widget.character.key,
+      displayName: _actorName,
+    );
+    _lastLocalAvatarState = seedState;
     try {
       await _repository.registerAvatarDisconnectCleanup(
         salonId: _salon.id,
         uid: widget.currentUid,
       );
-      await _repository.updateMyAvatar(
+      final rtdbOk = await _repository.updateMyAvatar(
         salonId: _salon.id,
-        state: SalonAvatarState(
-          uid: widget.currentUid,
-          x: 0.0,
-          z: 5.8,
-          rotY: 3.1416,
-          animState: 'idle',
-          characterKey: widget.character.key,
-          displayName: widget.displayName,
+        state: seedState,
+      );
+      _rtdbHealthy = rtdbOk;
+    } catch (_) {
+      _rtdbHealthy = false;
+    }
+    // Always write initial standing pose to Firestore fallback subcollection so
+    // standing/walking peers remain visible immediately even if RTDB rules lag.
+    unawaited(
+      _repository.updateMyFirestoreAvatar(
+        serverId: widget.serverId,
+        salonId: _salon.id,
+        state: seedState,
+      ),
+    );
+  }
+
+  bool _hasRemoteMemberMissingFromRtdb() {
+    for (final uid in _salon.activeUids) {
+      if (uid == widget.currentUid) continue;
+      if (!_latestAvatars.any((a) => a.uid == uid)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _publishLocalAvatarState(SalonAvatarState state) {
+    _lastLocalAvatarState = state;
+    unawaited(
+      _repository.updateMyAvatar(salonId: _salon.id, state: state).then((ok) {
+        if (!ok && mounted) {
+          _rtdbHealthy = false;
+        }
+      }),
+    );
+
+    final discreteChanged =
+        state.animState != _lastFsSyncedAnimState ||
+        state.seatIndex != _lastFsSyncedSeatIndex;
+    final needsFirestoreLiveSync =
+        !_rtdbHealthy || _hasRemoteMemberMissingFromRtdb() || discreteChanged;
+    if (!needsFirestoreLiveSync) return;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final minIntervalMs = discreteChanged ? 90 : 350;
+    if (nowMs - _lastFirestoreAvatarSyncMs >= minIntervalMs) {
+      _firestoreAvatarTrailingTimer?.cancel();
+      _lastFirestoreAvatarSyncMs = nowMs;
+      _lastFsSyncedAnimState = state.animState;
+      _lastFsSyncedSeatIndex = state.seatIndex;
+      unawaited(
+        _repository.updateMyFirestoreAvatar(
+          serverId: widget.serverId,
+          salonId: _salon.id,
+          state: state,
         ),
       );
-    } catch (_) {}
+    } else {
+      _firestoreAvatarTrailingTimer?.cancel();
+      _firestoreAvatarTrailingTimer = Timer(
+        Duration(milliseconds: minIntervalMs),
+        () {
+          final latest = _lastLocalAvatarState;
+          if (!mounted || latest == null) return;
+          _lastFirestoreAvatarSyncMs = DateTime.now().millisecondsSinceEpoch;
+          _lastFsSyncedAnimState = latest.animState;
+          _lastFsSyncedSeatIndex = latest.seatIndex;
+          unawaited(
+            _repository.updateMyFirestoreAvatar(
+              serverId: widget.serverId,
+              salonId: _salon.id,
+              state: latest,
+            ),
+          );
+        },
+      );
+    }
   }
 
   void _subscribeStreams() {
@@ -437,6 +721,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
             return;
           }
 
+          final prevSalon = _salon;
           final nextVideoKey = _buildVideoKey(record);
           final nextLightingKey = _buildLightingKey(record);
           final shouldPushVideo = nextVideoKey != _lastVideoKey;
@@ -452,6 +737,7 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
 
           setState(() => _salon = record);
           _salonNotifier.value = record;
+          _recordDiffLogsIfFallback(prevSalon, record);
           _pushRoomState(
             includeVideo: shouldPushVideo,
             includeLighting: shouldPushLighting,
@@ -460,11 +746,42 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
           _evictAnyStaleMembers(record);
         }, onError: (_) {});
 
-    _avatarsSub = _repository.watchAvatars(_salon.id).listen((avatars) {
-      if (!mounted) return;
-      _latestAvatars = avatars;
-      _pushAvatars();
-    }, onError: (_) {});
+    _avatarsSub = _repository.watchAvatars(_salon.id).listen(
+      (avatars) {
+        if (!mounted) return;
+        _rtdbHealthy = true;
+        _latestAvatars = avatars;
+        _pushAvatars();
+      },
+      onError: (_) {
+        if (!mounted) return;
+        _rtdbHealthy = false;
+        _pushAvatars();
+      },
+    );
+
+    _fsAvatarsSub = _repository
+        .watchFirestoreAvatars(serverId: widget.serverId, salonId: _salon.id)
+        .listen((avatars) {
+          if (!mounted) return;
+          _latestFirestoreAvatars = avatars;
+          _pushAvatars();
+        }, onError: (_) {});
+
+    _logsSub = _repository
+        .watchSalonLogs(serverId: widget.serverId, salonId: _salon.id)
+        .listen(
+          (entries) {
+            if (!mounted) return;
+            _logsFallbackActive = false;
+            _salonLogs.value = entries;
+            _scrollLogsToBottom();
+          },
+          onError: (_) {
+            if (!mounted) return;
+            _logsFallbackActive = true;
+          },
+        );
   }
 
   void _onVoiceChanged() {
@@ -516,19 +833,16 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
         final animState = decoded['animState'];
         final seatIndex = decoded['seatIndex'];
         if (x is num && z is num && rotY is num) {
-          unawaited(
-            _repository.updateMyAvatar(
-              salonId: _salon.id,
-              state: SalonAvatarState(
-                uid: widget.currentUid,
-                x: x.toDouble(),
-                z: z.toDouble(),
-                rotY: rotY.toDouble(),
-                animState: animState is String ? animState : 'idle',
-                characterKey: widget.character.key,
-                displayName: widget.displayName,
-                seatIndex: seatIndex is int ? seatIndex : null,
-              ),
+          _publishLocalAvatarState(
+            SalonAvatarState(
+              uid: widget.currentUid,
+              x: x.toDouble(),
+              z: z.toDouble(),
+              rotY: rotY.toDouble(),
+              animState: animState is String ? animState : 'idle',
+              characterKey: widget.character.key,
+              displayName: _actorName,
+              seatIndex: seatIndex is int ? seatIndex : null,
             ),
           );
         }
@@ -610,41 +924,84 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   }
 
   void _pushAvatars() {
-    final mergedByUid = <String, Map<String, Object?>>{};
-    for (final avatar in _latestAvatars) {
-      final assignedChar = _salon.characterKeyForUid(avatar.uid);
-      final map = avatar.toJsonForBridge();
-      if (assignedChar != null) {
-        map['characterKey'] = assignedChar;
+    final rtdbByUid = <String, SalonAvatarState>{
+      for (final a in _latestAvatars) a.uid: a,
+    };
+    final fsByUid = <String, SalonAvatarState>{
+      for (final a in _latestFirestoreAvatars) a.uid: a,
+    };
+
+    final candidateUids = <String>{
+      ..._salon.activeUids,
+      ...rtdbByUid.keys,
+    }..remove(widget.currentUid);
+
+    final merged = <Map<String, Object?>>[];
+    var standingSlot = 0;
+
+    for (final uid in candidateUids) {
+      final isConfirmedActive = _salon.activeUids.contains(uid);
+      final rtdb = rtdbByUid[uid];
+      final fs = fsByUid[uid];
+      if (!isConfirmedActive && rtdb == null) continue;
+
+      final assignedChar = _salon.characterKeyForUid(uid) ??
+          rtdb?.characterKey ??
+          fs?.characterKey ??
+          SalonCharacterCatalog.defaultKey;
+      final label = _memberNameFor(uid);
+      final seatIdx = _salon.seatIndexForUid(uid);
+
+      if (seatIdx != null) {
+        merged.add(<String, Object?>{
+          'uid': uid,
+          'displayName': label,
+          'characterKey': assignedChar,
+          'seatIndex': seatIdx,
+          'animState': 'sit',
+          'useSeatAnchor': true,
+        });
+        continue;
       }
-      final knownName = widget.memberNames[avatar.uid]?.trim();
-      if (knownName != null && knownName.isNotEmpty) {
-        map['displayName'] = knownName;
+
+      // Standing or walking: choose whichever source (RTDB or Firestore live fallback)
+      // is fresher and non-stale, and never leave a standing player stuck in 'sit'.
+      SalonAvatarState? livePose;
+      if (rtdb != null && fs != null) {
+        livePose = fs.updatedAtMs > rtdb.updatedAtMs + 400 ? fs : rtdb;
+      } else {
+        livePose = rtdb ?? fs;
       }
-      mergedByUid[avatar.uid] = map;
+
+      if (livePose != null) {
+        final safeAnim = livePose.animState == 'sit' ? 'idle' : livePose.animState;
+        merged.add(<String, Object?>{
+          'uid': uid,
+          'x': livePose.x,
+          'z': livePose.z,
+          'rotY': livePose.rotY,
+          'animState': safeAnim,
+          'characterKey': assignedChar,
+          'displayName': label,
+          'seatIndex': null,
+        });
+      } else if (isConfirmedActive) {
+        final offsetIndex = standingSlot++;
+        final spawnX = ((offsetIndex % 5) - 2) * 0.85;
+        merged.add(<String, Object?>{
+          'uid': uid,
+          'x': spawnX,
+          'z': 5.6,
+          'rotY': 3.1416,
+          'animState': 'idle',
+          'characterKey': assignedChar,
+          'displayName': label,
+          'seatIndex': null,
+        });
+      }
     }
 
-    // Fallback: display seated players from Firestore even if RTDB is unavailable.
-    for (var i = 0; i < SalonLimits.seatCount; i++) {
-      final uid = _salon.seatOwner(i);
-      if (uid == null || uid == widget.currentUid) continue;
-      if (mergedByUid.containsKey(uid)) continue;
-      final assignedChar =
-          _salon.characterKeyForUid(uid) ?? SalonCharacterCatalog.options[i].key;
-      final label = widget.memberNames[uid]?.trim().isNotEmpty == true
-          ? widget.memberNames[uid]!.trim()
-          : 'Oyuncu';
-      mergedByUid[uid] = <String, Object?>{
-        'uid': uid,
-        'displayName': label,
-        'characterKey': assignedChar,
-        'seatIndex': i,
-        'animState': 'sit',
-        'useSeatAnchor': true,
-      };
-    }
-
-    final payload = jsonEncode(mergedByUid.values.toList(growable: false));
+    final payload = jsonEncode(merged);
     _evalJs('window.enanoSalon && window.enanoSalon.updateAvatars($payload);');
   }
 
@@ -715,6 +1072,10 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
         uid: widget.currentUid,
         seatIndex: seatIndex,
       );
+      _emitSalonLog(
+        SalonLogEventType.seatClaim,
+        '$_actorName Koltuk ${seatIndex + 1}\'e oturdu',
+      );
     } on SalonOperationException catch (error) {
       if (!mounted) return;
       _showNotice(error.diagnosticMessage);
@@ -728,13 +1089,32 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
         salonId: _salon.id,
         uid: widget.currentUid,
       );
+      _emitSalonLog(
+        SalonLogEventType.seatLeave,
+        '$_actorName koltuktan kalktı',
+      );
     } on SalonOperationException catch (error) {
       if (!mounted) return;
       _showNotice(error.diagnosticMessage);
     }
   }
 
-  Future<void> _seekVideo(double seconds) async {
+  String _formatShortClock(double rawSeconds) {
+    final total = rawSeconds.isFinite && rawSeconds > 0
+        ? rawSeconds.floor()
+        : 0;
+    final hours = total ~/ 3600;
+    final mins = (total % 3600) ~/ 60;
+    final secs = total % 60;
+    final mm = mins.toString().padLeft(2, '0');
+    final ss = secs.toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
+  }
+
+  Future<void> _seekVideo(
+    double seconds, {
+    SalonLogEventType? logEventType,
+  }) async {
     if (!_salon.hasVideo) return;
     final dur = _videoProgress.value.durationSec;
     final maxSec = dur > 0 ? dur : 86400.0;
@@ -754,6 +1134,28 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
       isPlaying: _salon.isPlaying,
       positionSec: target,
     );
+    switch (logEventType) {
+      case SalonLogEventType.videoForward10:
+        _emitSalonLog(
+          SalonLogEventType.videoForward10,
+          '$_actorName videoyu 10 sn ileri aldı',
+        );
+      case SalonLogEventType.videoRewind10:
+        _emitSalonLog(
+          SalonLogEventType.videoRewind10,
+          '$_actorName videoyu 10 sn geri aldı',
+        );
+      case SalonLogEventType.videoRestart:
+        _emitSalonLog(
+          SalonLogEventType.videoRestart,
+          '$_actorName videoyu başa sardı',
+        );
+      default:
+        _emitSalonLog(
+          SalonLogEventType.videoSeek,
+          '$_actorName videoyu ${_formatShortClock(target)} konumuna sardı',
+        );
+    }
   }
 
   Future<void> _openCinemaControls() async {
@@ -786,19 +1188,32 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
             isPlaying: true,
             positionSec: 0,
           );
+          _emitSalonLog(
+            SalonLogEventType.videoOpen,
+            '$_actorName yeni video başlattı',
+          );
         },
         onTogglePlayPause: () async {
           if (!_salon.hasVideo) return;
           final currentPos = _videoProgress.value.positionSec > 0
               ? _videoProgress.value.positionSec
               : _estimatedVideoPosition(_salon);
+          final nextPlaying = !_salon.isPlaying;
           _videoAnchorMs = _serverNowMs();
           await _repository.updateCinemaPlayback(
             serverId: widget.serverId,
             salonId: _salon.id,
             videoId: _salon.videoId,
-            isPlaying: !_salon.isPlaying,
+            isPlaying: nextPlaying,
             positionSec: currentPos,
+          );
+          _emitSalonLog(
+            nextPlaying
+                ? SalonLogEventType.videoPlay
+                : SalonLogEventType.videoPause,
+            nextPlaying
+                ? '$_actorName videoyu oynattı'
+                : '$_actorName videoyu durdurdu',
           );
         },
         onRestart: () async {
@@ -816,8 +1231,20 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
             isPlaying: true,
             positionSec: 0,
           );
+          _emitSalonLog(
+            SalonLogEventType.videoRestart,
+            '$_actorName videoyu başa sardı',
+          );
         },
-        onSeek: _seekVideo,
+        onForward10: () => _seekVideo(
+          _videoProgress.value.positionSec + 10,
+          logEventType: SalonLogEventType.videoForward10,
+        ),
+        onRewind10: () => _seekVideo(
+          (_videoProgress.value.positionSec - 10).clamp(0.0, 86400.0),
+          logEventType: SalonLogEventType.videoRewind10,
+        ),
+        onSeek: (val) => _seekVideo(val),
         onClear: () async {
           _videoAnchorMs = _serverNowMs();
           _videoProgress.value = const _CinemaProgress(
@@ -830,6 +1257,10 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
             videoId: '',
             isPlaying: false,
             positionSec: 0,
+          );
+          _emitSalonLog(
+            SalonLogEventType.videoClear,
+            '$_actorName videoyu sildi',
           );
         },
       ),
@@ -851,13 +1282,35 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
           required bool lightsOn,
           required String lightColor,
           required double lightBrightness,
-        }) => _repository.updateLighting(
-          serverId: widget.serverId,
-          salonId: _salon.id,
-          lightsOn: lightsOn,
-          lightColor: lightColor,
-          lightBrightness: lightBrightness,
-        ),
+        }) async {
+          final prevLightsOn = _salon.lightsOn;
+          final prevColor = _salon.lightColor;
+          await _repository.updateLighting(
+            serverId: widget.serverId,
+            salonId: _salon.id,
+            lightsOn: lightsOn,
+            lightColor: lightColor,
+            lightBrightness: lightBrightness,
+          );
+          if (lightsOn != prevLightsOn) {
+            _emitSalonLog(
+              lightsOn ? SalonLogEventType.lightsOn : SalonLogEventType.lightsOff,
+              lightsOn
+                  ? '$_actorName salon ışıklarını açtı'
+                  : '$_actorName salon ışıklarını kapattı',
+            );
+          } else if (SalonLightColorCatalog.normalizeHex(lightColor) !=
+              prevColor) {
+            final matched = SalonLightColorCatalog.options.where(
+              (o) => o.hex == SalonLightColorCatalog.normalizeHex(lightColor),
+            );
+            final label = matched.isNotEmpty ? matched.first.label : 'yeni';
+            _emitSalonLog(
+              SalonLogEventType.lightsColor,
+              '$_actorName ışık rengini $label yaptı',
+            );
+          }
+        },
       ),
     );
   }
@@ -867,17 +1320,43 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
     _hasLeftCleanup = true;
     _sceneReadyTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _firestoreAvatarTrailingTimer?.cancel();
     _evalJs('window.enanoSalon && window.enanoSalon.dispose();');
     unawaited(_salonSub?.cancel());
     unawaited(_avatarsSub?.cancel());
+    unawaited(_fsAvatarsSub?.cancel());
+    unawaited(_logsSub?.cancel());
     unawaited(_timeOffsetSub?.cancel());
     _salonSub = null;
     _avatarsSub = null;
+    _fsAvatarsSub = null;
+    _logsSub = null;
     _timeOffsetSub = null;
+    final sendLeaveLog = _joinedLogSent
+        ? _repository
+              .appendSalonLog(
+                serverId: widget.serverId,
+                salonId: _salon.id,
+                actorUid: widget.currentUid,
+                actorName: _actorName,
+                eventType: SalonLogEventType.leave,
+                message: '$_actorName salondan ayrıldı',
+              )
+              .then((_) {})
+              .catchError((_) {})
+        : Future<void>.value();
     await Future.wait<void>(<Future<void>>[
+      sendLeaveLog,
       _salonVoice.leave().catchError((_) {}),
       _repository
           .removeMyAvatar(salonId: _salon.id, uid: widget.currentUid)
+          .catchError((_) {}),
+      _repository
+          .removeMyFirestoreAvatar(
+            serverId: widget.serverId,
+            salonId: _salon.id,
+            uid: widget.currentUid,
+          )
           .catchError((_) {}),
       _repository
           .leaveSalon(
@@ -1072,6 +1551,28 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
                   ),
                 ),
 
+              // Left-Side Live Salon Activity Log Overlay (never overlaps bottom-left joystick)
+              if (!_isHudHidden && !_isFocusMode && _sceneReady && _bootError == null)
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 52, left: 12),
+                      child: _SalonActivityLogPanel(
+                        logsListenable: _salonLogs,
+                        scrollController: _logScrollController,
+                        expanded: _isLogsExpanded,
+                        onToggleExpanded: () {
+                          setState(() => _isLogsExpanded = !_isLogsExpanded);
+                          if (_isLogsExpanded) {
+                            _scrollLogsToBottom();
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+
               // Compact Landscape Game Top HUD Bar (completely hidden in pure HUD-hide mode)
               if (!_isHudHidden)
                 SafeArea(
@@ -1249,6 +1750,215 @@ class _Salon3dPageState extends State<Salon3dPage> with WidgetsBindingObserver {
   }
 }
 
+class _SalonActivityLogPanel extends StatelessWidget {
+  const _SalonActivityLogPanel({
+    required this.logsListenable,
+    required this.scrollController,
+    required this.expanded,
+    required this.onToggleExpanded,
+  });
+
+  final ValueListenable<List<SalonLogEntry>> logsListenable;
+  final ScrollController scrollController;
+  final bool expanded;
+  final VoidCallback onToggleExpanded;
+
+  (IconData, Color) _styleForEvent(SalonLogEventType type) => switch (type) {
+    SalonLogEventType.join => (Icons.login_rounded, PremiumTheme.cyan),
+    SalonLogEventType.leave => (Icons.logout_rounded, const Color(0xFFFF718A)),
+    SalonLogEventType.seatClaim => (Icons.event_seat_rounded, PremiumTheme.cyan),
+    SalonLogEventType.seatLeave => (
+      Icons.accessibility_new_rounded,
+      const Color(0xFFB7BED7),
+    ),
+    SalonLogEventType.videoOpen => (
+      Icons.smart_display_rounded,
+      PremiumTheme.violet,
+    ),
+    SalonLogEventType.videoPlay => (
+      Icons.play_arrow_rounded,
+      const Color(0xFF34D399),
+    ),
+    SalonLogEventType.videoPause => (
+      Icons.pause_rounded,
+      const Color(0xFFFFB347),
+    ),
+    SalonLogEventType.videoClear => (
+      Icons.delete_outline_rounded,
+      const Color(0xFFFF718A),
+    ),
+    SalonLogEventType.videoForward10 => (
+      Icons.forward_10_rounded,
+      PremiumTheme.cyan,
+    ),
+    SalonLogEventType.videoRewind10 => (
+      Icons.replay_10_rounded,
+      const Color(0xFFB45DFF),
+    ),
+    SalonLogEventType.videoRestart => (
+      Icons.replay_rounded,
+      const Color(0xFFFFB347),
+    ),
+    SalonLogEventType.videoSeek => (
+      Icons.fast_forward_rounded,
+      PremiumTheme.cyan,
+    ),
+    SalonLogEventType.lightsOn => (
+      Icons.lightbulb_rounded,
+      const Color(0xFFFFD166),
+    ),
+    SalonLogEventType.lightsOff => (
+      Icons.lightbulb_outline_rounded,
+      const Color(0xFF9CA6C9),
+    ),
+    SalonLogEventType.lightsColor => (
+      Icons.palette_outlined,
+      const Color(0xFFFF4FCB),
+    ),
+  };
+
+  String _formatTime(DateTime? dt) {
+    if (dt == null) return '';
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screenH = MediaQuery.sizeOf(context).height;
+    final maxListHeight = (screenH - 216).clamp(72.0, 152.0);
+
+    return ValueListenableBuilder<List<SalonLogEntry>>(
+      valueListenable: logsListenable,
+      builder: (context, logs, _) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Material(
+            color: const Color(0xBD0D1126),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: const BorderSide(color: Color(0x36FFFFFF)),
+            ),
+            child: InkWell(
+              key: const Key('salon-logs-toggle-button'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: onToggleExpanded,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 4.5,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.receipt_long_rounded,
+                      size: 13.5,
+                      color: PremiumTheme.cyan,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Salon Logları${logs.isNotEmpty ? ' (${logs.length})' : ''}',
+                      style: const TextStyle(
+                        color: Color(0xFFF4F5FF),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 14,
+                      color: const Color(0xFFB7BED7),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            const SizedBox(height: 5),
+            IgnorePointer(
+              child: Container(
+                width: 244,
+                constraints: BoxConstraints(maxHeight: maxListHeight),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0x9E0B0E20),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: const Color(0x28FFFFFF)),
+                ),
+                child: logs.isEmpty
+                    ? const Text(
+                        'Henüz etkinlik yok',
+                        style: TextStyle(
+                          color: Color(0xFF9EA6C7),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      )
+                    : ListView.separated(
+                        controller: scrollController,
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        itemCount: logs.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 4),
+                        itemBuilder: (_, index) {
+                          final entry = logs[index];
+                          final (icon, accent) = _styleForEvent(
+                            entry.eventType,
+                          );
+                          final timeLabel = _formatTime(entry.createdAt);
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1.5),
+                                child: Icon(icon, size: 12.5, color: accent),
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  entry.message,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFFEAEFFF),
+                                    fontSize: 10.6,
+                                    height: 1.24,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              if (timeLabel.isNotEmpty) ...[
+                                const SizedBox(width: 4),
+                                Text(
+                                  timeLabel,
+                                  style: const TextStyle(
+                                    color: Color(0xFF8C94B8),
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _HudActionPill extends StatelessWidget {
   const _HudActionPill({
     required this.icon,
@@ -1375,6 +2085,8 @@ class _CinemaOwnerControlsSheet extends StatefulWidget {
     required this.onSaveUrl,
     required this.onTogglePlayPause,
     required this.onRestart,
+    required this.onForward10,
+    required this.onRewind10,
     required this.onSeek,
     required this.onClear,
   });
@@ -1384,6 +2096,8 @@ class _CinemaOwnerControlsSheet extends StatefulWidget {
   final Future<void> Function(String videoId) onSaveUrl;
   final Future<void> Function() onTogglePlayPause;
   final Future<void> Function() onRestart;
+  final Future<void> Function() onForward10;
+  final Future<void> Function() onRewind10;
   final Future<void> Function(double seconds) onSeek;
   final Future<void> Function() onClear;
 
@@ -1614,12 +2328,7 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                                     onPressed: _isBusy
                                         ? null
                                         : () => unawaited(
-                                            _runAction(
-                                              () => widget.onSeek(
-                                                (progress.positionSec - 10)
-                                                    .clamp(0.0, 86400.0),
-                                              ),
-                                            ),
+                                            _runAction(widget.onRewind10),
                                           ),
                                     icon: const Icon(
                                       Icons.replay_10_rounded,
@@ -1649,11 +2358,7 @@ class _CinemaOwnerControlsSheetState extends State<_CinemaOwnerControlsSheet> {
                                     onPressed: _isBusy
                                         ? null
                                         : () => unawaited(
-                                            _runAction(
-                                              () => widget.onSeek(
-                                                progress.positionSec + 10,
-                                              ),
-                                            ),
+                                            _runAction(widget.onForward10),
                                           ),
                                     icon: const Icon(
                                       Icons.forward_10_rounded,

@@ -449,7 +449,9 @@ class SalonAvatarState {
     final rawUpdated = raw['updatedAt'];
     if (rawX is! num || rawZ is! num || rawRotY is! num) return null;
 
-    final anim = rawAnim is String && (rawAnim == 'idle' || rawAnim == 'walk' || rawAnim == 'sit')
+    final anim =
+        rawAnim is String &&
+            (rawAnim == 'idle' || rawAnim == 'walk' || rawAnim == 'sit')
         ? rawAnim
         : 'idle';
     final characterKey = SalonCharacterCatalog.resolve(
@@ -458,9 +460,17 @@ class SalonAvatarState {
     final displayName = rawName is String && rawName.trim().isNotEmpty
         ? rawName.trim()
         : 'Kullanıcı';
-    final seatIndex = rawSeat is int && rawSeat >= 0 && rawSeat < SalonLimits.seatCount
-        ? rawSeat
+    final seatIndex =
+        rawSeat is num && rawSeat.toInt() >= 0 && rawSeat.toInt() < SalonLimits.seatCount
+        ? rawSeat.toInt()
         : null;
+
+    var updatedAtMs = 0;
+    if (rawUpdated is num) {
+      updatedAtMs = rawUpdated.toInt();
+    } else if (rawUpdated is Timestamp) {
+      updatedAtMs = rawUpdated.millisecondsSinceEpoch;
+    }
 
     return SalonAvatarState(
       uid: uid,
@@ -471,7 +481,95 @@ class SalonAvatarState {
       characterKey: characterKey,
       displayName: displayName,
       seatIndex: seatIndex,
-      updatedAtMs: rawUpdated is int ? rawUpdated : 0,
+      updatedAtMs: updatedAtMs,
+    );
+  }
+
+  static SalonAvatarState? fromFirestoreSnapshot(
+    DocumentSnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    final data = snapshot.data();
+    if (!snapshot.exists || data == null) return null;
+    return fromRtdbMap(snapshot.id, data);
+  }
+}
+
+enum SalonLogEventType {
+  join('join'),
+  leave('leave'),
+  seatClaim('seat_claim'),
+  seatLeave('seat_leave'),
+  videoOpen('video_open'),
+  videoPlay('video_play'),
+  videoPause('video_pause'),
+  videoClear('video_clear'),
+  videoForward10('video_forward_10'),
+  videoRewind10('video_rewind_10'),
+  videoRestart('video_restart'),
+  videoSeek('video_seek'),
+  lightsOn('lights_on'),
+  lightsOff('lights_off'),
+  lightsColor('lights_color');
+
+  const SalonLogEventType(this.wireValue);
+
+  final String wireValue;
+
+  static SalonLogEventType fromWire(String? raw) {
+    for (final val in values) {
+      if (val.wireValue == raw) return val;
+    }
+    return SalonLogEventType.join;
+  }
+}
+
+class SalonLogEntry {
+  const SalonLogEntry({
+    required this.id,
+    required this.actorUid,
+    required this.actorName,
+    required this.eventType,
+    required this.message,
+    this.createdAt,
+  });
+
+  final String id;
+  final String actorUid;
+  final String actorName;
+  final SalonLogEventType eventType;
+  final String message;
+  final DateTime? createdAt;
+
+  static SalonLogEntry? fromSnapshot(
+    DocumentSnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    final data = snapshot.data();
+    if (!snapshot.exists || data == null) return null;
+    final actorUid = data['actorUid'];
+    final actorName = data['actorName'];
+    final eventType = data['eventType'];
+    final message = data['message'];
+    if (actorUid is! String ||
+        actorName is! String ||
+        eventType is! String ||
+        message is! String ||
+        message.trim().isEmpty) {
+      return null;
+    }
+    final rawCreated = data['createdAt'];
+    DateTime? createdAt;
+    if (rawCreated is Timestamp) {
+      createdAt = rawCreated.toDate();
+    } else if (rawCreated is DateTime) {
+      createdAt = rawCreated;
+    }
+    return SalonLogEntry(
+      id: snapshot.id,
+      actorUid: actorUid,
+      actorName: actorName.trim(),
+      eventType: SalonLogEventType.fromWire(eventType),
+      message: message.trim(),
+      createdAt: createdAt,
     );
   }
 }

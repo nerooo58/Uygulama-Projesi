@@ -63,6 +63,20 @@ abstract final class FirestorePaths {
   static String serverSalons(String serverId) => '${server(serverId)}/salons';
   static String serverSalon(String serverId, String salonId) =>
       '${serverSalons(serverId)}/$salonId';
+  static String serverSalonAvatars(String serverId, String salonId) =>
+      '${serverSalon(serverId, salonId)}/avatars';
+  static String serverSalonAvatar(
+    String serverId,
+    String salonId,
+    String uid,
+  ) => '${serverSalonAvatars(serverId, salonId)}/$uid';
+  static String serverSalonLogs(String serverId, String salonId) =>
+      '${serverSalon(serverId, salonId)}/logs';
+  static String serverSalonLog(
+    String serverId,
+    String salonId,
+    String logId,
+  ) => '${serverSalonLogs(serverId, salonId)}/$logId';
   static String serverChannelVoiceParticipants(
     String serverId,
     String channelId,

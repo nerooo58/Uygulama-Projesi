@@ -10,6 +10,10 @@ pluginManagement {
 
     repositories {
         google()
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = java.net.URI("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -22,3 +26,18 @@ plugins {
 }
 
 include(":app")
+
+gradle.allprojects {
+    val mirrorUri = java.net.URI("https://maven-central.storage-download.googleapis.com/maven2/")
+    buildscript.repositories {
+        if (findByName("Google") == null) {
+            google()
+        }
+        if (findByName("GoogleMavenCentralMirror") == null) {
+            maven {
+                name = "GoogleMavenCentralMirror"
+                url = mirrorUri
+            }
+        }
+    }
+}

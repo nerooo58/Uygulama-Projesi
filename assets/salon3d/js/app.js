@@ -416,8 +416,9 @@ function applySeatAssignment(seatIndex) {
     if (localPlayer.seatIndex !== null) {
       const prev = room.seats[localPlayer.seatIndex];
       if (prev) {
-        localPlayer.x = prev.posX;
-        localPlayer.z = prev.posZ + 0.92;
+        const exitPos = room.clampPlayerPosition(prev.posX, prev.posZ + 1.12);
+        localPlayer.x = exitPos.x;
+        localPlayer.z = exitPos.z;
       }
     }
     localPlayer.seatIndex = null;
@@ -503,6 +504,10 @@ window.enanoSalon = {
     document.body.classList.toggle('focus-mode', isFocusMode);
     if (isFocusMode) {
       clearTargetUi();
+      if (localPlayer.animState === 'walk') {
+        localPlayer.animState = 'idle';
+        maybeEmitLocalTransform(performance.now());
+      }
       preFocusCamera = {
         x: camera.position.x,
         y: camera.position.y,
@@ -675,16 +680,21 @@ let lastSentAtMs = 0;
 let lastSentState = { x: 999, z: 999, rotY: 999, animState: '', seatIndex: -1 };
 
 function maybeEmitLocalTransform(nowMs) {
-  if (!localPlayer.uid || nowMs - lastSentAtMs < 125) return;
+  if (!localPlayer.uid) return;
+  const animOrSeatChanged =
+    localPlayer.animState !== lastSentState.animState ||
+    localPlayer.seatIndex !== lastSentState.seatIndex;
+  const minIntervalMs = animOrSeatChanged ? 45 : 125;
+  if (nowMs - lastSentAtMs < minIntervalMs) return;
+
   const dx = Math.abs(localPlayer.x - lastSentState.x);
   const dz = Math.abs(localPlayer.z - lastSentState.z);
   const dr = Math.abs(localPlayer.rotY - lastSentState.rotY);
   const changed =
+    animOrSeatChanged ||
     dx > 0.04 ||
     dz > 0.04 ||
-    dr > 0.07 ||
-    localPlayer.animState !== lastSentState.animState ||
-    localPlayer.seatIndex !== lastSentState.seatIndex;
+    dr > 0.07;
 
   if (!changed) return;
 

@@ -5,5 +5,5 @@
   "minimumSupportedVersionCode": 2,
   "apkUrl": "https://github.com/nerooo58/Uygulama-Projesi/releases/download/v0.1.8+9/enano-0.1.8-9.apk",
   "sha256": "d4072fd25dd1f0409b32fb7ee97b2aca2f8c2f25086b4133ee68f17cd7ed8382",
-  "releaseNotes": "3D Sinema Salonu v2: geliştirilmiş dokular ve akustik salon detayları, düşük RAM cihazlar için performans iyileştirmeleri, YouTube senkron düzeltmesi, gizli HUD modu ve ışık şalteri. Uygulama içi güncelleme SHA-256 ile doğrulanır."
+  "releaseNotes": "3D Sinema Salonu v3: ayakta ve yürürken karakterlerin canlı görünmesi için çift senkronizasyon (RTDB bölge algılama + Firestore yedek), sol tarafta anlık salon etkinlik logları (katılım/ayrılma, oynat/durdur/sil, ±10 sn sarma, koltuk ve ışık). Uygulama içi güncelleme SHA-256 ile doğrulanır."
 }

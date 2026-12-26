@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -71,12 +72,38 @@ abstract interface class SalonDataSource {
 
   Stream<List<SalonAvatarState>> watchAvatars(String salonId);
 
+  Stream<List<SalonAvatarState>> watchFirestoreAvatars({
+    required String serverId,
+    required String salonId,
+  });
+
+  Stream<List<SalonLogEntry>> watchSalonLogs({
+    required String serverId,
+    required String salonId,
+    int limit = 25,
+  });
+
+  Future<bool> appendSalonLog({
+    required String serverId,
+    required String salonId,
+    required String actorUid,
+    required String actorName,
+    required SalonLogEventType eventType,
+    required String message,
+  });
+
   Future<void> registerAvatarDisconnectCleanup({
     required String salonId,
     required String uid,
   });
 
-  Future<void> updateMyAvatar({
+  Future<bool> updateMyAvatar({
+    required String salonId,
+    required SalonAvatarState state,
+  });
+
+  Future<void> updateMyFirestoreAvatar({
+    required String serverId,
     required String salonId,
     required SalonAvatarState state,
   });
@@ -102,6 +129,12 @@ abstract interface class SalonDataSource {
     required String salonId,
     required String uid,
   });
+
+  Future<void> removeMyFirestoreAvatar({
+    required String serverId,
+    required String salonId,
+    required String uid,
+  });
 }
 
 class FirebaseSalonRepository implements SalonDataSource {
@@ -121,20 +154,76 @@ class FirebaseSalonRepository implements SalonDataSource {
   FirebaseFirestore get _firestore =>
       _firestoreOverride ?? FirebaseFirestore.instance;
 
+  static String? _cachedDatabaseUrl;
+  static Future<String>? _databaseUrlProbe;
+
   static String resolveDatabaseUrl(FirebaseApp app) {
     final envUrl = _envDatabaseUrl.trim();
     if (envUrl.isNotEmpty) return envUrl;
     final configured = app.options.databaseURL?.trim();
     if (configured != null && configured.isNotEmpty) return configured;
+    final cached = _cachedDatabaseUrl;
+    if (cached != null && cached.isNotEmpty) return cached;
     return 'https://${app.options.projectId}-default-rtdb.firebaseio.com';
+  }
+
+  static Future<String> resolveDatabaseUrlAsync(FirebaseApp app) {
+    final envUrl = _envDatabaseUrl.trim();
+    if (envUrl.isNotEmpty) return Future<String>.value(envUrl);
+    final configured = app.options.databaseURL?.trim();
+    if (configured != null && configured.isNotEmpty) {
+      return Future<String>.value(configured);
+    }
+    final cached = _cachedDatabaseUrl;
+    if (cached != null && cached.isNotEmpty) {
+      return Future<String>.value(cached);
+    }
+    return _databaseUrlProbe ??= _probeDatabaseRegion(app.options.projectId);
+  }
+
+  static Future<String> _probeDatabaseRegion(String projectId) async {
+    final candidates = <String>[
+      'https://$projectId-default-rtdb.firebaseio.com',
+      'https://$projectId-default-rtdb.europe-west1.firebasedatabase.app',
+      'https://$projectId-default-rtdb.asia-southeast1.firebasedatabase.app',
+    ];
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final results = await Future.wait<String?>(
+        candidates.map((base) async {
+          try {
+            final req = await client
+                .getUrl(Uri.parse('$base/.json?shallow=true'))
+                .timeout(const Duration(seconds: 2));
+            final res = await req.close().timeout(const Duration(seconds: 2));
+            await res.drain<void>().catchError((_) {});
+            // 404 indicates this region does not host the project's RTDB.
+            if (res.statusCode != HttpStatus.notFound) {
+              return base;
+            }
+          } catch (_) {}
+          return null;
+        }),
+      );
+      for (final match in results) {
+        if (match != null) {
+          _cachedDatabaseUrl = match;
+          return match;
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+    return candidates.first;
   }
 
   static Future<void> bestEffortDeleteRtdbSalon(String salonId) async {
     try {
       final app = Firebase.app();
+      final url = await resolveDatabaseUrlAsync(app);
       final db = FirebaseDatabase.instanceFor(
         app: app,
-        databaseURL: resolveDatabaseUrl(app),
+        databaseURL: url,
       );
       await db.ref('salons/$salonId').remove().timeout(const Duration(seconds: 3));
     } catch (_) {}
@@ -157,6 +246,26 @@ class FirebaseSalonRepository implements SalonDataSource {
     String serverId,
     String salonId,
   ) => _firestore.doc(FirestorePaths.serverSalon(serverId, salonId));
+
+  CollectionReference<Map<String, dynamic>> _firestoreAvatarsCol(
+    String serverId,
+    String salonId,
+  ) => _firestore.collection(
+    FirestorePaths.serverSalonAvatars(serverId, salonId),
+  );
+
+  DocumentReference<Map<String, dynamic>> _firestoreAvatarDoc(
+    String serverId,
+    String salonId,
+    String uid,
+  ) => _firestore.doc(
+    FirestorePaths.serverSalonAvatar(serverId, salonId, uid),
+  );
+
+  CollectionReference<Map<String, dynamic>> _salonLogsCol(
+    String serverId,
+    String salonId,
+  ) => _firestore.collection(FirestorePaths.serverSalonLogs(serverId, salonId));
 
   DatabaseReference _avatarsRef(String salonId) =>
       _database.ref('salons/$salonId/avatars');
@@ -527,6 +636,24 @@ class FirebaseSalonRepository implements SalonDataSource {
     required String salonId,
   }) async {
     try {
+      Future<void> clearSubcollection(
+        CollectionReference<Map<String, dynamic>> col,
+      ) async {
+        try {
+          final snap = await col.limit(40).get();
+          if (snap.docs.isEmpty) return;
+          final batch = _firestore.batch();
+          for (final doc in snap.docs) {
+            batch.delete(doc.reference);
+          }
+          await batch.commit();
+        } catch (_) {}
+      }
+
+      await Future.wait<void>(<Future<void>>[
+        clearSubcollection(_firestoreAvatarsCol(serverId, salonId)),
+        clearSubcollection(_salonLogsCol(serverId, salonId)),
+      ]);
       await _salonDoc(serverId, salonId).delete();
       await _database
           .ref('salons/$salonId')
@@ -610,6 +737,10 @@ class FirebaseSalonRepository implements SalonDataSource {
           })
           .timeout(const Duration(seconds: 6));
       await Future.wait<void>(<Future<void>>[
+        _firestoreAvatarDoc(serverId, salonId, staleUid)
+            .delete()
+            .timeout(const Duration(seconds: 2))
+            .catchError((_) {}),
         _database
             .ref('salons/$salonId/avatars/$staleUid')
             .remove()
@@ -652,6 +783,70 @@ class FirebaseSalonRepository implements SalonDataSource {
       });
 
   @override
+  Stream<List<SalonAvatarState>> watchFirestoreAvatars({
+    required String serverId,
+    required String salonId,
+  }) => _firestoreAvatarsCol(serverId, salonId).snapshots().map((snapshot) {
+    return snapshot.docs
+        .map(SalonAvatarState.fromFirestoreSnapshot)
+        .whereType<SalonAvatarState>()
+        .toList(growable: false);
+  });
+
+  @override
+  Stream<List<SalonLogEntry>> watchSalonLogs({
+    required String serverId,
+    required String salonId,
+    int limit = 25,
+  }) => _salonLogsCol(serverId, salonId)
+      .orderBy('createdAt', descending: true)
+      .limit(limit)
+      .snapshots()
+      .map((snapshot) {
+        final items = snapshot.docs
+            .map(SalonLogEntry.fromSnapshot)
+            .whereType<SalonLogEntry>()
+            .toList(growable: false);
+        return items.reversed.toList(growable: false);
+      });
+
+  @override
+  Future<bool> appendSalonLog({
+    required String serverId,
+    required String salonId,
+    required String actorUid,
+    required String actorName,
+    required SalonLogEventType eventType,
+    required String message,
+  }) async {
+    final cleanActor = actorName.trim().isNotEmpty
+        ? actorName.trim()
+        : 'Kullanıcı';
+    final boundedActor = cleanActor.length > 60
+        ? cleanActor.substring(0, 60)
+        : cleanActor;
+    final cleanMessage = message.trim();
+    if (cleanMessage.isEmpty) return false;
+    final boundedMessage = cleanMessage.length > 140
+        ? cleanMessage.substring(0, 140)
+        : cleanMessage;
+    try {
+      await _salonLogsCol(serverId, salonId)
+          .add(<String, Object?>{
+            'actorUid': actorUid,
+            'actorName': boundedActor,
+            'eventType': eventType.wireValue,
+            'message': boundedMessage,
+            'createdAt': FieldValue.serverTimestamp(),
+          })
+          .timeout(const Duration(seconds: 4));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<void> registerAvatarDisconnectCleanup({
     required String salonId,
     required String uid,
@@ -665,7 +860,7 @@ class FirebaseSalonRepository implements SalonDataSource {
   }
 
   @override
-  Future<void> updateMyAvatar({
+  Future<bool> updateMyAvatar({
     required String salonId,
     required SalonAvatarState state,
   }) async {
@@ -682,6 +877,36 @@ class FirebaseSalonRepository implements SalonDataSource {
             'updatedAt': ServerValue.timestamp,
           })
           .timeout(const Duration(seconds: 4));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> updateMyFirestoreAvatar({
+    required String serverId,
+    required String salonId,
+    required SalonAvatarState state,
+  }) async {
+    final cleanName = state.displayName.trim();
+    final boundedName = cleanName.length > 80
+        ? cleanName.substring(0, 80)
+        : cleanName;
+    try {
+      await _firestoreAvatarDoc(serverId, salonId, state.uid)
+          .set(<String, Object?>{
+            'uid': state.uid,
+            'x': state.x,
+            'z': state.z,
+            'rotY': state.rotY,
+            'animState': state.animState,
+            'characterKey': state.characterKey,
+            'seatIndex': state.seatIndex,
+            'displayName': boundedName,
+            'updatedAt': FieldValue.serverTimestamp(),
+          })
+          .timeout(const Duration(seconds: 4));
     } catch (_) {}
   }
 
@@ -693,6 +918,19 @@ class FirebaseSalonRepository implements SalonDataSource {
     try {
       await _avatarRef(salonId, uid)
           .remove()
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> removeMyFirestoreAvatar({
+    required String serverId,
+    required String salonId,
+    required String uid,
+  }) async {
+    try {
+      await _firestoreAvatarDoc(serverId, salonId, uid)
+          .delete()
           .timeout(const Duration(seconds: 3));
     } catch (_) {}
   }

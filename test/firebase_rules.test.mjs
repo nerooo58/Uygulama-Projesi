@@ -1943,6 +1943,161 @@ test('3D salon rules enforce 5-user cap, seat ownership, and owner-only cinema p
   }));
 });
 
+test('3D salon avatars and activity logs enforce membership, authorship, and cleanup', async () => {
+  const aliceDb = verified('alice').firestore();
+  const bobDb = verified('bob').firestore();
+  const caraDb = verified('cara').firestore();
+  const outsiderDb = verified('zoe').firestore();
+  await seedServer('srv-logs');
+
+  const nowMs = Date.now();
+  await seed([
+    ['servers/srv-logs/salons/cinema-2', {
+      name: 'Log Sineması',
+      venueType: 'cinema',
+      ownerUid: 'alice',
+      activeUids: ['bob', 'cara'],
+      seatOwners: {},
+      characterOwners: { human_1: 'bob', human_2: 'cara' },
+      memberHeartbeats: { bob: nowMs - 90000, cara: nowMs },
+      videoId: '',
+      isPlaying: false,
+      positionSec: 0,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }],
+  ]);
+
+  const bobAvatarRef = doc(bobDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'avatars', 'bob');
+  const bobAvatarAsCara = doc(caraDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'avatars', 'bob');
+  const bobAvatarAsOutsider = doc(outsiderDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'avatars', 'bob');
+
+  // Self can write valid standing/walking avatar pose; members can read; outsider denied.
+  await assertSucceeds(setDoc(bobAvatarRef, {
+    uid: 'bob',
+    x: 1.5,
+    z: 3.2,
+    rotY: 2.1,
+    animState: 'walk',
+    characterKey: 'human_1',
+    seatIndex: null,
+    displayName: 'Bob',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(bobAvatarAsCara));
+  await assertSucceeds(getDocs(collection(caraDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'avatars')));
+  await assertFails(getDoc(bobAvatarAsOutsider));
+
+  // Spoofing another user's avatar doc, invalid animState, bad characterKey, or invalid seatIndex rejected.
+  await assertFails(setDoc(bobAvatarAsCara, {
+    uid: 'bob',
+    x: 0,
+    z: 5,
+    rotY: 0,
+    animState: 'idle',
+    characterKey: 'human_1',
+    seatIndex: null,
+    displayName: 'Bob',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(bobAvatarRef, {
+    uid: 'bob',
+    x: 0,
+    z: 5,
+    rotY: 0,
+    animState: 'fly',
+    characterKey: 'human_1',
+    seatIndex: null,
+    displayName: 'Bob',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(bobAvatarRef, {
+    uid: 'bob',
+    x: 0,
+    z: 5,
+    rotY: 0,
+    animState: 'sit',
+    characterKey: 'robot_1',
+    seatIndex: 0,
+    displayName: 'Bob',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(bobAvatarRef, {
+    uid: 'bob',
+    x: 0,
+    z: 5,
+    rotY: 0,
+    animState: 'sit',
+    characterKey: 'human_1',
+    seatIndex: 5,
+    displayName: 'Bob',
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Stale Bob avatar can be cleaned up by Cara; active Cara avatar cannot be deleted by Bob.
+  const caraAvatarRef = doc(caraDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'avatars', 'cara');
+  await assertSucceeds(setDoc(caraAvatarRef, {
+    uid: 'cara',
+    x: 0.4,
+    z: 4.1,
+    rotY: 3.1,
+    animState: 'idle',
+    characterKey: 'human_2',
+    seatIndex: null,
+    displayName: 'Cara',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(deleteDoc(doc(bobDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'avatars', 'cara')));
+  await assertSucceeds(deleteDoc(bobAvatarAsCara));
+
+  // Self can re-create and delete own avatar.
+  await assertSucceeds(setDoc(bobAvatarRef, {
+    uid: 'bob',
+    x: 0.1,
+    z: 5.2,
+    rotY: 3.14,
+    animState: 'idle',
+    characterKey: 'human_1',
+    seatIndex: null,
+    displayName: 'Bob',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(deleteDoc(bobAvatarRef));
+
+  // Activity logs: valid self-authored entry allowed, readable by members, blocked for outsiders.
+  const bobLogRef = doc(bobDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-1');
+  await assertSucceeds(setDoc(bobLogRef, {
+    actorUid: 'bob',
+    actorName: 'Bob',
+    eventType: 'video_forward_10',
+    message: 'Bob videoyu 10 sn ileri aldı',
+    createdAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(doc(caraDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-1')));
+  await assertFails(getDoc(doc(outsiderDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-1')));
+
+  // Forged actorUid, invalid eventType, updates, and non-owner deletes are denied.
+  await assertFails(setDoc(doc(caraDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-forged'), {
+    actorUid: 'bob',
+    actorName: 'Bob',
+    eventType: 'join',
+    message: 'Bob salona katıldı',
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(bobDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-bad-type'), {
+    actorUid: 'bob',
+    actorName: 'Bob',
+    eventType: 'hack_salon',
+    message: 'Geçersiz olay',
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(bobLogRef, { message: 'Değiştirildi' }));
+  await assertFails(deleteDoc(bobLogRef));
+
+  // Salon owner can delete logs during salon cleanup.
+  await assertSucceeds(deleteDoc(doc(aliceDb, 'servers', 'srv-logs', 'salons', 'cinema-2', 'logs', 'log-1')));
+});
+
 test('unmatched paths remain denied for verified clients', async () => {
   const database = verified('alice').firestore();
   await assertFails(getDoc(doc(database, 'unmodeledCollection', 'record')));

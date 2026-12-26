@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:uygulama_projesi/core/firestore/firestore_paths.dart';
@@ -175,6 +176,83 @@ void main() {
       expect(salon.lightsOn, isFalse);
       expect(salon.lightColor, 'b45dff');
       expect(salon.lightBrightness, 0.45);
+    });
+
+    test('FirestorePaths defines salon avatar and log subcollection paths', () {
+      expect(
+        FirestorePaths.serverSalonAvatars('s1', 'sal1'),
+        'servers/s1/salons/sal1/avatars',
+      );
+      expect(
+        FirestorePaths.serverSalonAvatar('s1', 'sal1', 'bob'),
+        'servers/s1/salons/sal1/avatars/bob',
+      );
+      expect(
+        FirestorePaths.serverSalonLogs('s1', 'sal1'),
+        'servers/s1/salons/sal1/logs',
+      );
+      expect(
+        FirestorePaths.serverSalonLog('s1', 'sal1', 'log1'),
+        'servers/s1/salons/sal1/logs/log1',
+      );
+    });
+
+    test('SalonAvatarState parses numeric seatIndex and Timestamp updatedAt', () {
+      final ts = Timestamp.fromMillisecondsSinceEpoch(1700000123000);
+      final parsed = SalonAvatarState.fromRtdbMap('eva', <String, Object?>{
+        'x': 2,
+        'z': -1.5,
+        'rotY': 1.2,
+        'animState': 'walk',
+        'characterKey': 'human_4',
+        'seatIndex': 3.0,
+        'displayName': 'Eva',
+        'updatedAt': ts,
+      });
+
+      expect(parsed, isNotNull);
+      expect(parsed!.x, 2.0);
+      expect(parsed.z, -1.5);
+      expect(parsed.animState, 'walk');
+      expect(parsed.characterKey, 'human_4');
+      expect(parsed.seatIndex, 3);
+      expect(parsed.updatedAtMs, 1700000123000);
+    });
+
+    test('SalonLogEventType maps wire values and SalonLogEntry stores fields', () {
+      expect(SalonLogEventType.fromWire('join'), SalonLogEventType.join);
+      expect(
+        SalonLogEventType.fromWire('video_forward_10'),
+        SalonLogEventType.videoForward10,
+      );
+      expect(
+        SalonLogEventType.fromWire('video_rewind_10'),
+        SalonLogEventType.videoRewind10,
+      );
+      expect(
+        SalonLogEventType.fromWire('video_clear'),
+        SalonLogEventType.videoClear,
+      );
+      expect(
+        SalonLogEventType.fromWire('lights_color'),
+        SalonLogEventType.lightsColor,
+      );
+      expect(
+        SalonLogEventType.fromWire('unknown_event'),
+        SalonLogEventType.join,
+      );
+
+      final entry = SalonLogEntry(
+        id: 'log-1',
+        actorUid: 'bob',
+        actorName: 'Bob',
+        eventType: SalonLogEventType.videoForward10,
+        message: 'Bob videoyu 10 sn ileri aldı',
+        createdAt: DateTime.utc(2026, 12, 26, 12, 0),
+      );
+      expect(entry.eventType.wireValue, 'video_forward_10');
+      expect(entry.actorName, 'Bob');
+      expect(entry.message, 'Bob videoyu 10 sn ileri aldı');
     });
   });
 }
