@@ -365,7 +365,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder: (dialogContext) => AlertDialog(
         key: const Key('hide-thread-dialog'),
-        backgroundColor: PremiumTheme.surface,
+        backgroundColor: PremiumTheme.panel,
         title: const Text(
           'Sohbeti benden sil',
           style: TextStyle(color: Color(0xFFF6F7FF)),
