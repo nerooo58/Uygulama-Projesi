@@ -328,7 +328,22 @@ void main() {
         matching: find.byType(InkWell),
       ),
     );
+    // ignore: avoid_print
+    print(
+      'DEBUG after tap: phase=${controller.phase} busy=${controller.isBusy} '
+      'err=${controller.errorMessage} notice=${controller.noticeMessage} '
+      'updates=${signaling.statusUpdates} '
+      'inkwells=${find.descendant(of: find.byKey(const Key("incoming-call-accept")), matching: find.byType(InkWell)).evaluate().length}',
+    );
     await tester.pumpAndSettle();
+    // ignore: avoid_print
+    print(
+      'DEBUG after settle: phase=${controller.phase} busy=${controller.isBusy} '
+      'err=${controller.errorMessage} notice=${controller.noticeMessage} '
+      'updates=${signaling.statusUpdates} '
+      'incoming=${find.byKey(const Key("incoming-call-screen")).evaluate().length} '
+      'active=${find.byKey(const Key("active-call-screen")).evaluate().length}',
+    );
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('call-tablet-peer-card')), findsOneWidget);
     expect(find.byKey(const Key('call-tablet-local-card')), findsOneWidget);
